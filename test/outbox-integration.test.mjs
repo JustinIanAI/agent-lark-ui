@@ -189,6 +189,7 @@ test('S1-T5: WITH auditLog — resolved decision emits decision_resolved', async
   });
 
   await handler(makeEvent());
+  await handler.waitForIdle();
 
   const events = auditLog.readEvents();
   assert.ok(events.length >= 1);
@@ -364,6 +365,7 @@ test('B4: decision_resolved carries real persisted created_at (never null)', asy
     auditLog,
   });
   await handler(makeEvent());
+  await handler.waitForIdle();
   const events = auditLog.readEvents();
   const resolved = events.find((e) => e.event === 'decision_resolved');
   assert.ok(resolved);
@@ -410,6 +412,7 @@ test('B5: retry-card patch failure alongside webhook failure enqueues card_patch
   });
   // Re-enqueue through the wired store to verify audit emission.
   outboxStoreWithAudit.enqueueUnique('webhook', { request_id: 'audit_probe', execution_id: null });
+  await auditLog.waitForIdle();
   const events = auditLog.readEvents();
   assert.ok(events.some((e) => e.event === 'outbox_enqueued'));
 });
@@ -437,6 +440,7 @@ test('B5: outbox_enqueued / outbox_delivered / outbox_dead_letter audit events',
     deliver: async () => ({ ok: true }),
   });
   await worker.drainAll();
+  await auditLog.waitForIdle();
 
   const events = auditLog.readEvents();
   assert.ok(events.some((e) => e.event === 'outbox_enqueued'), 'expected outbox_enqueued');
@@ -461,6 +465,7 @@ test('B5: outbox_enqueued / outbox_delivered / outbox_dead_letter audit events',
     deliver: async () => ({ ok: false, error: 'boom' }),
   });
   await worker2.drainAll();
+  await auditLog2.waitForIdle();
   assert.ok(store2.status().dead_letter >= 1);
   const events2 = auditLog2.readEvents();
   assert.ok(events2.some((e) => e.event === 'outbox_dead_letter'), 'expected outbox_dead_letter');
@@ -615,6 +620,7 @@ test('R2-B5: store wired with auditLog emits outbox_enqueued with real top-level
     auditLog,
   });
   wired.enqueueUnique('webhook', { request_id: 'r2wired', execution_id: null });
+  await auditLog.waitForIdle();
 
   const events = auditLog.readEvents();
   const enqueued = events.find((e) => e.event === 'outbox_enqueued');
@@ -637,6 +643,7 @@ test('R2-B5: temporary markFailed -> pending emits NO terminal audit event', asy
   assert.ok(claimed);
   const failed = store.markFailed(claimed.outbox_id, claimed.lease_id, 'transient');
   assert.equal(failed.state, 'pending');
+  await auditLog.waitForIdle();
 
   const events = auditLog.readEvents();
   assert.ok(!events.some((e) => e.event === 'outbox_dead_letter'), 'retry must not emit dead_letter');
@@ -982,4 +989,71 @@ test('CLI --outbox-drain reconciles HitlRequestStore, skips already resolved req
   assert.equal(patchedCards[0].messageId, 'om_cli_pending');
   assert.equal(patchedCards[0].card.schema, '2.0');
 });
+
+test('CLI --outbox-drain forwards --outbox-concurrency and rejects invalid values', async (t) => {
+  const { main, parseDecisionSendArgs, UsageError } = await import('../src/decision-send-cli.mjs');
+
+  assert.throws(
+    () => parseDecisionSendArgs(['--outbox-drain', '--outbox-concurrency', '0']),
+    (error) => error instanceof UsageError && /positive integer/.test(error.message),
+  );
+  assert.throws(
+    () => parseDecisionSendArgs(['--outbox-drain', '--outbox-concurrency', 'abc']),
+    (error) => error instanceof UsageError && /positive integer/.test(error.message),
+  );
+  assert.throws(
+    () => parseDecisionSendArgs(['--outbox-status', '--outbox-concurrency', '2']),
+    (error) => error instanceof UsageError && /requires --outbox-drain/.test(error.message),
+  );
+
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'hitl.json');
+  const outboxPath = path.join(dir, 'outbox.json');
+  const outboxStore = createOutboxStore({ filePath: outboxPath, now: () => NOW_ISO });
+  for (let i = 1; i <= 4; i += 1) {
+    outboxStore.enqueueUnique('webhook', {
+      request_id: `req_cli_conc_${i}`,
+      execution_id: null,
+      payload: {
+        protocol: 'agent_hitl_v1',
+        event_type: 'card.action.trigger',
+        request_id: `req_cli_conc_${i}`,
+      },
+    });
+  }
+
+  let active = 0;
+  let maxActive = 0;
+  const fetchImpl = async () => {
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    active -= 1;
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+  };
+
+  const stdout = [];
+  const code = await main(
+    ['--outbox-drain', '--outbox-concurrency', '2', '--store', storePath, '--json'],
+    {
+      stdout: { write: (s) => stdout.push(s) },
+      stderr: { write: () => {} },
+      env: {
+        ...process.env,
+        AGENT_OUTBOX_PATH: outboxPath,
+        AGENT_WEBHOOK_URL: 'https://agent.example.com/hook',
+        AGENT_WEBHOOK_MAX_RETRIES: '0',
+      },
+      fetchImpl,
+      now: () => NOW_ISO,
+    },
+  );
+
+  assert.equal(code, 0);
+  const summary = JSON.parse(stdout.join(''));
+  assert.equal(summary.claimed, 4);
+  assert.equal(summary.delivered, 4);
+  assert.equal(maxActive, 2, 'CLI --outbox-concurrency 2 must cap active deliveries at 2');
+});
+
 

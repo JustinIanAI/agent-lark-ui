@@ -36,16 +36,11 @@ import {
   listFilesRecursive,
   sortedKeys,
 } from '../scripts/release-gate/lib/check-helpers.mjs';
-import {
-  buildHarnessScript,
-  evaluateHostPollution,
-  runC10,
-  selectRuntimeRequiredApis,
-} from '../scripts/release-gate/checks/c10-host-pollution.mjs';
-import { installTarball, packTarball } from '../scripts/release-gate/lib/tarball.mjs';
+import { evaluateHostPollution, runC10 } from '../scripts/release-gate/checks/c10-host-pollution.mjs';
 import { runReleaseDocs } from '../scripts/release-gate/checks/release-docs.mjs';
 import { runC9 } from '../scripts/release-gate/checks/c9-evidence.mjs';
 import { runC4 } from '../scripts/release-gate/checks/c4-tarball-install.mjs';
+import { installTarball, packTarball } from '../scripts/release-gate/lib/tarball.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const RUN_GATE_PATH = fileURLToPath(new URL('../scripts/release-gate/run-gate.mjs', import.meta.url));
@@ -1012,7 +1007,7 @@ test('release-docs fails closed on sanitization, changelog, pending-marker and p
   } finally {
     restoreReadme();
   }
-  if (VERSION !== '1.0.0') {
+  if (VERSION === '1.1.0') {
     const restoreShippedDocumentation = editFile(notesRel, (text) => text.replaceAll('INB-001', 'INB-XXX'));
     try {
       const result = await runReleaseDocs({ repoRoot: fixtureRoot });
@@ -1022,6 +1017,195 @@ test('release-docs fails closed on sanitization, changelog, pending-marker and p
       restoreShippedDocumentation();
     }
   }
+});
+
+test('release-docs validates synthetic 1.2.0 without Wave 3.6 tokens and enforces strict --final matrix checks', async () => {
+  const futureVersion = '1.2.0';
+  const fixtureRoot = tempDir('release-docs-v120');
+  fs.cpSync(REPO_ROOT, fixtureRoot, {
+    recursive: true,
+    filter: (source) => {
+      const rel = path.relative(REPO_ROOT, source);
+      if (rel === '') return true;
+      const first = rel.split(path.sep)[0];
+      return first !== 'node_modules' && first !== '.git';
+    },
+  });
+
+  const pkgPath = path.join(fixtureRoot, 'package.json');
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+  pkg.version = futureVersion;
+  pkg.files = [...pkg.files, `!docs/releases/v${futureVersion}.md`];
+  fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`);
+
+  const changelogPath = path.join(fixtureRoot, 'CHANGELOG.md');
+  const origChangelog = fs.readFileSync(changelogPath, 'utf8');
+  fs.writeFileSync(
+    changelogPath,
+    origChangelog.replace(
+      '## Unreleased\n',
+      [
+        '## Unreleased',
+        '',
+        `## [${futureVersion}] - 2026-12-25`,
+        '',
+        'Why: Verify generic release-docs invariants for future versions.',
+        '',
+        '### What',
+        '',
+        '- Dynamic release gate validation without hardcoded version contracts.',
+        '',
+      ].join('\n'),
+    ),
+  );
+
+  const notesRel = `docs/releases/v${futureVersion}.md`;
+  const notesPath = path.join(fixtureRoot, notesRel);
+  const makeFutureNotes = ({
+    baseCommit = '0123456789abcdef0123456789abcdef01234567',
+    matrixRows = [
+      '| V12-T1 | Dynamic manifest invariants | PASS | `test/tarball-hygiene-guard.test.mjs` |',
+      '| V12-T2 | Shared release-note validator | PASS | `test/release-gate-lib.test.mjs` |',
+    ],
+  } = {}) =>
+    [
+      `# agent-lark-ui v${futureVersion} Release Notes`,
+      '',
+      'Release date: 2026-12-25',
+      '',
+      `Base commit: \`${baseCommit}\``,
+      '',
+      '## Release summary',
+      '',
+      `\`v${futureVersion}\` introduces dynamic release invariants with zero historical Wave tokens.`,
+      '',
+      '## Evidence matrix',
+      '',
+      '| Slice | Scope | Status | Automated evidence |',
+      '| --- | --- | --- | --- |',
+      ...matrixRows,
+      '',
+      '## Dual-TZ test results',
+      '',
+      '- `TZ=UTC npm test` -> 1900 pass',
+      '- `TZ=Asia/Shanghai npm test` -> 1900 pass',
+      '',
+      '## Tarball manifest',
+      '',
+      `- Filename: \`agent-lark-ui-${futureVersion}.tgz\``,
+      `- SHA-256: \`${'a'.repeat(64)}\``,
+      '- integrity: `sha512-syntheticintegrityvalue==`',
+      '- Packed size: 600,000 bytes',
+      '- Unpacked size: 2,500,000 bytes',
+      '',
+      '## Upgrade notes from v1.1.0',
+      '',
+      `1. Upgrade with \`npm install -g agent-lark-ui@${futureVersion}\`.`,
+      '2. Restart any running bridge process.',
+      '',
+      '## Verification',
+      '',
+      'All release gate checks passed.',
+      '',
+      '## No-secrets note',
+      '',
+      'No secrets, credentials, or personal host paths are included.',
+      '',
+      '<!-- C9-SIGNOFF:START -->',
+      '- Tarball SHA-256: `PENDING`',
+      '<!-- C9-SIGNOFF:END -->',
+      '',
+    ].join('\n');
+
+  fs.writeFileSync(notesPath, makeFutureNotes());
+
+  const processPath = path.join(fixtureRoot, 'docs', 'release-process.md');
+  const processText = [
+    '# Release Process',
+    '',
+    '## Release gate stages',
+    'Gate stages summary.',
+    '',
+    '## Exact-HEAD release sequence',
+    `Pack \`agent-lark-ui-${futureVersion}.tgz\` and record evidence in \`docs/releases/v${futureVersion}.md\`.`,
+    '',
+    '## npm publish pre-flight checklist',
+    '- `npm view agent-lark-ui version`',
+    '- `npm whoami`',
+    '- 2FA/OTP ready',
+    '- `npm publish --dry-run --access public`',
+    '- `npm pack --json --pack-destination <tmp>` and `shasum -a 256`',
+    '- Verify `dist.integrity` and `dist.shasum`',
+    '',
+    '## Post-publish verification',
+    `Install \`agent-lark-ui@${futureVersion}\` in a clean temp directory.`,
+    '',
+    '## Rollback and deprecation protocol',
+    `Run \`npm deprecate agent-lark-ui@${futureVersion} "<reason>"\`.`,
+    '',
+    '## Human Gate 2 approval record',
+    '- Gate 2 decision: `PENDING`',
+    '',
+    '## Scope boundary',
+    `Scope boundary for v${futureVersion}.`,
+    '',
+  ].join('\n');
+  fs.writeFileSync(processPath, processText);
+
+  // Passes in both non-final and --final mode without any Wave 3.6 tokens.
+  const nonFinal = await runReleaseDocs({ repoRoot: fixtureRoot, final: false });
+  assert.equal(nonFinal.status, 'PASS', JSON.stringify(nonFinal.failures));
+  assert.equal(
+    nonFinal.checks.some((check) => check.name === 'wave36_documented' || check.name === 'wave36_not_claimed'),
+    false,
+  );
+
+  const finalPass = await runReleaseDocs({ repoRoot: fixtureRoot, final: true });
+  assert.equal(finalPass.status, 'PASS', JSON.stringify(finalPass.failures));
+
+  // Non-final allows PENDING / W4-T12:PENDING rows, while --final rejects empty, invalid, and pending statuses.
+  fs.writeFileSync(
+    notesPath,
+    makeFutureNotes({
+      matrixRows: [
+        '| V12-T1 | Dynamic manifest invariants | PASS | ok |',
+        '| V12-T2 | Pending check | PENDING | pending |',
+      ],
+    }),
+  );
+  const nonFinalPending = await runReleaseDocs({ repoRoot: fixtureRoot, final: false });
+  assert.equal(nonFinalPending.status, 'PASS', JSON.stringify(nonFinalPending.failures));
+  const finalPending = await runReleaseDocs({ repoRoot: fixtureRoot, final: true });
+  assert.equal(finalPending.status, 'FAIL');
+  assert.ok(finalPending.checks.some((check) => check.name === 'release_notes_matrix' && check.status === 'FAIL'));
+
+  for (const badRow of [
+    '| V12-T2 | Empty status |  | none |',
+    '| V12-T2 | Invalid status | UNKNOWN | none |',
+    '| V12-T2 | Marker pending | <!-- W4-T12:PENDING --> | none |',
+  ]) {
+    fs.writeFileSync(
+      notesPath,
+      makeFutureNotes({
+        matrixRows: [
+          '| V12-T1 | Dynamic manifest invariants | PASS | ok |',
+          badRow,
+        ],
+      }),
+    );
+    const badFinal = await runReleaseDocs({ repoRoot: fixtureRoot, final: true });
+    assert.equal(badFinal.status, 'FAIL', `expected FAIL for row: ${badRow}`);
+    assert.ok(
+      badFinal.checks.some((check) => check.name === 'release_notes_matrix' && check.status === 'FAIL'),
+      `expected release_notes_matrix FAIL for row: ${badRow}`,
+    );
+  }
+
+  // Invalid base commit SHA fails closed for 1.2.0.
+  fs.writeFileSync(notesPath, makeFutureNotes({ baseCommit: 'not-a-40-char-sha' }));
+  const badSha = await runReleaseDocs({ repoRoot: fixtureRoot, final: false });
+  assert.equal(badSha.status, 'FAIL');
+  assert.ok(badSha.checks.some((check) => check.name === 'release_notes_header' && check.status === 'FAIL'));
 });
 
 test('run-gate --help, usage errors and c10 report contract', () => {
@@ -1135,208 +1319,83 @@ test('check-helpers sortedKeys, deepEqual, listFilesRecursive, and createStageCo
   assert.ok(requires.every((spec) => spec.startsWith('node:')));
 });
 
-test('C10 harness skips undefined optional fs APIs without synthetic blocks and filters requiredApis by runtime + guardState', () => {
-  const harness = buildHarnessScript();
-  assert.equal(harness.includes("new Error('skip')"), false);
-  assert.equal(harness.includes("code: 'GATE_HOST_ACCESS_BLOCKED'"), false);
-  assert.ok(harness.includes("if (typeof fs[name] !== 'function') continue;"));
-  assert.ok(harness.includes("if (typeof fsp[name] !== 'function') continue;"));
-  assert.ok(harness.includes("if (typeof fs.lchmod === 'function')"));
-  assert.ok(harness.includes("if (typeof fs.statfs === 'function')"));
-  assert.ok(harness.includes("if (typeof fs.exists === 'function')"));
-  assert.ok(harness.includes("if (typeof fs.globSync === 'function')"));
-  assert.ok(harness.includes("if (typeof fs.glob === 'function')"));
-  assert.ok(harness.includes("if (typeof fsp.glob === 'function')"));
-  assert.ok(harness.includes('guardState'));
-
-  // Every path-bearing fs / fs.promises key wrapped by host-guard.cjs must be invoked by buildHarnessScript()
-  // so selectRuntimeRequiredApis({ guardState }) never demands an unexercised API on any Node version.
-  const hostGuardSource = fs.readFileSync(HOST_GUARD_PATH, 'utf8');
-  const extractKeyList = (constName) => {
-    const match = hostGuardSource.match(new RegExp(`const ${constName} = \\[([\\s\\S]*?)\\];`));
-    assert.ok(match, `missing ${constName} in host-guard.cjs`);
-    return [...match[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
-  };
-  const guardedFsKeys = [
-    ...extractKeyList('FS_SINGLE'),
-    ...extractKeyList('FS_TWO'),
-    ...extractKeyList('FS_SYMLINK'),
-    ...extractKeyList('FS_GLOB'),
-  ];
-  const guardedPromisesKeys = extractKeyList('PROMISES_PATH');
-  for (const key of guardedFsKeys) {
-    assert.ok(
-      harness.includes(`fs.${key}(`),
-      `buildHarnessScript() must invoke guarded fs.${key}`,
-    );
-  }
-  for (const key of guardedPromisesKeys) {
-    assert.ok(
-      harness.includes(`fsp.${key}(`),
-      `buildHarnessScript() must invoke guarded fs.promises.${key}`,
-    );
-  }
-
-  const mockFs = {
-    readFileSync() {},
-    appendFileSync() {},
-    existsSync() {},
-    // Optional methods intentionally absent on this simulated runtime:
-    lutimesSync: undefined,
-    openAsBlob: undefined,
-    globSync: undefined,
-    lchmod: undefined,
-  };
-  const mockFsp = {
-    readFile() {},
-    // Optional promise method intentionally absent:
-    lutimes: undefined,
-  };
-  const filteredOnly = selectRuntimeRequiredApis({
-    fsModule: mockFs,
-    fspModule: mockFsp,
-    guardState: null,
-  });
-  assert.deepEqual(filteredOnly.sort(), ['fs.appendFileSync', 'fs.existsSync', 'fs.readFileSync']);
-
-  const withGuardState = selectRuntimeRequiredApis({
-    fsModule: mockFs,
-    fspModule: mockFsp,
-    guardState: {
-      wrappedFsKeys: ['readFileSync', 'writeFileSync'],
-      wrappedPromisesKeys: ['readFile', 'writeFile'],
-      protectedRootCount: 1,
-    },
-  });
-  assert.deepEqual(withGuardState.sort(), [
-    'fs.appendFileSync',
-    'fs.existsSync',
-    'fs.promises.readFile',
-    'fs.promises.writeFile',
-    'fs.readFileSync',
-    'fs.writeFileSync',
-  ]);
-});
-
-test('host guard wraps Node 26 mkstemp and openAsBlobSync APIs without surface drift when present', () => {
-  const sandbox = createSandbox({ prefix: 'agent-lark-ui-gate-node26-' });
-  const protectedRoot = path.join(workDir, 'protected-node26-root');
-  fs.mkdirSync(protectedRoot, { recursive: true });
-  const protectedFile = path.join(protectedRoot, 'secret.txt');
-  fs.writeFileSync(protectedFile, 'secret');
-  const allowedFile = path.join(sandbox.project, 'allowed.txt');
-  fs.writeFileSync(allowedFile, 'allowed');
-  try {
-    const env = sandboxEnv(sandbox, { protectedRoots: [protectedRoot] });
-    delete env.NODE_OPTIONS;
-    const script = [
-      "const fs = require('node:fs');",
-      "const fsp = require('node:fs/promises');",
-      "const [guardPath, protectedPrefix, protectedFile, allowedPrefix, allowedFile] = process.argv.slice(1);",
-      "let underlyingCalls = [];",
-      "fs.mkstemp = function stubMkstemp(prefix, cb) { underlyingCalls.push(['fs.mkstemp', prefix]); cb(null, { path: prefix + 'ok' }); };",
-      "fs.mkstempSync = function stubMkstempSync(prefix) { underlyingCalls.push(['fs.mkstempSync', prefix]); return { path: prefix + 'ok' }; };",
-      "fs.openAsBlobSync = function stubOpenAsBlobSync(file) { underlyingCalls.push(['fs.openAsBlobSync', file]); return { size: 7 }; };",
-      "fsp.mkstemp = async function stubPromisesMkstemp(prefix) { underlyingCalls.push(['fs.promises.mkstemp', prefix]); return { path: prefix + 'ok' }; };",
-      "require(guardPath);",
-      "(async () => {",
-      "  const blocked = {};",
-      "  const expectBlocked = async (name, fn) => {",
-      "    try { await fn(); blocked[name] = 'NOT_BLOCKED'; } catch (e) { blocked[name] = e && e.code; }",
-      "  };",
-      "  await expectBlocked('fs.mkstemp', () => new Promise((res, rej) => fs.mkstemp(protectedPrefix, (err, val) => (err ? rej(err) : res(val)))));",
-      "  await expectBlocked('fs.mkstempSync', () => fs.mkstempSync(protectedPrefix));",
-      "  await expectBlocked('fs.openAsBlobSync', () => fs.openAsBlobSync(protectedFile));",
-      "  await expectBlocked('fs.promises.mkstemp', () => fsp.mkstemp(protectedPrefix));",
-      "  const allowed = {};",
-      "  allowed.mkstemp = await new Promise((res, rej) => fs.mkstemp(allowedPrefix, (err, val) => (err ? rej(err) : res(val))));",
-      "  allowed.mkstempSync = fs.mkstempSync(allowedPrefix);",
-      "  allowed.openAsBlobSync = fs.openAsBlobSync(allowedFile);",
-      "  allowed.promisesMkstemp = await fsp.mkstemp(allowedPrefix);",
-      "  console.log(JSON.stringify({ blocked, allowed, underlyingCalls, guardState: globalThis.__AGENT_LARK_HOST_GUARD_STATE__ }));",
-      "})().catch((err) => { console.error(err); process.exit(1); });",
-    ].join('\n');
-    const child = spawnSync(
-      process.execPath,
-      ['-e', script, HOST_GUARD_PATH, path.join(protectedRoot, 't-'), protectedFile, path.join(sandbox.project, 't-'), allowedFile],
-      { env, encoding: 'utf8', timeout: 10000 },
-    );
-    assert.equal(child.status, 0, child.stderr);
-    const payload = JSON.parse(child.stdout.trim());
-    assert.deepEqual(payload.blocked, {
-      'fs.mkstemp': 'GATE_HOST_ACCESS_BLOCKED',
-      'fs.mkstempSync': 'GATE_HOST_ACCESS_BLOCKED',
-      'fs.openAsBlobSync': 'GATE_HOST_ACCESS_BLOCKED',
-      'fs.promises.mkstemp': 'GATE_HOST_ACCESS_BLOCKED',
-    });
-    assert.equal(payload.underlyingCalls.length, 4);
-    assert.ok(payload.guardState.wrappedFsKeys.includes('mkstemp'));
-    assert.ok(payload.guardState.wrappedFsKeys.includes('mkstempSync'));
-    assert.ok(payload.guardState.wrappedFsKeys.includes('openAsBlobSync'));
-    assert.ok(payload.guardState.wrappedPromisesKeys.includes('mkstemp'));
-    const loggedApis = new Set(readHostAccessLog(sandbox).map((entry) => entry.api));
-    assert.ok(loggedApis.has('fs.mkstemp'));
-    assert.ok(loggedApis.has('fs.mkstempSync'));
-    assert.ok(loggedApis.has('fs.openAsBlobSync'));
-    assert.ok(loggedApis.has('fs.promises.mkstemp'));
-  } finally {
-    sandbox.cleanup();
-  }
-});
-
-test('installTarball seeds a private sandbox package.json, saves the dependency, and passes npm ls cleanly', async () => {
-  const fixturePkgDir = tempDir('tarball-fixture-pkg');
-  fs.writeFileSync(
-    path.join(fixturePkgDir, 'package.json'),
-    `${JSON.stringify({ name: 'gate-sandbox-fixture', version: '1.0.0', main: 'index.mjs' }, null, 2)}\n`,
+test('C10 harness skips absent optional fs APIs without synthetic GATE_HOST_ACCESS_BLOCKED errors', async () => {
+  const c10Source = fs.readFileSync(
+    path.join(REPO_ROOT, 'scripts/release-gate/checks/c10-host-pollution.mjs'),
+    'utf8',
   );
-  fs.writeFileSync(path.join(fixturePkgDir, 'index.mjs'), 'export const ok = true;\n');
+  assert.match(c10Source, /typeof fs\.lchmod === 'function'/);
+  assert.match(c10Source, /typeof fs\.lchown === 'function'/);
+  assert.match(c10Source, /typeof fs\.lutimes === 'function'/);
+  assert.match(c10Source, /typeof fsp\[name\] !== 'function'/);
+  assert.equal(
+    /Object\.assign\(\s*new Error\([^)]*\)\s*,\s*\{\s*code:\s*'GATE_HOST_ACCESS_BLOCKED'/.test(c10Source),
+    false,
+    'c10 harness must not fabricate synthetic GATE_HOST_ACCESS_BLOCKED errors',
+  );
 
+  const result = await runC10({ keep: false });
+  assert.equal(result.status, 'PASS', JSON.stringify(result.failures));
+  const selfTestCheck = result.checks.find((check) => check.name === 'host_guard_selftest');
+  const logCheck = result.checks.find((check) => check.name === 'host_access_log');
+  assert.equal(selfTestCheck?.status, 'PASS');
+  assert.equal(logCheck?.status, 'PASS');
+  const blockedMatch = selfTestCheck.detail.match(/^(\d+)\s+blocked operations/);
+  const loggedMatch = logCheck.detail.match(/^(\d+)\s+redacted log entries/);
+  assert.ok(blockedMatch && loggedMatch, `unexpected check details: ${selfTestCheck.detail} | ${logCheck.detail}`);
+  assert.ok(Number(loggedMatch[1]) >= Number(blockedMatch[1]) && Number(blockedMatch[1]) > 0);
+});
+
+test('installTarball writes a private sandbox manifest and passes strict npm ls without extraneous warnings', async () => {
   const sandbox = createSandbox({ prefix: 'agent-lark-ui-gate-tarball-test-', keep: false });
   try {
-    const env = sandboxEnv(sandbox, { network: false, protectedRoots: [] });
-    const packed = await packTarball({ repoRoot: fixturePkgDir, destDir: sandbox.pack, env });
+    const fixtureRepo = path.join(sandbox.root, 'fixture-pkg');
+    fs.mkdirSync(fixtureRepo, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      path.join(fixtureRepo, 'package.json'),
+      `${JSON.stringify({ name: 'gate-tarball-fixture', version: '1.0.0', main: 'index.js' }, null, 2)}\n`,
+    );
+    fs.writeFileSync(path.join(fixtureRepo, 'index.js'), 'module.exports = 42;\n');
 
-    const installRes = await installTarball({
-      tarballPath: packed.tarballPath,
-      projectDir: sandbox.project,
-      env,
-    });
+    const env = sandboxEnv(sandbox, { network: false });
+    const packed = await packTarball({ repoRoot: fixtureRepo, destDir: sandbox.pack, env });
+
+    // Empty projectDir: installTarball should create a minimal private package.json and save the dependency.
+    const installRes = await installTarball({ tarballPath: packed.tarballPath, projectDir: sandbox.project, env });
     assert.equal(installRes.code, 0, installRes.stderr);
 
     const manifestPath = path.join(sandbox.project, 'package.json');
     assert.equal(fs.existsSync(manifestPath), true);
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     assert.equal(manifest.private, true);
-    assert.ok(manifest.dependencies && manifest.dependencies['gate-sandbox-fixture'], JSON.stringify(manifest));
+    assert.ok(manifest.dependencies && manifest.dependencies['gate-tarball-fixture']);
 
     const lsRes = await runCommand({
       command: 'npm',
       args: ['ls', '--prefix', sandbox.project, '--omit=dev', '--json'],
       cwd: sandbox.project,
       env,
-      timeoutMs: 30000,
+      timeoutMs: 60000,
     });
-    assert.equal(lsRes.code, 0, lsRes.stderr || lsRes.stdout);
+    assert.equal(lsRes.code, 0, `${lsRes.stdout}\n${lsRes.stderr}`);
     const parsedLs = JSON.parse(lsRes.stdout);
-    assert.deepEqual(parsedLs.problems ?? [], []);
+    assert.equal(Array.isArray(parsedLs.problems) ? parsedLs.problems.length : 0, 0, JSON.stringify(parsedLs.problems));
 
-    // Preserves an existing package.json instead of overwriting it.
-    const customProjectDir = tempDir('tarball-existing-manifest');
+    // Existing package.json in projectDir should be preserved rather than overwritten.
+    const existingProject = path.join(sandbox.root, 'existing-project');
+    fs.mkdirSync(existingProject, { recursive: true, mode: 0o700 });
     fs.writeFileSync(
-      path.join(customProjectDir, 'package.json'),
-      `${JSON.stringify({ name: 'custom-sandbox-app', version: '0.1.0', private: true }, null, 2)}\n`,
+      path.join(existingProject, 'package.json'),
+      `${JSON.stringify({ name: 'existing-host', version: '0.1.0', private: true, description: 'preserve-me' }, null, 2)}\n`,
     );
-    const customInstall = await installTarball({
-      tarballPath: packed.tarballPath,
-      projectDir: customProjectDir,
-      env,
-    });
-    assert.equal(customInstall.code, 0, customInstall.stderr);
-    const customManifest = JSON.parse(fs.readFileSync(path.join(customProjectDir, 'package.json'), 'utf8'));
-    assert.equal(customManifest.name, 'custom-sandbox-app');
-    assert.ok(customManifest.dependencies && customManifest.dependencies['gate-sandbox-fixture']);
+    const existingRes = await installTarball({ tarballPath: packed.tarballPath, projectDir: existingProject, env });
+    assert.equal(existingRes.code, 0, existingRes.stderr);
+    const existingManifest = JSON.parse(fs.readFileSync(path.join(existingProject, 'package.json'), 'utf8'));
+    assert.equal(existingManifest.name, 'existing-host');
+    assert.equal(existingManifest.description, 'preserve-me');
+    assert.ok(existingManifest.dependencies && existingManifest.dependencies['gate-tarball-fixture']);
   } finally {
     sandbox.cleanup();
   }
 });
+

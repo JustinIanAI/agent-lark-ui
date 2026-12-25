@@ -7,6 +7,7 @@
 
 import {
   REDACTED,
+  compileSecretScrubber,
   defaultScrubber,
   normalizeSecrets,
   replaceConfiguredSecrets,
@@ -20,6 +21,7 @@ const BUILTIN_URL_RE = /https?:\/\/[^\s]+/gi;
 
 export {
   REDACTED,
+  compileSecretScrubber,
   defaultScrubber,
   normalizeSecrets,
   replaceConfiguredSecrets,

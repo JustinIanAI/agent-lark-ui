@@ -155,6 +155,7 @@ export function createOutboxStore({
   maxBackoffMs,
   auditLog = null,
   readOnly = false,
+  tombstoneRetentionMs = null,
 } = {}) {
   if (maxAttempts !== undefined && (!Number.isInteger(maxAttempts) || maxAttempts < 1)) {
     throw new TypeError('maxAttempts must be a positive integer.');
@@ -168,6 +169,13 @@ export function createOutboxStore({
   if (maxBackoffMs !== undefined && (!Number.isFinite(maxBackoffMs) || maxBackoffMs < 0)) {
     throw new TypeError('maxBackoffMs must be a non-negative number.');
   }
+  if (
+    tombstoneRetentionMs !== null &&
+    tombstoneRetentionMs !== undefined &&
+    (!Number.isFinite(tombstoneRetentionMs) || tombstoneRetentionMs < 0)
+  ) {
+    throw new TypeError('tombstoneRetentionMs must be a non-negative number.');
+  }
   const resolvedPath = filePath ? path.resolve(filePath) : null;
   const storeDir = resolvedPath
     ? path.join(path.dirname(resolvedPath), `${path.basename(resolvedPath)}.d`)
@@ -176,6 +184,12 @@ export function createOutboxStore({
   const clock = now;
   const maxAttemptsResolved = maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
   const leaseMsResolved = leaseMs ?? DEFAULT_LEASE_MS;
+  const tombstoneRetentionResolved =
+    tombstoneRetentionMs === undefined ? null : tombstoneRetentionMs;
+  // Confirmed terminal outbox_ids (delivered, dead_letter, compacted).
+  // Only populated after verifying the highest on-disk revision is terminal
+  // and non-corrupt; never caches pending or in_flight entries.
+  const terminalIds = new Set();
 
   // Worker-style backoff configuration: base * 2^(attempts-1), capped.
   const baseBackoffResolved = baseBackoffMs ?? 1000;
@@ -188,26 +202,40 @@ export function createOutboxStore({
         : ((attempts) => Math.min(maxBackoffResolved, baseBackoffResolved * 2 ** Math.max(0, attempts - 1)));
 
   function auditEvent(kind, data) {
-    if (!auditLog || typeof auditLog.record !== 'function') return;
+    if (!auditLog) return;
+    const hasAsync = typeof auditLog.recordAsync === 'function';
+    const hasSync = typeof auditLog.record === 'function';
+    if (!hasAsync && !hasSync) return;
+    const payload = {
+      event: kind,
+      event_ts: clock(),
+      // B5/R2: outbox audit events always carry the real request_id at
+      // top level (identity first, then payload, then extra) — never null.
+      request_id:
+        data?.identity?.request_id ??
+        data?.request_id ??
+        data?.extra?.request_id ??
+        data?.data?.request_id ??
+        null,
+      data: {
+        outbox_id: data?.outbox_id ?? null,
+        kind: data?.kind ?? null,
+        state: data?.state ?? null,
+        ...(data?.extra ?? {}),
+      },
+    };
+    if (hasAsync) {
+      try {
+        Promise.resolve(auditLog.recordAsync(payload)).catch(() => {
+          // audit is best-effort; never break queue operations
+        });
+      } catch {
+        // audit is best-effort; never break queue operations
+      }
+      return;
+    }
     try {
-      auditLog.record({
-        event: kind,
-        event_ts: clock(),
-        // B5/R2: outbox audit events always carry the real request_id at
-        // top level (identity first, then payload, then extra) — never null.
-        request_id:
-          data?.identity?.request_id ??
-          data?.request_id ??
-          data?.extra?.request_id ??
-          data?.data?.request_id ??
-          null,
-        data: {
-          outbox_id: data?.outbox_id ?? null,
-          kind: data?.kind ?? null,
-          state: data?.state ?? null,
-          ...(data?.extra ?? {}),
-        },
-      });
+      auditLog.record(payload);
     } catch {
       // audit is best-effort; never break queue operations
     }
@@ -223,8 +251,24 @@ export function createOutboxStore({
     );
   }
 
-  function groupEntries(names, pattern = OUTBOX_ENTRY_RE) {
-    return groupRevisionFiles(names, pattern, { keyFn: (match) => `o-${match[1]}` });
+  function filterNonTerminalNames(names) {
+    if (terminalIds.size === 0) return names;
+    return names.filter(
+      (name) =>
+        !(
+          name.length === 79 &&
+          name.charCodeAt(0) === 111 &&
+          name.charCodeAt(1) === 45 &&
+          terminalIds.has(name.slice(0, 66))
+        ),
+    );
+  }
+
+  function groupEntries(names, pattern = OUTBOX_ENTRY_RE, opts = undefined) {
+    return groupRevisionFiles(names, pattern, {
+      keyFn: (match) => `o-${match[1]}`,
+      ...opts,
+    });
   }
 
   function readText(file) {
@@ -269,10 +313,14 @@ export function createOutboxStore({
    * revision).
    */
   function readRevisions(outboxId, preGroupedItems = null) {
-    if (!storeDir) return [];
+    if (!storeDir) return { entries: [], corruptCount: 0 };
     const matched =
       preGroupedItems ??
-      groupEntries(readDirNames(), OUTBOX_REV_PREFIX_RE).get(outboxId) ??
+      groupEntries(
+        readDirNames().filter((name) => name.startsWith(`${outboxId}-r`)),
+        OUTBOX_REV_PREFIX_RE,
+        { filterKey: (key) => key === outboxId },
+      ).get(outboxId) ??
       [];
     const entries = [];
     let corruptCount = 0;
@@ -299,8 +347,12 @@ export function createOutboxStore({
       // newest readable revision must not be reported as live state.
       return { revision: 0, entry: null, corrupt: true };
     }
-    return scan.entries.length
-      ? { revision: scan.entries[scan.entries.length - 1].revision, entry: scan.entries[scan.entries.length - 1], corrupt: false }
+    const entry = scan.entries.length ? scan.entries[scan.entries.length - 1] : null;
+    if (entry && TERMINAL_STATES.has(entry.state)) {
+      terminalIds.add(outboxId);
+    }
+    return entry
+      ? { revision: entry.revision, entry, corrupt: false }
       : { revision: 0, entry: null, corrupt: false };
   }
 
@@ -326,7 +378,7 @@ export function createOutboxStore({
     if (!published.ok) return { ok: false, conflict: true };
     // Mandatory post-link highest-revision re-scan.
     const state = highestRevision(envelope.outbox_id);
-    if (state.entry && state.entry.revision === nextRevision) {
+    if (state.entry) {
       return { ok: true, revision: nextRevision, entry: state.entry };
     }
     return { ok: true, revision: nextRevision };
@@ -345,7 +397,13 @@ export function createOutboxStore({
     createdAt = null,
     identity = null,
   }) {
-    const stamp = isoNow(clock === undefined ? undefined : clock(nowMs ?? Date.now()));
+    const stamp = isoNow(
+      nowMs !== undefined && nowMs !== null
+        ? nowMs
+        : clock === undefined
+          ? undefined
+          : clock(),
+    );
     return {
       store_version: OUTBOX_STORE_VERSION,
       revision: 0,
@@ -411,9 +469,8 @@ export function createOutboxStore({
         `Outbox entry ${outboxId} was concurrently published.`,
       );
     }
-    const current = highestRevision(outboxId);
     auditEvent('outbox_enqueued', { outbox_id: outboxId, kind, state: 'pending', extra: { request_id: valid.request_id } });
-    return { ...(current.entry ?? envelope), outbox_id: outboxId, revision: 1, already_enqueued: false };
+    return { ...(published.entry ?? envelope), outbox_id: outboxId, revision: 1, already_enqueued: false };
   }
 
   function claimNext(nowValue, opts = {}) {
@@ -421,13 +478,47 @@ export function createOutboxStore({
     if (!Number.isFinite(claimLeaseMs) || claimLeaseMs <= 0) {
       throw new TypeError('leaseMs must be a positive number.');
     }
-    if (!storeDir) return null;
+    const excludeRequestIds = opts?.excludeRequestIds;
+    if (
+      excludeRequestIds !== undefined &&
+      excludeRequestIds !== null &&
+      !(excludeRequestIds instanceof Set)
+    ) {
+      throw new TypeError('excludeRequestIds must be a Set.');
+    }
+    const stats = opts?.stats && typeof opts.stats === 'object' ? opts.stats : null;
+    if (!storeDir) {
+      if (stats) stats.skippedFuture = 0;
+      return null;
+    }
+    const nowMs = isoMs(nowValue, Date.now());
     const claimable = [];
-    for (const [outboxId, items] of groupEntries(readDirNames()).entries()) {
+    let skippedFuture = 0;
+    for (const [outboxId, items] of groupEntries(
+      filterNonTerminalNames(readDirNames()),
+      OUTBOX_ENTRY_RE,
+    ).entries()) {
       const entry = readLatestEntry(items);
       if (!entry) continue;
+      if (TERMINAL_STATES.has(entry.state)) {
+        terminalIds.add(outboxId);
+        continue;
+      }
       if (entry.state !== 'pending') continue;
-      if (isoMs(entry.next_attempt_at, 0) > isoMs(nowValue, Date.now())) continue;
+      if (isoMs(entry.next_attempt_at, 0) > nowMs) {
+        skippedFuture += 1;
+        continue;
+      }
+      const requestId = entry.identity?.request_id ?? entry.payload?.request_id ?? null;
+      if (
+        excludeRequestIds &&
+        excludeRequestIds.size > 0 &&
+        typeof requestId === 'string' &&
+        requestId !== '' &&
+        excludeRequestIds.has(requestId)
+      ) {
+        continue;
+      }
       // B-02 lock: bound enforcement BEFORE claiming. An entry that has
       // already exhausted its attempts is dead-lettered directly; the
       // return value is null (never the dead_letter entry as work).
@@ -438,40 +529,43 @@ export function createOutboxStore({
           error: 'max_attempts_exceeded_before_claim',
           payload: entry.payload,
           identity: entry.identity,
-          nowMs: isoMs(nowValue, Date.now()),
+          nowMs,
           createdAt: entry.created_at,
         });
         dead.revision = entry.revision + 1;
         const published = publish(dead.revision, dead);
         if (!published.ok) continue;
+        if (stats) stats.deadLettered = (stats.deadLettered ?? 0) + 1;
         auditEvent('outbox_dead_letter', { outbox_id: outboxId, kind: entry.kind, state: 'dead_letter', request_id: entry.identity?.request_id ?? entry.payload?.request_id ?? null });
         continue;
       }
       claimable.push({ entry, outboxId, revision: entry.revision });
     }
-    if (claimable.length === 0) return null;
+    if (claimable.length === 0) {
+      if (stats) stats.skippedFuture = skippedFuture;
+      return null;
+    }
     claimable.sort((a, b) => a.entry.next_attempt_at.localeCompare(b.entry.next_attempt_at));
     const winner = claimable[0];
-    const nowIso = isoNow(nowValue);
     const next = buildEnvelope(winner.outboxId, winner.entry.kind, 'in_flight', {
       attempts: winner.entry.attempts + 1,
       maxAttempts: winner.entry.max_attempts,
       leaseId: randomUUID(),
       generation: winner.entry.generation + 1,
       nextAttemptAt: winner.entry.next_attempt_at,
-      leaseExpiresAt: new Date(isoMs(nowValue, Date.now()) + claimLeaseMs).toISOString(),
+      leaseExpiresAt: new Date(nowMs + claimLeaseMs).toISOString(),
       payload: winner.entry.payload,
       identity: winner.entry.identity,
-      nowMs: isoMs(nowValue, Date.now()),
+      nowMs,
       createdAt: winner.entry.created_at,
     });
     next.revision = winner.revision + 1;
     const published = publish(next.revision, next);
     if (!published.ok) {
+      if (stats) stats.skippedFuture = skippedFuture;
       return null;
     }
-    const current = highestRevision(winner.outboxId);
-    return current.entry ?? next;
+    return published.entry ?? next;
   }
 
   function fencedMark(outboxId, leaseId, { generation, now: nowValue, maxAttempts } = {}, build) {
@@ -548,7 +642,6 @@ export function createOutboxStore({
       error.code = 'CAS_CONFLICT';
       throw error;
     }
-    const fresh = highestRevision(outboxId);
     // B5/R2: terminal audit events are emitted ONLY for terminal states —
     // a temporary failure (pending retry) emits NO terminal event.
     if (next.state === 'delivered') {
@@ -566,7 +659,7 @@ export function createOutboxStore({
         request_id: next.identity?.request_id ?? next.payload?.request_id ?? null,
       });
     }
-    return fresh.entry ?? next;
+    return published.entry ?? next;
   }
 
   function markDelivered(outboxId, leaseId, opts = {}) {
@@ -658,7 +751,7 @@ export function createOutboxStore({
       const fresh = highestRevision(outboxId);
       return fresh.entry ?? entry;
     }
-    return highestRevision(outboxId).entry ?? next;
+    return published.entry ?? next;
   }
 
   function recover(nowValue) {
@@ -672,9 +765,16 @@ export function createOutboxStore({
     });
     let recovered = 0;
     let deadLettered = 0;
-    for (const [outboxId, items] of groupEntries(names).entries()) {
+    for (const [outboxId, items] of groupEntries(
+      filterNonTerminalNames(names),
+      OUTBOX_ENTRY_RE,
+    ).entries()) {
       const entry = readLatestEntry(items);
       if (!entry) continue;
+      if (TERMINAL_STATES.has(entry.state)) {
+        terminalIds.add(outboxId);
+        continue;
+      }
       if (entry.state !== 'in_flight') continue;
       if (isoMs(entry.lease_expires_at, NaN) <= nowMs) {
         if (entry.attempts >= entry.max_attempts) {
@@ -712,15 +812,38 @@ export function createOutboxStore({
     return { recovered, dead_lettered: deadLettered };
   }
 
-  function compact(nowValue) {
-    if (!storeDir) return { compacted: 0 };
+  function compact(nowValue, opts = {}) {
+    const retentionOpt =
+      opts?.tombstoneRetentionMs !== undefined
+        ? opts.tombstoneRetentionMs
+        : tombstoneRetentionResolved;
+    if (
+      retentionOpt !== null &&
+      (!Number.isFinite(retentionOpt) || retentionOpt < 0)
+    ) {
+      throw new TypeError('tombstoneRetentionMs must be a non-negative number.');
+    }
+    if (!storeDir) return { compacted: 0, pruned: 0 };
     const nowMs = isoMs(nowValue, Date.now());
     let compacted = 0;
+    let pruned = 0;
     for (const [outboxId, items] of groupEntries(readDirNames()).entries()) {
       const entry = readLatestEntry(items);
       if (!entry) continue;
       if (!TERMINAL_STATES.has(entry.state)) continue;
-      if (entry.state === 'compacted') continue;
+      if (entry.state === 'compacted') {
+        if (
+          retentionOpt !== null &&
+          isoMs(entry.updated_at, NaN) <= nowMs - retentionOpt
+        ) {
+          for (const item of items) {
+            unlinkBestEffort(path.join(storeDir, item.name));
+          }
+          terminalIds.delete(outboxId);
+          pruned += 1;
+        }
+        continue;
+      }
       if (isoMs(entry.updated_at, NaN) > nowMs - OUTBOX_COMPACT_AFTER_MS) continue;
       // Tombstone fence FIRST: a concurrent completion gets EEXIST and aborts.
       const tombstone = buildEnvelope(outboxId, entry.kind, 'compacted', {
@@ -739,7 +862,7 @@ export function createOutboxStore({
       }
       compacted += 1;
     }
-    return { compacted };
+    return { compacted, pruned };
   }
 
   function status() {

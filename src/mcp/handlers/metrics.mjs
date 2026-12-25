@@ -7,7 +7,7 @@ import path from 'node:path';
 import {
   computeDecisionMetrics,
   createAuditLog,
-  reconcileFromStore,
+  reconcileFromStoreAsync,
 } from '../../audit-metrics.mjs';
 import { resolveAuditPath, resolveOutboxPath } from '../../config.mjs';
 import { scrubConfiguredSecrets } from '../../secret-scrub.mjs';
@@ -111,7 +111,7 @@ export function createMetricsHandler(ctx) {
       let events = [];
       let corruptLinesSkipped = 0;
       if (auditLog) {
-        const stats = auditLog.readEventsWithStats();
+        const stats = await auditLog.readEventsWithStatsAsync();
         events = stats.events;
         corruptLinesSkipped = stats.corrupt_lines_skipped;
       }
@@ -121,14 +121,15 @@ export function createMetricsHandler(ctx) {
           filePath: storePath,
           now: clock,
         });
-        reconcileFromStore({
+        const reconciled = await reconcileFromStoreAsync({
           store: hitlStore,
           auditLog,
           now: clock,
+          existingEvents: events,
         });
-        const stats = auditLog.readEventsWithStats();
-        events = stats.events;
-        corruptLinesSkipped = stats.corrupt_lines_skipped;
+        if (reconciled.events.length > 0) {
+          events = [...events, ...reconciled.events];
+        }
       }
       if (sinceMs !== null) {
         events = events.filter(

@@ -359,6 +359,48 @@ test('pack manifest rules fail closed with stable PACK_*/TARBALL_* codes', () =>
   assert.ok(codesFor(runGuard({ root: fixtureRoot, packJson: duplicated })).includes('PACK_MANIFEST_INVALID'));
 });
 
+test('publishConfig requires exact { access: "public", provenance: true } and rejects drift', () => {
+  withPackage((pkg) => {
+    pkg.publishConfig = { access: 'public', provenance: true };
+  }, () => {
+    const result = runGuard({ root: fixtureRoot, packJson: clonePack() });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  const invalidConfigs = [
+    (pkg) => { delete pkg.publishConfig; },
+    (pkg) => { pkg.publishConfig = null; },
+    (pkg) => { pkg.publishConfig = []; },
+    (pkg) => { pkg.publishConfig = { access: 'public' }; },
+    (pkg) => { pkg.publishConfig = { provenance: true }; },
+    (pkg) => { pkg.publishConfig = { access: 'restricted', provenance: true }; },
+    (pkg) => { pkg.publishConfig = { access: 'public', provenance: false }; },
+    (pkg) => { pkg.publishConfig = { access: 'public', provenance: 'true' }; },
+    (pkg) => { pkg.publishConfig = { access: 'public', provenance: true, tag: 'next' }; },
+    (pkg) => { pkg.publishConfig = { access: 'public', provenance: true, registry: 'https://example.invalid/' }; },
+  ];
+
+  for (const mutate of invalidConfigs) {
+    withPackage(mutate, () => {
+      const result = runGuard({ root: fixtureRoot, packJson: clonePack() });
+      assert.ok(
+        codesFor(result).includes('MF_FIELD_INVALID'),
+        `invalid publishConfig was not rejected: ${JSON.stringify(result.findings)}`,
+      );
+      assert.ok(
+        result.findings.some((finding) => finding.code === 'MF_FIELD_INVALID' && finding.path === 'publishConfig'),
+        `expected MF_FIELD_INVALID on publishConfig: ${JSON.stringify(result.findings)}`,
+      );
+    });
+  }
+
+  const withWorkflow = clonePack();
+  withWorkflow[0].files.push({ path: '.github/workflows/release.yml', size: 1, mode: 420 });
+  withWorkflow[0].entryCount = withWorkflow[0].files.length;
+  const workflowResult = runGuard({ root: fixtureRoot, packJson: withWorkflow });
+  assert.ok(codesFor(workflowResult).includes('PACK_FORBIDDEN_ENTRY'));
+});
+
 test('content rules detect secrets, env placeholders, and packed package drift', () => {
   withFile('README.md', `${fs.readFileSync(path.join(fixtureRoot, 'README.md'), 'utf8')}\ntoken ${'cli_' + '0123456789abcdef'}\n`, () => {
     const result = runGuard({ root: fixtureRoot, packJson: clonePack() });
@@ -465,13 +507,111 @@ test('CLI supports --json, --help and exit codes 0/1/2', () => {
   assert.equal(usage.status, 2);
 });
 
+test('guard allows additive scripts, valid dependency semver ranges, and dynamic 1.2.0 version exclusions', () => {
+  withPackage((pkg) => {
+    pkg.scripts['ci:helper'] = 'node scripts/helper.mjs';
+  }, () => {
+    const result = runGuard({ root: fixtureRoot, packJson: clonePack() });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  withPackage((pkg) => {
+    pkg.scripts['ci:empty'] = '   ';
+  }, () => {
+    const result = runGuard({ root: fixtureRoot, packJson: clonePack() });
+    assert.ok(codesFor(result).includes('MF_SCRIPTS_INVALID'));
+  });
+
+  withPackage((pkg) => {
+    pkg.scripts['check:tarball'] = 'echo hacked';
+  }, () => {
+    const result = runGuard({ root: fixtureRoot, packJson: clonePack() });
+    assert.ok(codesFor(result).includes('MF_SCRIPTS_INVALID'));
+  });
+
+  for (const validRange of ['^1.47.0', '~1.46.2', '>=1.46.0 <2.0.0', '1.46.0 - 1.50.0', '^1.46.0 || ^2.0.0']) {
+    withPackage((pkg) => {
+      pkg.dependencies['@larksuiteoapi/node-sdk'] = validRange;
+    }, () => {
+      const result = runGuard({ root: fixtureRoot, packJson: clonePack() });
+      assert.equal(result.ok, true, `valid range ${validRange} failed: ${JSON.stringify(result.findings)}`);
+    });
+  }
+
+  for (const invalidRange of ['latest', '*', 'not-semver', '', 'file:../sdk']) {
+    withPackage((pkg) => {
+      pkg.dependencies['@larksuiteoapi/node-sdk'] = invalidRange;
+    }, () => {
+      const result = runGuard({ root: fixtureRoot, packJson: clonePack() });
+      assert.ok(
+        codesFor(result).includes('MF_DEPENDENCIES_INVALID'),
+        `invalid range ${invalidRange} not rejected: ${JSON.stringify(codesFor(result))}`,
+      );
+    });
+  }
+
+  withPackage((pkg) => {
+    delete pkg.dependencies['@larksuiteoapi/node-sdk'];
+  }, () => {
+    const result = runGuard({ root: fixtureRoot, packJson: clonePack() });
+    assert.ok(codesFor(result).includes('MF_DEPENDENCIES_INVALID'));
+  });
+
+  const futureVersion = '1.2.0';
+  const makeFuturePack = () => {
+    const pack = clonePack();
+    pack[0].version = futureVersion;
+    pack[0].filename = `agent-lark-ui-${futureVersion}.tgz`;
+    return pack;
+  };
+
+  withPackage((pkg) => {
+    pkg.version = futureVersion;
+    pkg.files = [...pkg.files, `!docs/releases/v${futureVersion}.md`];
+  }, () => {
+    const okResult = runGuard({ root: fixtureRoot, packJson: makeFuturePack() });
+    assert.equal(okResult.ok, true, JSON.stringify(okResult.findings));
+
+    const leakedNotes = makeFuturePack();
+    leakedNotes[0].files.push({ path: `docs/releases/v${futureVersion}.md`, size: 1, mode: 420 });
+    leakedNotes[0].entryCount = leakedNotes[0].files.length;
+    const leakedResult = runGuard({ root: fixtureRoot, packJson: leakedNotes });
+    assert.ok(codesFor(leakedResult).includes('PACK_EVIDENCE_INCLUDED'));
+  });
+
+  withPackage((pkg) => {
+    pkg.version = futureVersion;
+    // Omit !docs/releases/v1.2.0.md
+  }, () => {
+    const missingExclusion = runGuard({ root: fixtureRoot, packJson: makeFuturePack() });
+    assert.ok(codesFor(missingExclusion).includes('MF_FILES_INVALID'));
+  });
+
+  withPackage((pkg) => {
+    pkg.files = [...pkg.files, 'test'];
+  }, () => {
+    const unexpectedEntry = runGuard({ root: fixtureRoot, packJson: clonePack() });
+    assert.ok(codesFor(unexpectedEntry).includes('MF_FILES_INVALID'));
+  });
+});
+
 test('guard has zero external dependencies', () => {
   const source = fs.readFileSync(GUARD_PATH, 'utf8');
   const matches = [...source.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((match) => match[1]);
   assert.ok(matches.length > 0);
-  assert.ok(matches.every((specifier) => specifier.startsWith('node:') || specifier === './lib/guard-cli.mjs'));
+  assert.ok(
+    matches.every(
+      (specifier) =>
+        specifier.startsWith('node:') ||
+        specifier === './lib/guard-cli.mjs' ||
+        specifier === './lib/secret-patterns.mjs',
+    ),
+  );
   const helperSource = fs.readFileSync(path.join(REPO_ROOT, 'scripts/lib/guard-cli.mjs'), 'utf8');
   const helperSpecs = [...helperSource.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((match) => match[1]);
   assert.ok(helperSpecs.length > 0);
   assert.ok(helperSpecs.every((specifier) => specifier.startsWith('node:')));
+  const patternsSource = fs.readFileSync(path.join(REPO_ROOT, 'scripts/lib/secret-patterns.mjs'), 'utf8');
+  const patternSpecs = [...patternsSource.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((match) => match[1]);
+  assert.deepEqual(patternSpecs, []);
 });

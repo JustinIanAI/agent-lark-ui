@@ -631,3 +631,182 @@ test('markFailed accepts both numeric and callable opts.backoffMs', async (t) =>
   assert.equal(failed2.next_attempt_at, new Date(NOW_MS + 10_000).toISOString());
 });
 
+test('claimNext honors optional opts.excludeRequestIds Set and validates non-Set values', async (t) => {
+  const file = outboxFile(t);
+  const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+  store.enqueueUnique('webhook', { request_id: 'req_excl_a', execution_id: null });
+  store.enqueueUnique('card_patch', {
+    request_id: 'req_excl_a',
+    message_id: 'om_excl_a',
+    target_state: 'resolved',
+    card_revision: 'rev1',
+  });
+  store.enqueueUnique('webhook', { request_id: 'req_excl_b', execution_id: null });
+
+  assert.throws(
+    () => store.claimNext(NOW_ISO, { excludeRequestIds: ['req_excl_a'] }),
+    (error) => error instanceof TypeError && /excludeRequestIds must be a Set/.test(error.message),
+  );
+
+  // Excluding req_excl_a skips both its webhook and card_patch and claims req_excl_b.
+  const excluded = new Set(['req_excl_a']);
+  const first = store.claimNext(NOW_ISO, { excludeRequestIds: excluded });
+  assert.ok(first);
+  assert.equal(first.identity.request_id, 'req_excl_b');
+
+  // With req_excl_a still excluded and req_excl_b already in_flight, nothing is claimable.
+  const none = store.claimNext(NOW_ISO, { excludeRequestIds: excluded });
+  assert.equal(none, null);
+
+  // Removing req_excl_a from the set makes its entries claimable again.
+  excluded.delete('req_excl_a');
+  const second = store.claimNext(NOW_ISO, { excludeRequestIds: excluded });
+  assert.ok(second);
+  assert.equal(second.identity.request_id, 'req_excl_a');
+});
+
+test('repeated claimNext skips confirmed terminal files after first scan and readRevisions filters by outboxId', (t) => {
+  const file = outboxFile(t);
+  const storeA = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+
+  // Seed historical delivered entries via storeA.
+  const histIds = [];
+  for (let i = 0; i < 5; i += 1) {
+    const e = storeA.enqueueUnique('webhook', { request_id: `hist-${i}`, execution_id: null });
+    const c = storeA.claimNext(NOW_ISO);
+    storeA.markDelivered(c.outbox_id, c.lease_id);
+    histIds.push(e.outbox_id);
+  }
+
+  // Open storeB (initial recover() warms terminalIds with hist-0..4).
+  const storeB = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+
+  // Deliver two more entries via storeA AFTER storeB opened so storeB hasn't seen them yet.
+  const extIds = [];
+  for (let i = 0; i < 2; i += 1) {
+    const e = storeA.enqueueUnique('webhook', { request_id: `ext-${i}`, execution_id: null });
+    const c = storeA.claimNext(NOW_ISO);
+    storeA.markDelivered(c.outbox_id, c.lease_id);
+    extIds.push(e.outbox_id);
+  }
+  const active = storeA.enqueueUnique('webhook', { request_id: 'active-1', execution_id: null });
+
+  const readFiles = [];
+  const origReadFileSync = fs.readFileSync;
+  fs.readFileSync = (filePathArg, ...rest) => {
+    readFiles.push(path.basename(String(filePathArg)));
+    return origReadFileSync(filePathArg, ...rest);
+  };
+  t.after(() => {
+    fs.readFileSync = origReadFileSync;
+  });
+
+  // First claimNext on storeB: skips histIds (warmed by recover), reads extIds once to confirm terminal,
+  // and claims active-1.
+  const claimed = storeB.claimNext(NOW_ISO);
+  assert.ok(claimed);
+  assert.equal(claimed.outbox_id, active.outbox_id);
+  for (const histId of histIds) {
+    assert.ok(
+      !readFiles.some((name) => name.startsWith(`${histId}-r`)),
+      `must not re-read already-terminal ${histId}`,
+    );
+  }
+  for (const extId of extIds) {
+    assert.ok(
+      readFiles.some((name) => name.startsWith(`${extId}-r`)),
+      `first scan should verify newly-observed external terminal ${extId}`,
+    );
+  }
+
+  // Single-entry readRevisions (via markDelivered) must only read files matching active.outbox_id.
+  readFiles.length = 0;
+  const delivered = storeB.markDelivered(claimed.outbox_id, claimed.lease_id);
+  assert.equal(delivered.state, 'delivered');
+  assert.ok(readFiles.length > 0, 'markDelivered should read revisions of the target entry');
+  assert.ok(
+    readFiles.every((name) => name.startsWith(`${active.outbox_id}-r`)),
+    `readRevisions must filter by outboxId; saw unrelated reads: ${readFiles.join(', ')}`,
+  );
+
+  // Subsequent idle claimNext must read 0 historical terminal files.
+  readFiles.length = 0;
+  const idle = storeB.claimNext(NOW_ISO);
+  assert.equal(idle, null);
+  assert.deepEqual(readFiles, [], 'idle claimNext after warmup must read 0 terminal entry files');
+
+  // status() remains a pure disk read unaffected by terminalIds.
+  const st = storeB.status();
+  assert.equal(st.delivered, 8);
+  assert.equal(st.pending, 0);
+});
+
+test('compact preserves tombstone-first fencing and prunes tombstones older than tombstoneRetentionMs', (t) => {
+  const file = outboxFile(t);
+  const storeDir = `${file}.d`;
+  const retentionMs = 60_000;
+
+  assert.throws(
+    () => createOutboxStore({ filePath: file, now: () => NOW_ISO, tombstoneRetentionMs: -1 }),
+    /tombstoneRetentionMs must be a non-negative number/,
+  );
+
+  const store = createOutboxStore({
+    filePath: file,
+    now: () => NOW_ISO,
+    tombstoneRetentionMs: retentionMs,
+  });
+
+  // Deliver entry A at NOW_MS.
+  const entryA = store.enqueueUnique('webhook', { request_id: 'prune-a', execution_id: null });
+  const claimA = store.claimNext(NOW_ISO);
+  store.markDelivered(entryA.outbox_id, claimA.lease_id);
+
+  // Compact at NOW_MS + OUTBOX_COMPACT_AFTER_MS + 1000: tombstone created, prior revisions unlinked, not yet pruned.
+  const tCompactA = NOW_MS + OUTBOX_COMPACT_AFTER_MS + 1_000;
+  const res1 = store.compact(tCompactA);
+  assert.equal(res1.compacted, 1);
+  assert.equal(res1.pruned, 0);
+  const filesAfterCompactA = listStoreFiles(storeDir);
+  assert.deepEqual(filesAfterCompactA, [`${entryA.outbox_id}-r000004.json`]);
+  assert.equal(readEntry(storeDir, entryA.outbox_id, 4).state, 'compacted');
+
+  // Before retention window elapses, tombstone is preserved.
+  const resBeforeRetention = store.compact(tCompactA + retentionMs - 1);
+  assert.equal(resBeforeRetention.compacted, 0);
+  assert.equal(resBeforeRetention.pruned, 0);
+  assert.equal(listStoreFiles(storeDir).length, 1);
+
+  // Deliver entry B at tCompactA so its tombstone will be newer than entry A's.
+  const storeB = createOutboxStore({
+    filePath: file,
+    now: () => new Date(tCompactA).toISOString(),
+  });
+  const entryB = storeB.enqueueUnique('webhook', { request_id: 'prune-b', execution_id: null });
+  const claimB = storeB.claimNext(tCompactA);
+  storeB.markDelivered(entryB.outbox_id, claimB.lease_id);
+
+  // Compact at tCompactA + OUTBOX_COMPACT_AFTER_MS + 1000:
+  // - entry A's tombstone is past retentionMs -> pruned
+  // - entry B is compacted into a fresh tombstone -> preserved (tombstone-first fencing)
+  const tCompactB = tCompactA + OUTBOX_COMPACT_AFTER_MS + 1_000;
+  const res2 = store.compact(tCompactB);
+  assert.equal(res2.compacted, 1);
+  assert.equal(res2.pruned, 1);
+  const filesAfterPrune = listStoreFiles(storeDir);
+  assert.deepEqual(filesAfterPrune, [`${entryB.outbox_id}-r000004.json`]);
+  assert.equal(store.status().compacted, 1);
+
+  // Per-call override with tombstoneRetentionMs: null disables pruning even when store has retention configured.
+  const resDisabled = store.compact(tCompactB + retentionMs + 10_000, { tombstoneRetentionMs: null });
+  assert.equal(resDisabled.pruned, 0);
+  assert.equal(listStoreFiles(storeDir).length, 1);
+
+  // Per-call override with numeric retention prunes entry B's expired tombstone.
+  const resFinal = store.compact(tCompactB + retentionMs + 10_000, { tombstoneRetentionMs: retentionMs });
+  assert.equal(resFinal.pruned, 1);
+  assert.deepEqual(listStoreFiles(storeDir), []);
+  assert.equal(store.status().compacted, 0);
+});
+
+

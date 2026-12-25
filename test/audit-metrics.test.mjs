@@ -9,9 +9,11 @@ import {
   createAuditLog,
   computeDecisionMetrics,
   reconcileFromStore,
+  reconcileFromStoreAsync,
   AuditLogError,
   AUDIT_SALT_FILE,
 } from '../src/audit-metrics.mjs';
+import { createCardActionHandler } from '../src/hitl-callback.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 
 const NOW_ISO = '2026-12-18T00:00:00.000Z';
@@ -818,4 +820,278 @@ log.record({ event: 'decision_resolved', event_ts: '2026-12-18T00:00:00.000Z', r
     fs.readFileSync(claimPath, 'utf8').includes('fast-rotator-token'),
     'the aborted slow rotator never unlinked the fast rotator\'s claim',
   );
+});
+
+// ---------------------------------------------------------------------------
+// Async audit I/O, zero Atomics.wait / busy-wait, and Fast-ACK decoupling
+// ---------------------------------------------------------------------------
+
+test('async-audit: zero Atomics.wait or busy-wait loops remain in src/audit-metrics.mjs', () => {
+  const source = fs.readFileSync(
+    new URL('../src/audit-metrics.mjs', import.meta.url),
+    'utf8',
+  );
+  assert.equal(source.includes('Atomics.wait'), false, 'Atomics.wait must not appear in src/audit-metrics.mjs');
+  assert.equal(
+    /while\s*\(\s*Date\.now\(\)\s*</.test(source),
+    false,
+    'busy-wait Date.now() loop must not appear in src/audit-metrics.mjs',
+  );
+});
+
+test('async-audit: recordAsync + readEventsWithStatsAsync preserve scrubbing, salt 0o600, 3-gen rotation, corrupt count, and read bound', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'audit.jsonl');
+  const log = createAuditLog({
+    filePath: file,
+    now: () => NOW_ISO,
+    maxFileBytes: 600,
+    scrubber: (text) => text.replace('topsecret', '[REDACTED]'),
+  });
+
+  for (let i = 0; i < 6; i += 1) {
+    await log.recordAsync({
+      event: 'decision_resolved',
+      event_ts: NOW_ISO,
+      request_id: `async-rot-${i}`,
+      actor_open_id: 'ou_abcdefghijklmnop',
+      data: { note: `value topsecret ${i}` },
+    });
+  }
+
+  const saltFile = path.join(dir, AUDIT_SALT_FILE);
+  assert.ok(fs.existsSync(saltFile), '.audit-salt created lazily on recordAsync');
+  assert.equal(fs.statSync(saltFile).mode & 0o777, 0o600, '.audit-salt mode is 0o600');
+  assert.ok(fs.existsSync(`${file}.1`) || fs.existsSync(`${file}.2`), 'rotation occurred');
+
+  // Append a corrupt line to the active file.
+  fs.appendFileSync(file, '{broken-json\n', 'utf8');
+
+  const stats = await log.readEventsWithStatsAsync();
+  assert.equal(stats.corrupt_lines_skipped, 1);
+  assert.deepEqual(
+    stats.events.map((e) => e.request_id),
+    ['async-rot-0', 'async-rot-1', 'async-rot-2', 'async-rot-3', 'async-rot-4', 'async-rot-5'],
+  );
+  assert.equal(stats.events[0].data.note, 'value [REDACTED] 0');
+  assert.match(stats.events[0].actor_hash, /^[0-9a-f]{64}$/);
+  assert.equal(stats.events[0].actor_open_id_display, 'ou_a****mnop');
+
+  // Read bound (maxFileBytes * 4) is enforced asynchronously.
+  const tinyLog = createAuditLog({ filePath: file, now: () => NOW_ISO, maxFileBytes: 10 });
+  await assert.rejects(
+    () => tinyLog.readEventsWithStatsAsync(),
+    (error) => error instanceof AuditLogError && /exceeds read bound/.test(error.message),
+  );
+});
+
+test('async-audit: reconcileFromStoreAsync accepts preloaded events without re-reading disk and returns backfilled list', async (t) => {
+  const dir = tmpDir(t);
+  const store = new HitlRequestStore({
+    filePath: path.join(dir, 'hitl.json'),
+    now: () => NOW_ISO,
+  });
+  const log = createAuditLog({
+    filePath: path.join(dir, 'audit.jsonl'),
+    now: () => NOW_ISO,
+    salt: 'reconcile-async-salt',
+  });
+
+  store.registerAndSupersede(
+    {
+      request_id: 'rec_async_1',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Async reconcile',
+      summary: 'Backfill via recordAsync',
+      options: [{ id: 'approve', label: 'Approve' }],
+    },
+    { message_id: 'om_1', chat_id: 'oc_1', created_at: NOW_ISO },
+  );
+  store.beginProcessing('rec_async_1', { choice_id: 'approve' });
+  store.commitResolved(
+    'rec_async_1',
+    {
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      operator_id: 'ou_operator_1234',
+      resolved_at: NOW_ISO,
+      event_id: 'ev_async_1',
+    },
+    { lease_id: store.get('rec_async_1').processing.lease_id },
+  );
+
+  let readCalls = 0;
+  const wrappedLog = {
+    ...log,
+    readEvents: () => {
+      readCalls += 1;
+      return log.readEvents();
+    },
+    readEventsWithStatsAsync: async () => {
+      readCalls += 1;
+      return log.readEventsWithStatsAsync();
+    },
+  };
+
+  const first = await reconcileFromStoreAsync({
+    store,
+    auditLog: wrappedLog,
+    now: () => NOW_ISO,
+    existingEvents: [],
+  });
+  assert.equal(readCalls, 0, 'preloaded existingEvents avoids disk re-read');
+  assert.equal(first.backfilled, 1);
+  assert.equal(first.events.length, 1);
+  assert.equal(first.events[0].event, 'decision_resolved');
+  assert.equal(first.events[0].request_id, 'rec_async_1');
+  assert.match(first.events[0].actor_hash, /^[0-9a-f]{64}$/);
+
+  const second = await reconcileFromStoreAsync({
+    store,
+    auditLog: wrappedLog,
+    now: () => NOW_ISO,
+    existingEvents: first.events,
+  });
+  assert.equal(second.backfilled, 0);
+  assert.equal(second.events.length, 0);
+});
+
+test('async-audit: card callbacks meet Fast-ACK budget under rotation contention and waitForIdle drains queued audit writes', async (t) => {
+  const dir = tmpDir(t);
+  const store = new HitlRequestStore({
+    filePath: path.join(dir, 'hitl.json'),
+    now: () => NOW_ISO,
+  });
+  const auditPath = path.join(dir, 'audit.jsonl');
+
+  // Seed active audit log above maxFileBytes with a fresh foreign .rotate claim
+  // (simulating rotation contention where sync Atomics.wait used to stall).
+  fs.writeFileSync(
+    auditPath,
+    `${JSON.stringify(event({ request_id: 'seed_1' }))}\n${JSON.stringify(event({ request_id: 'seed_2' }))}\n`,
+    'utf8',
+  );
+  const claimPath = `${auditPath}.rotate`;
+  fs.writeFileSync(
+    claimPath,
+    JSON.stringify({ pid: 999999, token: 'contender-token', created_at: Date.now() }),
+    { mode: 0o600 },
+  );
+
+  let releaseAuditWrite;
+  let auditCompleted = false;
+  const realAuditLog = createAuditLog({
+    filePath: auditPath,
+    now: () => NOW_ISO,
+    salt: 'fast-ack-salt',
+    maxFileBytes: 400,
+  });
+  const gatedAuditLog = {
+    ...realAuditLog,
+    record: () => {
+      throw new Error('sync auditLog.record must not be called on callback fast path');
+    },
+    recordAsync: async (input) => {
+      await new Promise((resolve) => {
+        releaseAuditWrite = resolve;
+      });
+      const res = await realAuditLog.recordAsync(input);
+      auditCompleted = true;
+      return res;
+    },
+  };
+
+  store.registerAndSupersede(
+    {
+      request_id: 'req_fast_ack',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Fast ACK test',
+      summary: 'Terminal + unauthorized fast-ACK under contention',
+      options: [
+        { id: 'approve', label: 'Approve', style: 'primary' },
+        { id: 'reject', label: 'Reject', style: 'danger' },
+      ],
+      allowed_approvers: ['ou_owner11'],
+    },
+    { message_id: 'om_fast_1', chat_id: 'oc_fast_1', created_at: NOW_ISO },
+  );
+  store.resolve('req_fast_ack', {
+    choice_id: 'approve',
+    choice_label: 'Approve',
+    operator_id: 'ou_owner11',
+    resolved_at: NOW_ISO,
+  });
+
+  const handler = createCardActionHandler({
+    config: { allowedSenderOpenIds: ['ou_owner11', 'ou_stranger'] },
+    hitlStore: store,
+    forwardToWebhook: async () => ({ ok: true }),
+    now: () => NOW_ISO,
+    auditLog: gatedAuditLog,
+  });
+
+  // 1. Terminal branch returns immediately before audit disk I/O completes.
+  const start = performance.now();
+  const response = await handler({
+    header: { event_id: 'ev_term_1' },
+    event: {
+      operator: { open_id: 'ou_owner11' },
+      action: {
+        value: {
+          protocol: 'agent_hitl_v1',
+          request_id: 'req_fast_ack',
+          choice_id: 'approve',
+        },
+      },
+    },
+  });
+  const elapsedMs = performance.now() - start;
+  assert.equal(response.toast.type, 'warning');
+  assert.ok(elapsedMs < 50, `Fast-ACK exceeded 50ms budget: ${elapsedMs.toFixed(2)}ms`);
+  assert.equal(auditCompleted, false, 'callback must return before audit disk I/O finishes');
+
+  // waitForIdle must stay pending until the queued audit write finishes.
+  let idleResolved = false;
+  const idlePromise = handler.waitForIdle().then(() => {
+    idleResolved = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(idleResolved, false, 'waitForIdle must wait for queued audit write');
+
+  // Remove simulated claim and release gated write.
+  fs.rmSync(claimPath, { force: true });
+  releaseAuditWrite();
+  await idlePromise;
+  assert.equal(idleResolved, true);
+  assert.equal(auditCompleted, true);
+
+  // 2. Unauthorized branch also returns before audit disk I/O completes.
+  auditCompleted = false;
+  const unauthStart = performance.now();
+  const unauthResp = await handler({
+    header: { event_id: 'ev_unauth_1' },
+    event: {
+      operator: { open_id: 'ou_stranger' },
+      action: {
+        value: {
+          protocol: 'agent_hitl_v1',
+          request_id: 'req_fast_ack',
+          choice_id: 'approve',
+        },
+      },
+    },
+  });
+  const unauthMs = performance.now() - unauthStart;
+  assert.equal(unauthResp.toast.type, 'warning');
+  assert.ok(unauthMs < 50, `Unauthorized Fast-ACK exceeded 50ms budget: ${unauthMs.toFixed(2)}ms`);
+  assert.equal(auditCompleted, false, 'unauthorized callback must return before audit disk I/O');
+  releaseAuditWrite();
+  await handler.waitForIdle();
+  assert.equal(auditCompleted, true);
+
+  const stats = await realAuditLog.readEventsWithStatsAsync();
+  assert.ok(stats.events.some((e) => e.event === 'decision_resolved' && e.request_id === 'req_fast_ack'));
+  assert.ok(stats.events.some((e) => e.event === 'unauthorized_attempt' && e.request_id === 'req_fast_ack'));
 });

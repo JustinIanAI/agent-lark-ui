@@ -1079,6 +1079,7 @@ test('S2-T2: real audit log hashes the actor and never persists the raw open_id'
   const auditLog = createAuditLog({ filePath: auditPath, salt: 'r2salt-auth' });
   const { handler } = authSetup(t, { auditRecorder: auditLog });
   await handler(cardEventFor('req_auth_1', 'ou_stranger'));
+  await handler.waitForIdle();
   const events = auditLog.readEvents();
   assert.equal(events.length, 1, 'exactly one persisted event');
   const event = events[0];

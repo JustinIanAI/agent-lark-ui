@@ -807,3 +807,80 @@ test('regression: claimBatch() + resolveAppendOf() share a single snapshot witho
   assert.equal(readdirCount, 2, 'claimBatch + resolveAppendOf reuse snapshot without extra scans');
 });
 
+test('regression: enqueue performs no extra readHighest after successful publish while preserving idempotency', (t) => {
+  const dir = inboxDir(t);
+  let readdirCount = 0;
+  const inbox = createInboundInbox({
+    dir,
+    now: fixedNow(),
+    scrubber: (text) => text,
+    readdirSync: (target) => {
+      readdirCount += 1;
+      return fs.readdirSync(target);
+    },
+  });
+
+  readdirCount = 0;
+  const first = inbox.enqueue(baseRecord({ message_id: 'om_enq_opt', text: 'first' }));
+  assert.equal(first.already_enqueued, false);
+  assert.equal(first.state_version, 1);
+  assert.equal(first.text, 'first');
+  // 1 scan for pre-write idempotency check + 1 scan for post-link readHighest inside publish() = 2 total.
+  assert.equal(readdirCount, 2, 'enqueue must not perform a duplicate post-publish readHighest scan');
+
+  readdirCount = 0;
+  const duplicate = inbox.enqueue(baseRecord({ message_id: 'om_enq_opt', text: 'ignored' }));
+  assert.equal(duplicate.already_enqueued, true);
+  assert.equal(duplicate.state_version, 1);
+  assert.equal(duplicate.text, 'first');
+  assert.equal(readdirCount, 1, 'idempotent duplicate enqueue performs 1 scan and no writes');
+});
+
+test('regression: peekUnacked indexes by chat_id in a single scan and preserves ordering and truncation', (t) => {
+  const dir = inboxDir(t);
+  let readdirCount = 0;
+  const inbox = createInboundInbox({
+    dir,
+    now: fixedNow(),
+    scrubber: (text) => text,
+    readdirSync: (target) => {
+      readdirCount += 1;
+      return fs.readdirSync(target);
+    },
+  });
+
+  for (let i = 0; i < 15; i += 1) {
+    const chatId = `oc_${String(i).padStart(2, '0')}`;
+    const msgId = `om_${String(i).padStart(2, '0')}`;
+    inbox.enqueue(baseRecord({ message_id: msgId, chat_id: chatId }));
+    if (i < 10) {
+      markReady(inbox, msgId);
+    }
+    if (i < 2) {
+      const claimed = inbox.claimBatch(chatId);
+      inbox.markDispatched([msgId], { batchId: claimed[0].batch_id });
+      inbox.ack([msgId]);
+    }
+  }
+
+  readdirCount = 0;
+  const limited = inbox.peekUnacked({ limit: 5 });
+  assert.equal(readdirCount, 1, 'peekUnacked must perform exactly 1 directory scan');
+  assert.equal(limited.total_batches, 13);
+  assert.equal(limited.truncated, true);
+  assert.equal(limited.batches.length, 5);
+  assert.deepEqual(
+    limited.batches.map((b) => b.chat_id),
+    ['oc_02', 'oc_03', 'oc_04', 'oc_05', 'oc_06'],
+  );
+
+  readdirCount = 0;
+  const filtered = inbox.peekUnacked({ chatId: 'oc_04', limit: 10 });
+  assert.equal(readdirCount, 1);
+  assert.equal(filtered.total_batches, 1);
+  assert.equal(filtered.truncated, false);
+  assert.equal(filtered.batches[0].chat_id, 'oc_04');
+  assert.equal(filtered.batches[0].claimable, true);
+});
+
+

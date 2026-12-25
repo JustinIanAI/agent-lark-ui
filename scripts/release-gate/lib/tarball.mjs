@@ -55,7 +55,7 @@ export async function installTarball({ tarballPath, projectDir, env, timeoutMs =
   if (!fs.existsSync(manifestPath)) {
     fs.writeFileSync(
       manifestPath,
-      `${JSON.stringify({ name: 'agent-lark-ui-gate-sandbox', version: '0.0.0', private: true }, null, 2)}\n`,
+      `${JSON.stringify({ name: 'release-gate-sandbox', version: '0.0.0', private: true }, null, 2)}\n`,
       { mode: 0o600 },
     );
   }

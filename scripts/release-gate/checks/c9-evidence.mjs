@@ -5,19 +5,11 @@ import process from 'node:process';
 import { runCommand, redact } from '../lib/exec.mjs';
 import { createSandbox, sandboxEnv, assertIsolatedEnv, readHostAccessLog } from '../lib/sandbox.mjs';
 import { packTarball } from '../lib/tarball.mjs';
+import { C9_EVIDENCE_PATTERNS } from '../../lib/secret-patterns.mjs';
 
 const START = '<!-- C9-SIGNOFF:START -->';
 const END = '<!-- C9-SIGNOFF:END -->';
-const FORBIDDEN = [
-  { name: 'cli_id', re: /cli_[0-9a-f]{12,}/i },
-  { name: 'chat_id', re: /oc_[0-9a-f]{12,}/i },
-  { name: 'user_id', re: /ou_[0-9a-f]{12,}/i },
-  { name: 'message_id', re: /om_[0-9a-f]{12,}/i },
-  { name: 'sentinel', re: /secret-sentinel/i },
-  { name: 'bearer', re: /Bearer\s+/ },
-  { name: 'webhook', re: /https:\/\/open\.feishu\.cn\/open-apis\/bot\/v2\/hook\// },
-  { name: 'host_path', re: /(?:^|[\s`'"(])(?:\/(?:Users|home|root|private|var|opt|Volumes|tmp)\/|[A-Za-z]:\\)/ },
-];
+const FORBIDDEN = C9_EVIDENCE_PATTERNS;
 
 function extractBlock(text) {
   const startIndex = text.indexOf(START);

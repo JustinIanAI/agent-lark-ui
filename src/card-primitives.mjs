@@ -10,18 +10,13 @@ const IMAGE_KEY_RE = /^img_[A-Za-z0-9._-]+$/;
  * Build a validated Card 2.0 `img` element.
  */
 export function buildImageElement({
-  img_key: imgKey,
-  alt,
+  img_key: imgKey = undefined,
+  alt = undefined,
   mode = 'fit_horizontal',
   scale_type: scaleType = 'fit_horizontal',
   preview = true,
 } = {}) {
-  if (
-    typeof imgKey !== 'string' ||
-    !IMAGE_KEY_RE.test(imgKey) ||
-    imgKey.includes('..') ||
-    imgKey.length > 256
-  ) {
+  if (typeof imgKey !== 'string' || !IMAGE_KEY_RE.test(imgKey) || imgKey.includes('..') || imgKey.length > 256) {
     throw new RangeError(
       'buildImageElement requires a valid img_key starting with "img_" (allowed: [A-Za-z0-9._-], max 256 chars).',
     );
@@ -29,16 +24,10 @@ export function buildImageElement({
   if (typeof mode !== 'string' || !/^[A-Za-z0-9_-]+$/.test(mode)) {
     throw new RangeError('buildImageElement requires a valid img mode string.');
   }
-  if (
-    typeof scaleType !== 'string' ||
-    !/^[A-Za-z0-9_-]+$/.test(scaleType)
-  ) {
-    throw new RangeError(
-      'buildImageElement requires a valid img scale_type string.',
-    );
+  if (typeof scaleType !== 'string' || !/^[A-Za-z0-9_-]+$/.test(scaleType)) {
+    throw new RangeError('buildImageElement requires a valid img scale_type string.');
   }
-  const altText =
-    typeof alt === 'string' && alt.trim() !== '' ? alt.trim() : 'image';
+  const altText = typeof alt === 'string' && alt.trim() !== '' ? alt.trim() : 'image';
   return {
     tag: 'img',
     img_key: imgKey,

@@ -9,12 +9,7 @@ import path from 'node:path';
 
 import { createAuditLog, computeDecisionMetrics } from './audit-metrics.mjs';
 import { BLOCKS_SCHEMA } from './blocks.mjs';
-import {
-  UsageError,
-  prescanEnvFileArg,
-  scrubSecrets,
-  shouldResolveDefaultChatId,
-} from './cli-helpers.mjs';
+import { UsageError, prescanEnvFileArg, scrubSecrets, shouldResolveDefaultChatId } from './cli-helpers.mjs';
 import {
   ConfigError,
   isValidChatId,
@@ -48,19 +43,13 @@ import {
 import { createFeedDedup } from './feed-dedup.mjs';
 import { assertValidDecisionRequest } from './hitl-protocol.mjs';
 import { HitlRequestStore } from './hitl-store.mjs';
-import {
-  FEISHU_CARD_V2_PROFILE,
-  headerTemplateForIntent,
-} from './im-capability.mjs';
+import { FEISHU_CARD_V2_PROFILE, headerTemplateForIntent } from './im-capability.mjs';
 import { createLogger } from './logger.mjs';
 import { createOutboxStore } from './outbox-store.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
 import { redactSensitiveText, scrubConfiguredSecrets } from './security/redact.mjs';
 import { loadExternalTemplates } from './templates/external-loader.mjs';
-import {
-  createTemplateCatalog,
-  listTemplates,
-} from './templates/index.mjs';
+import { createTemplateCatalog, listTemplates } from './templates/index.mjs';
 import {
   normalizeTemplateSecrets,
   sanitizeTemplateDiagnostic,
@@ -242,44 +231,32 @@ function parseAllowedApprovers(value) {
     );
   }
   if (parts.length === 0) {
-    throw new UsageError(
-      '--allowed-approvers must be a non-empty comma-separated list of open_ids.',
-    );
+    throw new UsageError('--allowed-approvers must be a non-empty comma-separated list of open_ids.');
   }
   if (parts.length > 32) {
-    throw new UsageError(
-      '--allowed-approvers supports at most 32 open_ids.',
-    );
+    throw new UsageError('--allowed-approvers supports at most 32 open_ids.');
   }
   for (const entry of parts) {
     if (!ALLOWED_APPROVER_RE.test(entry)) {
-      throw new UsageError(
-        `--allowed-approvers entry "${entry}" is not a valid open_id (ou_…, 6-64 chars).`,
-      );
+      throw new UsageError(`--allowed-approvers entry "${entry}" is not a valid open_id (ou_…, 6-64 chars).`);
     }
   }
   return [...new Set(parts)];
 }
 function parseLayoutHint(value) {
   if (!LAYOUT_HINTS.includes(value)) {
-    throw new UsageError(
-      `--layout-hint must be one of ${LAYOUT_HINTS.join(', ')} (got "${value}").`,
-    );
+    throw new UsageError(`--layout-hint must be one of ${LAYOUT_HINTS.join(', ')} (got "${value}").`);
   }
   return value;
 }
 
 function parseComposerTimeoutMs(value) {
   if (!/^[0-9]+$/.test(value)) {
-    throw new UsageError(
-      '--composer-timeout must be a non-negative integer number of milliseconds.',
-    );
+    throw new UsageError('--composer-timeout must be a non-negative integer number of milliseconds.');
   }
   const parsed = Number(value);
   if (!Number.isSafeInteger(parsed) || parsed < 0) {
-    throw new UsageError(
-      '--composer-timeout must be a non-negative integer number of milliseconds.',
-    );
+    throw new UsageError('--composer-timeout must be a non-negative integer number of milliseconds.');
   }
   return parsed;
 }
@@ -336,7 +313,6 @@ function resolveCapabilityProfile(name) {
   return FEISHU_CARD_V2_PROFILE;
 }
 
-
 const SEND_NON_DEFAULT_FLAGS = new Set([
   '--help',
   '-h',
@@ -354,9 +330,9 @@ const SEND_NON_DEFAULT_FLAGS = new Set([
   '--blocks-schema',
 ]);
 
-
 export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
-  const { defaultChatId } = parserOptions ?? {};  const options = {
+  const { defaultChatId } = parserOptions ?? {};
+  const options = {
     request: undefined,
     chatId: undefined,
     store: DEFAULT_STORE_PATH,
@@ -433,9 +409,7 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
       value = args[index];
       if (value === undefined || value.startsWith('--')) {
         if (flag === '--intent') {
-          throw new UsageError(
-            'INVALID_INTENT: --intent requires one of success, info, warning, error.',
-          );
+          throw new UsageError('INVALID_INTENT: --intent requires one of success, info, warning, error.');
         }
         if (flag === '--ack-message-id') throw invalidAckMessageIdError();
         if (flag === '--ack-lease-id') throw invalidAckLeaseIdError();
@@ -444,9 +418,7 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
     }
     if (value === '') {
       if (flag === '--intent') {
-        throw new UsageError(
-          'INVALID_INTENT: --intent requires one of success, info, warning, error.',
-        );
+        throw new UsageError('INVALID_INTENT: --intent requires one of success, info, warning, error.');
       }
       if (flag === '--ack-message-id') throw invalidAckMessageIdError();
       if (flag === '--ack-lease-id') throw invalidAckLeaseIdError();
@@ -543,12 +515,9 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
     }
   }
 
-  const usesLoaderFlags =
-    options.templateFile !== undefined || options.templatesDir !== undefined;
+  const usesLoaderFlags = options.templateFile !== undefined || options.templatesDir !== undefined;
   const loaderFlagsUsageError = () =>
-    new UsageError(
-      '--template-file and --templates-dir are valid only with --template, --schema or --list-templates.',
-    );
+    new UsageError('--template-file and --templates-dir are valid only with --template, --schema or --list-templates.');
 
   if (options.help) {
     if (usesLoaderFlags) throw loaderFlagsUsageError();
@@ -596,9 +565,7 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
     options.outboxDrain ||
     options.metrics;
   if (options.intent !== undefined && intentDisallowedMode) {
-    throw new UsageError(
-      '--intent is valid only when sending a decision card (--request / --template send).',
-    );
+    throw new UsageError('--intent is valid only when sending a decision card (--request / --template send).');
   }
 
   if (options.listTemplates) {
@@ -637,13 +604,9 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
       throw new UsageError('--invalidate and --cancel are mutually exclusive.');
     }
     if (modes.includes('invalidate') || modes.includes('cancel')) {
-      throw new UsageError(
-        '--invalidate/--cancel cannot be combined with another mode.',
-      );
+      throw new UsageError('--invalidate/--cancel cannot be combined with another mode.');
     }
-    throw new UsageError(
-      `Choose exactly one mode; got: ${modes.map((mode) => `--${mode}`).join(', ')}.`,
-    );
+    throw new UsageError(`Choose exactly one mode; got: ${modes.map((mode) => `--${mode}`).join(', ')}.`);
   }
   const receiptMode =
     options.apply !== undefined
@@ -654,18 +617,12 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
           ? 'status'
           : null;
   const hasReceiptOptions =
-    options.summary !== undefined ||
-    options.executionId !== undefined ||
-    options.reportedBy !== undefined;
+    options.summary !== undefined || options.executionId !== undefined || options.reportedBy !== undefined;
   if (receiptMode === null && hasReceiptOptions) {
-    throw new UsageError(
-      '--summary, --execution-id and --reported-by require --apply or --fail.',
-    );
+    throw new UsageError('--summary, --execution-id and --reported-by require --apply or --fail.');
   }
   if (receiptMode === 'status' && hasReceiptOptions) {
-    throw new UsageError(
-      '--summary, --execution-id and --reported-by are valid only with --apply or --fail.',
-    );
+    throw new UsageError('--summary, --execution-id and --reported-by are valid only with --apply or --fail.');
   }
   if (options.schema) {
     if (!options.template) {
@@ -697,9 +654,7 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
       );
     }
     if (options.outboxStatus && (options.outboxDrain || options.metrics)) {
-      throw new UsageError(
-        '--outbox-status cannot be combined with --outbox-drain or --metrics.',
-      );
+      throw new UsageError('--outbox-status cannot be combined with --outbox-drain or --metrics.');
     }
     if (options.outboxDrain && options.metrics) {
       throw new UsageError('--outbox-drain and --metrics are mutually exclusive.');
@@ -714,28 +669,14 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
       options.chatId !== undefined ||
       options.reason !== undefined
     ) {
-      throw new UsageError(
-        `--${receiptMode} cannot be combined with --request, --template, --chat-id or --reason.`,
-      );
+      throw new UsageError(`--${receiptMode} cannot be combined with --request, --template, --chat-id or --reason.`);
     }
-    const receiptId =
-      receiptMode === 'apply'
-        ? options.apply
-        : receiptMode === 'fail'
-          ? options.fail
-          : options.status;
+    const receiptId = receiptMode === 'apply' ? options.apply : receiptMode === 'fail' ? options.fail : options.status;
     if (!REQUEST_ID_RE.test(receiptId)) {
-      throw new UsageError(
-        'request_id must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric.',
-      );
+      throw new UsageError('request_id must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric.');
     }
-    if (
-      options.executionId !== undefined &&
-      !EXECUTION_ID_RE.test(options.executionId)
-    ) {
-      throw new UsageError(
-        'execution_id must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric.',
-      );
+    if (options.executionId !== undefined && !EXECUTION_ID_RE.test(options.executionId)) {
+      throw new UsageError('execution_id must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric.');
     }
     return options;
   }
@@ -743,26 +684,14 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
   if (options.invalidate !== undefined || options.cancel !== undefined) {
     if (usesLoaderFlags) throw loaderFlagsUsageError();
     const lifecycleId = options.invalidate ?? options.cancel;
-    if (
-      options.request !== undefined ||
-      options.template !== undefined ||
-      options.chatId !== undefined
-    ) {
-      throw new UsageError(
-        '--invalidate/--cancel cannot be combined with --request, --template or --chat-id.',
-      );
+    if (options.request !== undefined || options.template !== undefined || options.chatId !== undefined) {
+      throw new UsageError('--invalidate/--cancel cannot be combined with --request, --template or --chat-id.');
     }
     if (!REQUEST_ID_RE.test(lifecycleId)) {
-      throw new UsageError(
-        'request_id must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric.',
-      );
+      throw new UsageError('request_id must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric.');
     }
     if (options.reason !== undefined) {
-      if (
-        options.reason.trim() === '' ||
-        options.reason.length > 500 ||
-        CONTROL_CHAR_RE.test(options.reason)
-      ) {
+      if (options.reason.trim() === '' || options.reason.length > 500 || CONTROL_CHAR_RE.test(options.reason)) {
         throw new UsageError(
           '--reason must be a non-blank string of at most 500 characters without control characters.',
         );
@@ -785,9 +714,7 @@ export function parseDecisionSendArgs(argv = [], parserOptions = {}) {
           : defaultChatId;
       if (resolvedChatId) {
         if (!isValidChatId(resolvedChatId)) {
-          throw new UsageError(
-            'FEISHU_CHAT_ID/LARK_CHAT_ID must be a Feishu chat id (oc_...)',
-          );
+          throw new UsageError('FEISHU_CHAT_ID/LARK_CHAT_ID must be a Feishu chat id (oc_...)');
         }
         options.chatId = resolvedChatId;
       }
@@ -851,15 +778,13 @@ function normalizeOrThrow(parsed) {
   } catch (error) {
     const detail = Array.isArray(error?.errors)
       ? error.errors.map((entry) => `${entry.code}@${entry.path}`).join(', ')
-      : error?.message ?? String(error);
+      : (error?.message ?? String(error));
     throw new UsageError(`Invalid DecisionRequest: ${detail}`);
   }
 }
 
-
 function sanitizeReactionOutcome(outcome, secrets) {
-  const scrub = (value) =>
-    redactSensitiveText(scrubSecrets(String(value ?? ''), secrets));
+  const scrub = (value) => redactSensitiveText(scrubSecrets(String(value ?? ''), secrets));
   if (!outcome || typeof outcome !== 'object') {
     return { ok: false, removed: 0, added: 0, errors: [] };
   }
@@ -883,13 +808,6 @@ function sanitizeReactionOutcome(outcome, secrets) {
   };
 }
 
-
-/**
- * CLI entry point. Returns the process exit code.
- *
- * @param {string[]} argv
- * @param {object} [io] injectable streams/sdk/client/clock for tests
- */
 function unknownTemplateResult(template, secrets = [], available = listTemplates()) {
   const safeTemplate = sanitizeTemplateDiagnostic(template, secrets, 128);
   return sanitizeTemplatePayload(
@@ -905,18 +823,12 @@ function unknownTemplateResult(template, secrets = [], available = listTemplates
 
 function compileThrowResult(template, error, secrets = []) {
   const firstLine = (value, fallback) =>
-    sanitizeTemplateDiagnostic(
-      typeof value === 'string' && value.trim() !== '' ? value : fallback,
-      secrets,
-    );
+    sanitizeTemplateDiagnostic(typeof value === 'string' && value.trim() !== '' ? value : fallback, secrets);
   const safeTemplate = sanitizeTemplateDiagnostic(template, secrets, 128);
   const entries =
     Array.isArray(error?.errors) && error.errors.length > 0
       ? error.errors.map((entry) => ({
-          field:
-            typeof entry?.path === 'string'
-              ? sanitizeTemplateDiagnostic(entry.path, secrets, 400)
-              : '$',
+          field: typeof entry?.path === 'string' ? sanitizeTemplateDiagnostic(entry.path, secrets, 400) : '$',
           code:
             typeof entry?.code === 'string' && entry.code.length > 0
               ? sanitizeTemplateDiagnostic(entry.code, secrets, 128)
@@ -1104,13 +1016,12 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       options.outboxPath ??
       (typeof env.AGENT_OUTBOX_PATH === 'string' && env.AGENT_OUTBOX_PATH.trim() !== ''
         ? env.AGENT_OUTBOX_PATH
-        : config?.outboxPath ??
-          storePath.replace(/\.json$/, '.outbox.json'));
+        : (config?.outboxPath ?? storePath.replace(/\.json$/, '.outbox.json')));
     const auditPath =
       options.auditPath ??
       (typeof env.AGENT_LARK_AUDIT_PATH === 'string' && env.AGENT_LARK_AUDIT_PATH.trim() !== ''
         ? env.AGENT_LARK_AUDIT_PATH
-        : config?.auditPath ?? null);
+        : (config?.auditPath ?? null));
 
     // R2-B6: --dry-run short-circuits BEFORE any store/salt/network write —
     // including --outbox-drain --dry-run (zero disk writes, zero claims).
@@ -1139,9 +1050,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       now,
       readOnly: !options.outboxDrain,
       auditLog,
-      scrubber: auditSecrets.length > 0
-        ? (text) => scrubConfiguredSecrets(text, auditSecrets)
-        : undefined,
+      scrubber: auditSecrets.length > 0 ? (text) => scrubConfiguredSecrets(text, auditSecrets) : undefined,
     });
     if (options.outboxStatus) {
       const status = store.status();
@@ -1154,7 +1063,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       return 0;
     }
     if (options.metrics) {
-    let events = [];
+      let events = [];
       let corruptLinesSkipped = 0;
       if (auditLog) {
         const stats = auditLog.readEventsWithStats();
@@ -1257,20 +1166,14 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         });
         if (options.json) stdout.write(`${JSON.stringify(preview)}\n`);
         else if (preview.ok) {
-          stdout.write(
-            `agent-lark-send: [dry-run] ${action} ${requestId} -> ${preview.status}\n`,
-          );
+          stdout.write(`agent-lark-send: [dry-run] ${action} ${requestId} -> ${preview.status}\n`);
           stdout.write(`${JSON.stringify(preview.card, null, 2)}\n`);
         } else {
-          stderrWrite(
-            `agent-lark-send: ${scrubSecrets(preview.message ?? preview.code, secrets)}`,
-          );
+          stderrWrite(`agent-lark-send: ${scrubSecrets(preview.message ?? preview.code, secrets)}`);
         }
         return preview.ok ? 0 : 1;
       } catch (error) {
-        stderrWrite(
-          `agent-lark-send: ${scrubSecrets(error?.message ?? error, secrets)}`,
-        );
+        stderrWrite(`agent-lark-send: ${scrubSecrets(error?.message ?? error, secrets)}`);
         return error instanceof UsageError ? 2 : 1;
       }
     }
@@ -1329,9 +1232,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         auditStore,
       });
     } catch (error) {
-      stderrWrite(
-        `agent-lark-send: ${normalizeServicePatchError(error?.message ?? error, secrets)}`,
-      );
+      stderrWrite(`agent-lark-send: ${normalizeServicePatchError(error?.message ?? error, secrets)}`);
       return error instanceof UsageError ? 2 : 1;
     }
     if (
@@ -1342,24 +1243,13 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       !result.patch_error
     ) {
       result.patched = false;
-      result.patch_error = normalizeServicePatchError(
-        `Feishu client unavailable: ${initError}`,
-        secrets,
-      );
+      result.patch_error = normalizeServicePatchError(`Feishu client unavailable: ${initError}`, secrets);
     }
     if (typeof result.patch_error === 'string') {
-      result.patch_error = normalizeServicePatchError(
-        result.patch_error,
-        secrets,
-      );
+      result.patch_error = normalizeServicePatchError(result.patch_error, secrets);
     }
     if (!result.ok) {
-      stderrWrite(
-        `agent-lark-send: ${scrubSecrets(
-          result.message ?? `${action} failed: ${result.code}`,
-          secrets,
-        )}`,
-      );
+      stderrWrite(`agent-lark-send: ${scrubSecrets(result.message ?? `${action} failed: ${result.code}`, secrets)}`);
       if (options.json) stdout.write(`${JSON.stringify(result)}\n`);
       return 1;
     }
@@ -1374,8 +1264,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
 
   if (options.invalidate !== undefined || options.cancel !== undefined) {
     const action = options.cancel !== undefined ? 'cancel' : 'invalidate';
-    const requestId =
-      action === 'cancel' ? options.cancel : options.invalidate;
+    const requestId = action === 'cancel' ? options.cancel : options.invalidate;
     const now = io.now ?? (() => new Date().toISOString());
     // v0.8.0: audit injection for --invalidate / --cancel.
     const env = io.env ?? process.env;
@@ -1410,9 +1299,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       }
       if (options.json) stdout.write(`${JSON.stringify(preview)}\n`);
       else if (preview.ok) {
-        stdout.write(
-          `agent-lark-send: [dry-run] ${action} ${requestId} -> ${preview.status}\n`,
-        );
+        stdout.write(`agent-lark-send: [dry-run] ${action} ${requestId} -> ${preview.status}\n`);
         stdout.write(`${JSON.stringify(preview.card, null, 2)}\n`);
       } else {
         if (options.json) stdout.write(`${JSON.stringify(preview)}\n`);
@@ -1470,9 +1357,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       result.patch_error = scrubSecrets(result.patch_error, secrets);
     }
     if (!result.ok) {
-      stderrWrite(
-        `agent-lark-send: ${scrubSecrets(result.message ?? `${action} failed: ${result.code}`, secrets)}`,
-      );
+      stderrWrite(`agent-lark-send: ${scrubSecrets(result.message ?? `${action} failed: ${result.code}`, secrets)}`);
       if (options.json) stdout.write(`${JSON.stringify(result)}\n`);
       return 1;
     }
@@ -1491,11 +1376,8 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   }
 
   const templateMode = options.listTemplates || options.schema || options.template !== undefined;
-  const templateSecrets = templateMode
-    ? collectServiceSecrets(io.env ?? process.env, null)
-    : [];
-  const templateDiagnostic = (value, max) =>
-    sanitizeTemplateDiagnostic(value, templateSecrets, max);
+  const templateSecrets = templateMode ? collectServiceSecrets(io.env ?? process.env, null) : [];
+  const templateDiagnostic = (value, max) => sanitizeTemplateDiagnostic(value, templateSecrets, max);
   let externalTemplates = [];
   if (templateMode) {
     let loaded;
@@ -1545,28 +1427,18 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         typeof safeLoaderResult?.code === 'string' && safeLoaderResult.code.length > 0
           ? safeLoaderResult.code
           : 'TEMPLATE_IO_ERROR';
-      stderrWrite(
-        templateDiagnostic(
-          `agent-lark-send: external template load failed (${loadCode}).`,
-          300,
-        ),
-      );
+      stderrWrite(templateDiagnostic(`agent-lark-send: external template load failed (${loadCode}).`, 300));
       return 2;
     }
     externalTemplates = Array.isArray(loaded.templates) ? loaded.templates : [];
   }
-  const templateCatalog = templateMode
-    ? createTemplateCatalog({ external: externalTemplates })
-    : null;
+  const templateCatalog = templateMode ? createTemplateCatalog({ external: externalTemplates }) : null;
 
   if (options.listTemplates) {
     const descriptors = templateCatalog.listTemplateDescriptors({
       secrets: templateSecrets,
     });
-    const payload = sanitizeTemplatePayload(
-      { ok: true, templates: descriptors },
-      templateSecrets,
-    );
+    const payload = sanitizeTemplatePayload({ ok: true, templates: descriptors }, templateSecrets);
     stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
     return 0;
   }
@@ -1576,22 +1448,12 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     const template = templateCatalog.getTemplate(templateName);
     if (!template) {
       stdout.write(
-        `${JSON.stringify(
-          unknownTemplateResult(
-            templateName,
-            templateSecrets,
-            templateCatalog.listTemplates(),
-          ),
-        )}\n`,
+        `${JSON.stringify(unknownTemplateResult(templateName, templateSecrets, templateCatalog.listTemplates()))}\n`,
       );
       return 2;
     }
     if (typeof template.getSchema !== 'function') {
-      stderrWrite(
-        templateDiagnostic(
-          `agent-lark-send: template "${templateName}" does not provide getSchema().`,
-        ),
-      );
+      stderrWrite(templateDiagnostic(`agent-lark-send: template "${templateName}" does not provide getSchema().`));
       return 2;
     }
     try {
@@ -1603,9 +1465,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       const failure = compileThrowResult(templateName, error, templateSecrets);
       stdout.write(`${JSON.stringify(failure)}\n`);
       stderrWrite(
-        templateDiagnostic(
-          `agent-lark-send: template "${templateName}" schema generation failed (${failure.code}).`,
-        ),
+        templateDiagnostic(`agent-lark-send: template "${templateName}" schema generation failed (${failure.code}).`),
       );
       return 2;
     }
@@ -1617,11 +1477,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     if (!selectedTemplate) {
       stdout.write(
         `${JSON.stringify(
-          unknownTemplateResult(
-            options.template,
-            templateSecrets,
-            templateCatalog.listTemplates(),
-          ),
+          unknownTemplateResult(options.template, templateSecrets, templateCatalog.listTemplates()),
         )}\n`,
       );
       return 2;
@@ -1633,9 +1489,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     parsed = await readJsonRequest(options, io);
   } catch (error) {
     stderrWrite(
-      templateMode
-        ? templateDiagnostic(`agent-lark-send: ${error.message}`)
-        : `agent-lark-send: ${error.message}`,
+      templateMode ? templateDiagnostic(`agent-lark-send: ${error.message}`) : `agent-lark-send: ${error.message}`,
     );
     return 2;
   }
@@ -1647,9 +1501,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     let capabilityProfile;
     try {
       capabilityProfile =
-        options.capabilityProfile === undefined
-          ? undefined
-          : resolveCapabilityProfile(options.capabilityProfile);
+        options.capabilityProfile === undefined ? undefined : resolveCapabilityProfile(options.capabilityProfile);
     } catch (error) {
       if (error instanceof UsageError) {
         stderrWrite(`agent-lark-send: ${error.message}`);
@@ -1677,16 +1529,10 @@ export async function main(argv = process.argv.slice(2), io = {}) {
           stderrWrite('Run with --help for usage.');
           return 2;
         }
-        const failure = compileThrowResult(
-          options.template,
-          compileResult.error,
-          templateSecrets,
-        );
+        const failure = compileThrowResult(options.template, compileResult.error, templateSecrets);
         stdout.write(`${JSON.stringify(failure)}\n`);
         stderrWrite(
-          templateDiagnostic(
-            `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
-          ),
+          templateDiagnostic(`agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`),
         );
         return 2;
       }
@@ -1700,26 +1546,17 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         return 2;
       }
       const code =
-        compileResult.kind === 'invalid_template_result'
-          ? 'INVALID_TEMPLATE_RESULT'
-          : 'SANITIZED_BOUNDS_ERROR';
+        compileResult.kind === 'invalid_template_result' ? 'INVALID_TEMPLATE_RESULT' : 'SANITIZED_BOUNDS_ERROR';
       const detail =
         compileResult.kind === 'sanitize_bounds_error'
           ? compileResult.error instanceof Error
             ? compileResult.error.message
             : 'template result sanitization failed'
           : compileResult.message;
-      const failure = sanitizedCompileFailure(
-        options.template,
-        templateSecrets,
-        code,
-        detail,
-      );
+      const failure = sanitizedCompileFailure(options.template, templateSecrets, code, detail);
       stdout.write(`${JSON.stringify(failure)}\n`);
       stderrWrite(
-        templateDiagnostic(
-          `agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`,
-        ),
+        templateDiagnostic(`agent-lark-send: template "${options.template}" compilation failed (${failure.code}).`),
       );
       return 2;
     }
@@ -1730,9 +1567,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       request = normalizeOrThrow(parsed);
     } catch (error) {
       stderrWrite(
-        templateMode
-          ? templateDiagnostic(`agent-lark-send: ${error.message}`)
-          : `agent-lark-send: ${error.message}`,
+        templateMode ? templateDiagnostic(`agent-lark-send: ${error.message}`) : `agent-lark-send: ${error.message}`,
       );
       return 2;
     }
@@ -1766,9 +1601,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       }
     }
     result.card = card;
-    const outputResult = templateMode
-      ? sanitizeTemplatePayload(result, templateSecrets)
-      : result;
+    const outputResult = templateMode ? sanitizeTemplatePayload(result, templateSecrets) : result;
     if (options.json) stdout.write(`${JSON.stringify(outputResult)}\n`);
     else {
       for (const warning of outputResult.warnings ?? []) {
@@ -1793,9 +1626,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     });
   } catch (error) {
     stderrWrite(
-      templateMode
-        ? templateDiagnostic(`agent-lark-send: ${error.message}`, 300)
-        : `agent-lark-send: ${error.message}`,
+      templateMode ? templateDiagnostic(`agent-lark-send: ${error.message}`, 300) : `agent-lark-send: ${error.message}`,
     );
     return 2;
   }
@@ -1820,9 +1651,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
             ? resanitized.error.message
             : 'template payload sanitization failed'
           : 'live template payload violates sanitized bounds.';
-      stderrWrite(
-        sanitizeTemplateDiagnostic(`agent-lark-send: ${detail}`, liveSecrets),
-      );
+      stderrWrite(sanitizeTemplateDiagnostic(`agent-lark-send: ${detail}`, liveSecrets));
       return 2;
     }
     outboundRequest = resanitized.request;
@@ -1854,11 +1683,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     return Date.now();
   };
   const ackSleep =
-    typeof io.sleep === 'function'
-      ? io.sleep
-      : typeof io.waitSleep === 'function'
-        ? io.waitSleep
-        : undefined;
+    typeof io.sleep === 'function' ? io.sleep : typeof io.waitSleep === 'function' ? io.waitSleep : undefined;
   const ackPreflight = await runInboundAckPreflight({
     config,
     ackMessageId,
@@ -1898,7 +1723,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     const sendAuditPath =
       options.auditPath ??
       (typeof (io.env ?? process.env).AGENT_LARK_AUDIT_PATH === 'string' &&
-        (io.env ?? process.env).AGENT_LARK_AUDIT_PATH.trim() !== ''
+      (io.env ?? process.env).AGENT_LARK_AUDIT_PATH.trim() !== ''
         ? (io.env ?? process.env).AGENT_LARK_AUDIT_PATH
         : null);
     const auditSecrets = collectServiceSecrets(io.env ?? process.env, config);
@@ -1913,12 +1738,10 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     const feedDedupPath =
       options.feedDedupPath ??
       (typeof (io.env ?? process.env).AGENT_LARK_FEED_DEDUP_PATH === 'string' &&
-        (io.env ?? process.env).AGENT_LARK_FEED_DEDUP_PATH.trim() !== ''
+      (io.env ?? process.env).AGENT_LARK_FEED_DEDUP_PATH.trim() !== ''
         ? (io.env ?? process.env).AGENT_LARK_FEED_DEDUP_PATH
-        : config.feedDedupPath ?? null);
-    const feedDedup = feedDedupPath
-      ? createFeedDedup({ filePath: feedDedupPath, now })
-      : null;
+        : (config.feedDedupPath ?? null));
+    const feedDedup = feedDedupPath ? createFeedDedup({ filePath: feedDedupPath, now }) : null;
     const feedContext = buildFeedDedupContext({
       surfacePrefix: 'cli',
       feedDedup,
@@ -1939,13 +1762,9 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     });
     // Wave 3.5 (REQ-W35-006): live JSON/outward result merges compiled
     // template warnings before any transport/feed warnings.
-    const compiledWarnings =
-      compiled && Array.isArray(compiled.warnings) ? compiled.warnings : [];
+    const compiledWarnings = compiled && Array.isArray(compiled.warnings) ? compiled.warnings : [];
     if (result.ok && compiledWarnings.length > 0) {
-      result.warnings = [
-        ...compiledWarnings,
-        ...(Array.isArray(result.warnings) ? result.warnings : []),
-      ];
+      result.warnings = [...compiledWarnings, ...(Array.isArray(result.warnings) ? result.warnings : [])];
     }
     // v1.1.0 Layer ② (REQ-V11-009 / AC-22..25): ACK is strictly last — only
     // after the card was sent, persisted and read back. Failures/suppression
@@ -1954,10 +1773,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     if (ackMessageId !== undefined) {
       if (result.ok !== true) {
         result.ack = { ok: false, skipped: true, reason: 'send_failed' };
-      } else if (
-        typeof result.message_id !== 'string' ||
-        result.message_id === ''
-      ) {
+      } else if (typeof result.message_id !== 'string' || result.message_id === '') {
         result.ack = { ok: false, skipped: true, reason: 'feed_suppressed' };
       } else {
         const finalized = await finalizeInboundAck({
@@ -1969,24 +1785,18 @@ export async function main(argv = process.argv.slice(2), io = {}) {
           config,
           logger,
           skipReaction: Boolean(options.noReaction),
-          sanitizeReaction: (outcome) =>
-            sanitizeReactionOutcome(outcome, liveSecrets),
+          sanitizeReaction: (outcome) => sanitizeReactionOutcome(outcome, liveSecrets),
         });
         result.ack = finalized.ack;
         if (finalized.warning) {
-          result.warnings = [
-            ...(Array.isArray(result.warnings) ? result.warnings : []),
-            finalized.warning,
-          ];
+          result.warnings = [...(Array.isArray(result.warnings) ? result.warnings : []), finalized.warning];
         }
         if (finalized.reaction !== undefined) {
           result.reaction = finalized.reaction;
         }
       }
     }
-    const outwardResult = templateMode
-      ? sanitizeTemplatePayload(result, liveSecrets)
-      : result;
+    const outwardResult = templateMode ? sanitizeTemplatePayload(result, liveSecrets) : result;
 
     if (!outwardResult.ok) {
       const orphanSuffix =
@@ -1997,10 +1807,9 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       stderrWrite(
         templateMode
           ? sanitizeTemplateDiagnostic(failureLine, liveSecrets)
-          : `agent-lark-send: ${scrubSecrets(
-              `${result.error?.message ?? 'send failed'}${orphanSuffix}`,
-              [config.appSecret],
-            )}`,
+          : `agent-lark-send: ${scrubSecrets(`${result.error?.message ?? 'send failed'}${orphanSuffix}`, [
+              config.appSecret,
+            ])}`,
       );
       if (options.json && outwardResult.persisted === false) {
         stdout.write(`${JSON.stringify(outwardResult)}\n`);
@@ -2041,32 +1850,20 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       const line = suppressed
         ? `Feed guard suppressed/coalesced decision card ${outwardResult.request_id} (message_id: ${outwardResult.message_id ?? '(none)'}, reason: ${outwardResult.warnings?.[0]?.reason ?? 'unknown'})`
         : `Sent decision card ${outwardResult.request_id} to ${options.chatId} (message_id: ${outwardResult.message_id}, card_schema: 2.0)`;
-      stdout.write(
-        `${templateMode ? sanitizeTemplateDiagnostic(line, liveSecrets) : line}\n`,
-      );
+      stdout.write(`${templateMode ? sanitizeTemplateDiagnostic(line, liveSecrets) : line}\n`);
       if (outwardResult.ack?.ok === true && typeof outwardResult.ack.status === 'string') {
         const ackLine = `Inbound ACK: ${outwardResult.ack.status}`;
-        stdout.write(
-          `${templateMode ? sanitizeTemplateDiagnostic(ackLine, liveSecrets) : ackLine}\n`,
-        );
-      } else if (
-        outwardResult.ack?.ok === false &&
-        typeof outwardResult.ack.code === 'string'
-      ) {
+        stdout.write(`${templateMode ? sanitizeTemplateDiagnostic(ackLine, liveSecrets) : ackLine}\n`);
+      } else if (outwardResult.ack?.ok === false && typeof outwardResult.ack.code === 'string') {
         const warnLine = `agent-lark-send: warning: INBOUND_ACK_FAILED: ${outwardResult.ack.code}`;
-        stderrWrite(
-          templateMode ? sanitizeTemplateDiagnostic(warnLine, liveSecrets) : warnLine,
-        );
+        stderrWrite(templateMode ? sanitizeTemplateDiagnostic(warnLine, liveSecrets) : warnLine);
       }
     }
     return 0;
   } catch (error) {
     stderrWrite(
       templateMode
-        ? sanitizeTemplateDiagnostic(
-            `agent-lark-send: ${error?.message ?? error}`,
-            liveSecrets,
-          )
+        ? sanitizeTemplateDiagnostic(`agent-lark-send: ${error?.message ?? error}`, liveSecrets)
         : `agent-lark-send: ${scrubSecrets(error?.message ?? error, [config.appSecret])}`,
     );
     return 1;

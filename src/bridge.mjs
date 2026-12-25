@@ -23,14 +23,8 @@ import {
 } from './config.mjs';
 import { createAuditLog } from './audit-metrics.mjs';
 import { createOutboxStore } from './outbox-store.mjs';
-import {
-  createOutboxDeliverer,
-  createOutboxScheduler,
-} from './outbox-runtime.mjs';
-import {
-  redactSensitiveText,
-  scrubConfiguredSecrets,
-} from './security/redact.mjs';
+import { createOutboxDeliverer, createOutboxScheduler } from './outbox-runtime.mjs';
+import { redactSensitiveText, scrubConfiguredSecrets } from './security/redact.mjs';
 import { downloadMessageImage } from './media.mjs';
 import { extractMessageText, hasBotMention } from './messages.mjs';
 import {
@@ -42,21 +36,11 @@ import {
   DEFAULT_MERGE_FORWARD_TIMEOUT_MS,
 } from './merge-forward.mjs';
 import { addMessageReaction } from './reactions.mjs';
-import {
-  buildIncomingMessagePayload,
-  forwardWebhook,
-} from './adapters/webhook.mjs';
+import { buildIncomingMessagePayload, forwardWebhook } from './adapters/webhook.mjs';
 import { createFeishuClient, resolveSdkDomain, toSdkLoggerLevel } from './sdk.mjs';
-import {
-  createInboundInbox,
-  DEFAULT_MAX_REVISIONS_PER_RECORD,
-} from './inbound-inbox.mjs';
+import { createInboundInbox, DEFAULT_MAX_REVISIONS_PER_RECORD } from './inbound-inbox.mjs';
 import { sanitizeError } from './error-redact.mjs';
-import {
-  deriveContextHint,
-  deriveContextHintFromRecord,
-  normalizeContextHint,
-} from './context-hint.mjs';
+import { deriveContextHint, deriveContextHintFromRecord, normalizeContextHint } from './context-hint.mjs';
 
 export { DEFAULT_INBOUND_GC_MS };
 
@@ -114,17 +98,13 @@ function recordTextForPayload(record) {
   return base ? `${base}\n${note}` : note;
 }
 
-const RECALL_EVENT_TYPES = new Set([
-  'message_owner',
-  'group_owner',
-  'group_manager',
-  'enterprise_manager',
-]);
+const RECALL_EVENT_TYPES = new Set(['message_owner', 'group_owner', 'group_manager', 'enterprise_manager']);
 
 function validRecallMessageId(value) {
   if (typeof value !== 'string') return null;
   if (value.length > 256) return null;
   if (value.trim() === '') return null;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   if (/[\u0000-\u001f\u007f-\u009f]/.test(value)) return null;
   return value;
 }
@@ -205,13 +185,9 @@ function buildBatchPayload(records) {
  * Normalize an `im.message.list` item to the WS-event shape the shared
  * inbound gates consume (including real `mentions`).
  */
-export function normalizeSweepListItem(item, { chatId, chatType } = {}) {
+export function normalizeSweepListItem(item, { chatId = undefined, chatType = undefined } = {}) {
   const content =
-    typeof item?.body?.content === 'string'
-      ? item.body.content
-      : typeof item?.content === 'string'
-        ? item.content
-        : '';
+    typeof item?.body?.content === 'string' ? item.body.content : typeof item?.content === 'string' ? item.content : '';
   const senderId = item?.sender?.id ?? item?.sender?.sender_id?.open_id ?? '';
   return {
     event_id: `sweep:${item?.message_id ?? ''}`,
@@ -233,6 +209,9 @@ export function normalizeSweepListItem(item, { chatId, chatType } = {}) {
   };
 }
 
+/**
+ * @param {Record<string, any>} params
+ */
 export function createIncomingHandler({
   config,
   logger,
@@ -249,8 +228,7 @@ export function createIncomingHandler({
   localHitl,
   hitlStore = null,
 }) {
-  const effectiveLocalHitl =
-    localHitl === undefined ? config?.localHitl === true : localHitl === true;
+  const effectiveLocalHitl = localHitl === undefined ? config?.localHitl === true : localHitl === true;
   const inboundDisabled = effectiveLocalHitl && !config?.webhookUrl;
   const work = new Set();
   const inflight = new Map();
@@ -259,17 +237,13 @@ export function createIncomingHandler({
   const coalesceMs = Number(config?.inboundCoalesceMs ?? 0);
   const ackTimeoutMs = Number(config?.inboundAckTimeoutMs ?? 60_000);
   const earlyFlush = config?.inboundEarlyFlush !== false;
-  const sleepFn =
-    typeof sleep === 'function' ? sleep : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const sleepFn = typeof sleep === 'function' ? sleep : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const logSecrets = () => mergeForwardSecrets(config);
   const redactError = (error) => sanitizeError(error, { secrets: logSecrets() });
   const sanitizeFailureReason = (error) => {
     const redacted = redactError(error);
     const rawMessage = typeof redacted?.message === 'string' ? redacted.message : '';
-    const cleaned = redactSensitiveText(rawMessage)
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 200);
+    const cleaned = redactSensitiveText(rawMessage).replace(/\s+/g, ' ').trim().slice(0, 200);
     if (!cleaned) return 'unknown error';
     if (cleaned === '[object Object]' && error !== null && typeof error === 'object') {
       try {
@@ -448,32 +422,23 @@ export function createIncomingHandler({
     if (inboundDisabled) return;
     if (!inbox) return;
     let records = typeof inbox.snapshot === 'function' ? inbox.snapshot() : null;
-    const recoveredLeases = inbox.reclaimExpiredLease(
-      records ? { at: nowMs(), records } : { at: nowMs() },
-    );
+    const recoveredLeases = inbox.reclaimExpiredLease(records ? { at: nowMs(), records } : { at: nowMs() });
     records = mergeSnapshotRecords(records, recoveredLeases);
-    const recoveredEnrichments = inbox.reclaimExpiredEnrichment(
-      records ? { at: nowMs(), records } : { at: nowMs() },
-    );
+    const recoveredEnrichments = inbox.reclaimExpiredEnrichment(records ? { at: nowMs(), records } : { at: nowMs() });
     records = mergeSnapshotRecords(records, recoveredEnrichments);
     // Bounded drain: claim one group at a time; on success keep draining,
     // on failure release/dead-letter and stop so the remaining groups stay
     // unclaimed for the next tick/notify.
     for (let groupIndex = 0; groupIndex < 100; groupIndex += 1) {
       const claimOptions =
-        groupIndex === 0 && records
-          ? { at: nowMs(), steerOnly, records }
-          : { at: nowMs(), steerOnly };
+        groupIndex === 0 && records ? { at: nowMs(), steerOnly, records } : { at: nowMs(), steerOnly };
       const claimed = inbox.claimBatch(chatId, claimOptions);
       if (claimed.length === 0) break;
       const ids = claimed.map((record) => record.message_id);
       const batchId = claimed[0].batch_id;
       const leaseId = claimed[0].lease_id;
       // Observability counter only — never part of any gateway Idempotency-Key.
-      const attempt = Math.max(
-        ...claimed.map((record) => Number(record.attempts) || 0),
-        1,
-      );
+      const attempt = Math.max(...claimed.map((record) => Number(record.attempts) || 0), 1);
       const payload = buildBatchPayload(claimed);
       let httpStatus = null;
       let forwardAttempted = false;
@@ -542,11 +507,9 @@ export function createIncomingHandler({
           }
         }
         const isRecalled = (record) =>
-          record.state === 'recalled' ||
-          (record.recalled_at !== null && record.recalled_at !== undefined);
+          record.state === 'recalled' || (record.recalled_at !== null && record.recalled_at !== undefined);
         const inFlight = live.filter((record) => record.state === 'in_flight');
-        const leaseOption =
-          typeof leaseId === 'string' && leaseId !== '' ? { leaseId } : {};
+        const leaseOption = typeof leaseId === 'string' && leaseId !== '' ? { leaseId } : {};
         if (!forwardAttempted) {
           // Pre-forward abort (recall/lease precheck failure): no webhook POST
           // was attempted, so no peer may be dead-lettered for attempts. Release
@@ -585,15 +548,9 @@ export function createIncomingHandler({
           });
           break;
         }
-        const exhausted = inFlight.filter(
-          (record) => !isRecalled(record) && record.attempts > record.max_retries,
-        );
-        const retryable = inFlight.filter(
-          (record) => !isRecalled(record) && record.attempts <= record.max_retries,
-        );
-        const releaseable = inFlight.filter(
-          (record) => isRecalled(record) || record.attempts <= record.max_retries,
-        );
+        const exhausted = inFlight.filter((record) => !isRecalled(record) && record.attempts > record.max_retries);
+        const retryable = inFlight.filter((record) => !isRecalled(record) && record.attempts <= record.max_retries);
+        const releaseable = inFlight.filter((record) => isRecalled(record) || record.attempts <= record.max_retries);
         let releaseFailed = false;
         if (releaseable.length > 0) {
           try {
@@ -748,9 +705,7 @@ export function createIncomingHandler({
 
   function scheduleNow(record, { steerOnly = false } = {}) {
     const enrichPromise = startEnrichment(record);
-    return track(
-      enrichPromise.then(() => notify(record.chat_id, { steerOnly })),
-    );
+    return track(enrichPromise.then(() => notify(record.chat_id, { steerOnly })));
   }
 
   async function flush() {
@@ -766,18 +721,14 @@ export function createIncomingHandler({
     }
   }
 
-  function tick({ at } = {}) {
+  function tick({ at = undefined } = {}) {
     if (inboundDisabled) return [];
     if (!inbox) return [];
     const nowValue = at ?? nowMs();
     let records = typeof inbox.snapshot === 'function' ? inbox.snapshot() : null;
-    const recoveredLeases = inbox.reclaimExpiredLease(
-      records ? { at: nowValue, records } : { at: nowValue },
-    );
+    const recoveredLeases = inbox.reclaimExpiredLease(records ? { at: nowValue, records } : { at: nowValue });
     records = mergeSnapshotRecords(records, recoveredLeases);
-    const recoveredEnrichments = inbox.reclaimExpiredEnrichment(
-      records ? { at: nowValue, records } : { at: nowValue },
-    );
+    const recoveredEnrichments = inbox.reclaimExpiredEnrichment(records ? { at: nowValue, records } : { at: nowValue });
     records = mergeSnapshotRecords(records, recoveredEnrichments);
 
     let byChat;
@@ -846,10 +797,7 @@ export function createIncomingHandler({
           reason: 'ack_timeout',
           chat_id: first.chat_id,
           batch_id: first.batch_id ?? null,
-          attempt: Math.max(
-            ...records.map((record) => Number(record.attempts) || 0),
-            1,
-          ),
+          attempt: Math.max(...records.map((record) => Number(record.attempts) || 0), 1),
           message_count: deadIds.length,
           message_ids: deadIds,
           max_retries: first.max_retries ?? config?.inboundMaxRetries ?? null,
@@ -868,8 +816,7 @@ export function createIncomingHandler({
     const message = data?.message;
     const sender = data?.sender;
     const senderType = sender?.sender_type ?? '';
-    const senderOpenId =
-      sender?.sender_id?.open_id ?? sender?.sender_id?.user_id ?? '';
+    const senderOpenId = sender?.sender_id?.open_id ?? sender?.sender_id?.user_id ?? '';
 
     if (senderType !== 'user') {
       logger.debug('Ignoring non-user Feishu sender', {
@@ -920,11 +867,7 @@ export function createIncomingHandler({
     }
 
     const chatType = message.chat_type ?? '';
-    if (
-      chatType !== 'p2p' &&
-      config.groupRequireMention &&
-      !hasBotMention(message)
-    ) {
+    if (chatType !== 'p2p' && config.groupRequireMention && !hasBotMention(message)) {
       logger.info('Group message without a bot mention ignored', {
         chat_id: message.chat_id ?? '',
         message_id: message.message_id,
@@ -933,14 +876,11 @@ export function createIncomingHandler({
     }
 
     if (inboundDisabled) {
-      logger.warn(
-        'Inbound message forwarding skipped: AGENT_WEBHOOK_URL is not configured in local-hitl mode',
-        {
-          message_id: message.message_id,
-          chat_id: message.chat_id ?? '',
-          local_hitl: true,
-        },
-      );
+      logger.warn('Inbound message forwarding skipped: AGENT_WEBHOOK_URL is not configured in local-hitl mode', {
+        message_id: message.message_id,
+        chat_id: message.chat_id ?? '',
+        local_hitl: true,
+      });
       return { status: 'skipped_inbound_disabled', messageId: message.message_id };
     }
 
@@ -1013,8 +953,7 @@ export function createIncomingHandler({
         timeoutMs: config.mergeForwardTimeoutMs ?? DEFAULT_MERGE_FORWARD_TIMEOUT_MS,
         // Configured service secrets are scrubbed from API failure reasons so
         // a credential-bearing SDK error can never reach the webhook payload.
-        redact: (text) =>
-          scrubConfiguredSecrets(text, mergeForwardSecrets(config)),
+        redact: (text) => scrubConfiguredSecrets(text, mergeForwardSecrets(config)),
       });
       if (expansion.ok) {
         text = expansion.text;
@@ -1059,9 +998,7 @@ export function createIncomingHandler({
           notes.push(`[image: ${downloaded.path}]`);
         } catch (error) {
           const reason = sanitizeFailureReason(error);
-          notes.push(
-            `[image download failed: ${image.imageKey} — ${reason}]`,
-          );
+          notes.push(`[image download failed: ${image.imageKey} — ${reason}]`);
           logger.warn('Feishu image download failed (non-fatal)', {
             message_id: message.message_id,
             image_key: image.imageKey,
@@ -1158,10 +1095,7 @@ export function createIncomingHandler({
     }
     const recallType = normalizeRecallEventType(data?.recall_type);
     const at = parseRecallEventTime(data?.recall_time, nowMs());
-    const chatId =
-      typeof data?.chat_id === 'string' && data.chat_id.trim() !== ''
-        ? data.chat_id
-        : undefined;
+    const chatId = typeof data?.chat_id === 'string' && data.chat_id.trim() !== '' ? data.chat_id : undefined;
     let current;
     try {
       current = inbox.recordFor(messageId);
@@ -1228,22 +1162,11 @@ export function createIncomingHandler({
   return handleFeishuEvent;
 }
 
-async function sweepChat({
-  chatId,
-  inbox,
-  config,
-  client,
-  logger,
-  handler,
-  maxPages,
-  bootstrapMs,
-  nowValue,
-}) {
+async function sweepChat({ chatId, inbox, config, client, logger, handler, maxPages, bootstrapMs, nowValue }) {
   const cursor = inbox.sweepCursor(chatId);
   const startTime = cursor > 0 ? cursor : bootstrapMs > 0 ? nowValue - bootstrapMs : nowValue;
   const startTimeSeconds = Math.max(0, Math.floor(startTime / 1000));
-  const chatType =
-    inbox.listByChat(chatId).find((record) => record.chat_type)?.chat_type ?? '';
+  const chatType = inbox.listByChat(chatId).find((record) => record.chat_type)?.chat_type ?? '';
   let pageToken;
   const seenTokens = new Set();
   let pages = 0;
@@ -1320,24 +1243,19 @@ async function sweepChat({
  * Watermark reconciliation sweep: per-chat cursors, shared gates, bounded paging.
  */
 export async function runInboundSweep({
-  inbox,
-  config,
-  client,
-  logger,
-  handler,
+  inbox = undefined,
+  config = undefined,
+  client = undefined,
+  logger = undefined,
+  handler = undefined,
   nowMs = () => Date.now(),
-  localHitl,
+  localHitl = undefined,
 } = {}) {
-  const effectiveLocalHitl =
-    localHitl === undefined ? config?.localHitl === true : localHitl === true;
+  const effectiveLocalHitl = localHitl === undefined ? config?.localHitl === true : localHitl === true;
   const inboundDisabled = effectiveLocalHitl && !config?.webhookUrl;
   if (inboundDisabled) return { chats: 0 };
   if (!inbox || !client?.im?.message?.list) return { chats: 0 };
-  if (
-    config?.inboundSweepMs !== undefined &&
-    config?.inboundSweepMs !== null &&
-    !(Number(config.inboundSweepMs) > 0)
-  ) {
+  if (config?.inboundSweepMs !== undefined && config?.inboundSweepMs !== null && !(Number(config.inboundSweepMs) > 0)) {
     return { chats: 0 };
   }
   const chats = new Set();
@@ -1352,12 +1270,8 @@ export async function runInboundSweep({
 
   const maxPages = Number(config.inboundSweepMaxPages ?? 20);
   const bootstrapMs = Number(config.inboundSweepBootstrapMs ?? 86_400_000);
-  const rawConcurrency = Number(
-    config.inboundSweepConcurrency ?? DEFAULT_INBOUND_SWEEP_CONCURRENCY,
-  );
-  const concurrency = Number.isFinite(rawConcurrency)
-    ? Math.floor(rawConcurrency)
-    : DEFAULT_INBOUND_SWEEP_CONCURRENCY;
+  const rawConcurrency = Number(config.inboundSweepConcurrency ?? DEFAULT_INBOUND_SWEEP_CONCURRENCY);
+  const concurrency = Number.isFinite(rawConcurrency) ? Math.floor(rawConcurrency) : DEFAULT_INBOUND_SWEEP_CONCURRENCY;
   const workerCount = Math.max(1, Math.min(concurrency, chatIds.length));
   const nowValue = nowMs();
 
@@ -1392,7 +1306,7 @@ export async function runInboundSweep({
  * @param {() => Promise<unknown>} run
  * @param {{ onError?: (error: unknown) => void }} [options]
  */
-export function createSweepScheduler(run, { onError } = {}) {
+export function createSweepScheduler(run, { onError = undefined } = {}) {
   let inFlight = false;
   let pendingFollowUp = false;
   let stopped = false;
@@ -1437,10 +1351,16 @@ export function createSweepScheduler(run, { onError } = {}) {
  * Create and start the Feishu/Lark WebSocket long connection.
  *
  * @param {object} params
- * @param {Readonly<object>} params.config
- * @param {object} params.logger
- * @param {object} params.sdk imported `@larksuiteoapi/node-sdk`
- * @param {typeof fetch} [params.fetchImpl]
+ * @param {any} params.config
+ * @param {any} params.logger
+ * @param {any} params.sdk imported `@larksuiteoapi/node-sdk`
+ * @param {any} [params.fetchImpl]
+ * @param {Record<string, string | undefined>} [params.env]
+ * @param {string} [params.envFile]
+ * @param {string} [params.cwd]
+ * @param {string} [params.packageRoot]
+ * @param {(path: string) => boolean} [params.existsSync]
+ * @param {(path: string, encoding?: any) => any} [params.readFileSync]
  */
 export async function startBridge({
   config,
@@ -1493,8 +1413,7 @@ export async function startBridge({
         ackTimeoutMs: config.inboundAckTimeoutMs ?? 60_000,
         coalesceMs: config.inboundCoalesceMs ?? 1_500,
         retentionMs: config.inboundRetentionMs ?? 86_400_000,
-        maxRevisionsPerRecord:
-          config.inboundMaxRevisions ?? DEFAULT_MAX_REVISIONS_PER_RECORD,
+        maxRevisionsPerRecord: config.inboundMaxRevisions ?? DEFAULT_MAX_REVISIONS_PER_RECORD,
         batchByRoot: config.inboundBatchByRoot === true,
         appendMerge: config.inboundAppendMerge !== false,
       })
@@ -1549,12 +1468,9 @@ export async function startBridge({
 
   const forwardCardAction = async (payload, context = {}) => {
     const fallbackIdempotencyKey =
-      typeof payload?.request_id === 'string' && payload.request_id
-        ? `hitl:${payload.request_id}`
-        : undefined;
+      typeof payload?.request_id === 'string' && payload.request_id ? `hitl:${payload.request_id}` : undefined;
     const idempotencyKey =
-      typeof context?.idempotencyKey === 'string' &&
-      context.idempotencyKey.trim() !== ''
+      typeof context?.idempotencyKey === 'string' && context.idempotencyKey.trim() !== ''
         ? context.idempotencyKey
         : fallbackIdempotencyKey;
     try {
@@ -1655,8 +1571,7 @@ export async function startBridge({
     'card.action.trigger': cardActionHandler,
   });
 
-  const domainHost =
-    config.feishuDomain === 'lark' ? 'open.larksuite.com' : 'open.feishu.cn';
+  const domainHost = config.feishuDomain === 'lark' ? 'open.larksuite.com' : 'open.feishu.cn';
   const wsClient = new sdk.WSClient({
     appId: config.appId,
     appSecret: config.appSecret,
@@ -1696,13 +1611,10 @@ export async function startBridge({
   });
 
   if (inboundDisabled && inbox) {
-    logger.warn(
-      'Inbound inbox delivery is disabled until AGENT_WEBHOOK_URL is configured (local-hitl mode)',
-      {
-        local_hitl: true,
-        inbound_inbox: true,
-      },
-    );
+    logger.warn('Inbound inbox delivery is disabled until AGENT_WEBHOOK_URL is configured (local-hitl mode)', {
+      local_hitl: true,
+      inbound_inbox: true,
+    });
   }
 
   await wsClient.start({ eventDispatcher });

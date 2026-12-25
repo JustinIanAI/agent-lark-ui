@@ -15,11 +15,11 @@
  * Pure functions only: the input card is cloned before mutation.
  */
 
-const ELLIPSIS = '…';
-const APPENDIX_FOLD_NOTE = '附录已折叠';
-
 import { resolveTableProfile } from './im-capability.mjs';
 import { isPlainObject } from './internal/utils.mjs';
+
+const ELLIPSIS = '…';
+const APPENDIX_FOLD_NOTE = '附录已折叠';
 
 function deepClone(value) {
   return structuredClone(value);
@@ -91,10 +91,7 @@ export function measureCardBudget(card, profile) {
  */
 export function fitsCardBudget(card, profile) {
   const measured = measureCardBudget(card, profile);
-  return (
-    measured.byte_length <= profile.card_byte_limit &&
-    measured.element_count <= profile.element_limit
-  );
+  return measured.byte_length <= profile.card_byte_limit && measured.element_count <= profile.element_limit;
 }
 
 /**
@@ -274,17 +271,11 @@ function degradeOversizedTables(elements, profile) {
       return element;
     }
     const lines = [
-      element.columns
-        .map((column) => String(column.display_name ?? column.name ?? ''))
-        .join(' | '),
+      element.columns.map((column) => String(column.display_name ?? column.name ?? '')).join(' | '),
       '---',
     ];
     for (const row of element.rows) {
-      lines.push(
-        element.columns
-          .map((column) => renderedCellText(row[column.name]))
-          .join(' | '),
-      );
+      lines.push(element.columns.map((column) => renderedCellText(row[column.name])).join(' | '));
     }
     return { tag: 'markdown', content: lines.join('\n') };
   });
@@ -295,8 +286,8 @@ function degradeOversizedTables(elements, profile) {
  * fenced body text inline. R2 P2-5: descends into nested passive markdown
  * inside collapsible_panel.elements and column_set columns.
  *
- * @param {object[]} elements
- * @returns {object[]}
+ * @param {object} element
+ * @returns {object}
  */
 function stripCodeFencesElement(element) {
   if (!isPlainObject(element, { allowNullPrototype: false })) return element;
@@ -321,9 +312,7 @@ function stripCodeFencesElement(element) {
     return {
       ...element,
       columns: element.columns.map((column) =>
-        Array.isArray(column?.elements)
-          ? { ...column, elements: column.elements.map(stripCodeFencesElement) }
-          : column,
+        Array.isArray(column?.elements) ? { ...column, elements: column.elements.map(stripCodeFencesElement) } : column,
       ),
     };
   }
@@ -388,7 +377,7 @@ function collectPassiveMarkdown(card) {
  * including nested ones (R2 P2-5). Returns a new card.
  *
  * @param {object} card
- * @param {(content: string) => string} transform
+ * @param {object} profile
  * @returns {object}
  */
 function shrinkPassiveMarkdownElements(card, profile) {
@@ -438,7 +427,10 @@ function shrinkPassiveMarkdownElements(card, profile) {
  * @param {object} replacement
  */
 function setElementByPath(card, path, replacement) {
-  const parts = path.replace(/^body\.elements/, '').split(/\.|\[(\d+)\]/).filter(Boolean);
+  const parts = path
+    .replace(/^body\.elements/, '')
+    .split(/\.|\[(\d+)\]/)
+    .filter(Boolean);
   let cursor = card.body.elements;
   for (let i = 0; i < parts.length - 1; i += 1) {
     const part = parts[i];
@@ -470,8 +462,7 @@ export function degradeCardBudget(card, profile, options = {}) {
     return { card: working, applied_rungs: appliedRungs, warnings };
   }
 
-  const measureWorking = () =>
-    measureCardBudget(working, profile);
+  const measureWorking = () => measureCardBudget(working, profile);
 
   // Only record a rung when it actually mutates the card. Rung transforms
   // receive the whole working card so rung 4 can measure the real header/
@@ -489,10 +480,7 @@ export function degradeCardBudget(card, profile, options = {}) {
     tryRung('fold_appendix_collapsibles', (card) => ({
       ...card,
       body: {
-        elements: foldTrailingAppendixPanels(
-          card.body.elements,
-          preserveCollapsibles,
-        ),
+        elements: foldTrailingAppendixPanels(card.body.elements, preserveCollapsibles),
       },
     }));
   }
@@ -509,9 +497,7 @@ export function degradeCardBudget(card, profile, options = {}) {
     }));
   }
   if (measureWorking().over_budget) {
-    tryRung('shrink_passive_markdown', (card) =>
-      shrinkPassiveMarkdownElements(card, profile),
-    );
+    tryRung('shrink_passive_markdown', (card) => shrinkPassiveMarkdownElements(card, profile));
   }
 
   const finalMeasure = measureWorking();
@@ -519,7 +505,8 @@ export function degradeCardBudget(card, profile, options = {}) {
     warnings.push({
       code: 'CARD_BUDGET_UNFIT',
       message: `card still exceeds the profile budget after degradation (${finalMeasure.byte_length} bytes / ${finalMeasure.element_count} elements)`,
-      suggestion: 'Reduce passive card content (appendices, tables, code blocks) — interactive decision controls cannot be folded.',
+      suggestion:
+        'Reduce passive card content (appendices, tables, code blocks) — interactive decision controls cannot be folded.',
       bytes_over: finalMeasure.bytes_over,
       elements_over: finalMeasure.elements_over,
     });

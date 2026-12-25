@@ -71,9 +71,7 @@ export function createOutboxDeliverer({
   webhookMaxRetries = undefined,
 } = {}) {
   const resolvedWebhookUrl =
-    nonEmptyString(webhookUrl) ||
-    nonEmptyString(env?.AGENT_WEBHOOK_URL) ||
-    nonEmptyString(config?.webhookUrl);
+    nonEmptyString(webhookUrl) || nonEmptyString(env?.AGENT_WEBHOOK_URL) || nonEmptyString(config?.webhookUrl);
 
   const resolvedWebhookFormat = (
     nonEmptyString(webhookFormat) ||
@@ -97,14 +95,10 @@ export function createOutboxDeliverer({
     parseOptionalNonNegativeInt(config?.webhookMaxRetries);
 
   const resolvedAppId =
-    nonEmptyString(env?.LARK_APP_ID) ||
-    nonEmptyString(env?.FEISHU_APP_ID) ||
-    nonEmptyString(config?.appId);
+    nonEmptyString(env?.LARK_APP_ID) || nonEmptyString(env?.FEISHU_APP_ID) || nonEmptyString(config?.appId);
 
   const resolvedAppSecret =
-    nonEmptyString(env?.LARK_APP_SECRET) ||
-    nonEmptyString(env?.FEISHU_APP_SECRET) ||
-    nonEmptyString(config?.appSecret);
+    nonEmptyString(env?.LARK_APP_SECRET) || nonEmptyString(env?.FEISHU_APP_SECRET) || nonEmptyString(config?.appSecret);
 
   const resolvedFeishuDomain = config?.feishuDomain ?? 'feishu';
   const delivererSecrets = [resolvedWebhookUrl, resolvedAppSecret].filter(Boolean);
@@ -155,17 +149,17 @@ export function createOutboxDeliverer({
           if (existing) {
             if (existing.status === 'processing') {
               if (!isProcessingLeaseStale(hitlStore, existing)) {
-                logger?.info?.(
-                  'Deferring outbox webhook delivery while decision processing lease is active',
-                  { request_id: requestId, status: existing.status },
-                );
+                logger?.info?.('Deferring outbox webhook delivery while decision processing lease is active', {
+                  request_id: requestId,
+                  status: existing.status,
+                });
                 return { ok: false, error: 'decision processing lease active' };
               }
             } else if (existing.status !== 'pending') {
-              logger?.info?.(
-                'Skipping stale outbox webhook delivery for non-pending decision',
-                { request_id: requestId, status: existing.status },
-              );
+              logger?.info?.('Skipping stale outbox webhook delivery for non-pending decision', {
+                request_id: requestId,
+                status: existing.status,
+              });
               return { ok: true, skipped: true, reason: `status_${existing.status}` };
             }
           }
@@ -179,6 +173,7 @@ export function createOutboxDeliverer({
 
       const idempotencyKey = requestId ? `hitl:${requestId}` : undefined;
       try {
+        /** @type {any} */
         const result = await forwardWebhook({
           url: resolvedWebhookUrl,
           payload,
@@ -192,8 +187,7 @@ export function createOutboxDeliverer({
         const ok =
           result &&
           typeof result === 'object' &&
-          (result.ok === true ||
-            (Number.isInteger(result.status) && result.status >= 200 && result.status < 300));
+          (result.ok === true || (Number.isInteger(result.status) && result.status >= 200 && result.status < 300));
         if (!ok) {
           return {
             ok: false,
@@ -216,8 +210,7 @@ export function createOutboxDeliverer({
             const canReconcile =
               current &&
               (current.status === 'pending' ||
-                (current.status === 'processing' &&
-                  isProcessingLeaseStale(hitlStore, current)));
+                (current.status === 'processing' && isProcessingLeaseStale(hitlStore, current)));
             if (canReconcile) {
               const resolution = {
                 choice_id: payload.choice_id,
@@ -245,10 +238,7 @@ export function createOutboxDeliverer({
                 committed = hitlStore.commitResolved(requestId, resolution);
               }
               if (committed?.ok && current.message_id && current.request) {
-                const lockedCard = renderResolvedDecisionCard(
-                  current.request,
-                  resolution,
-                );
+                const lockedCard = renderResolvedDecisionCard(current.request, resolution);
                 try {
                   if (typeof patchCard === 'function') {
                     await patchCard({ messageId: current.message_id, card: lockedCard });
@@ -266,13 +256,10 @@ export function createOutboxDeliverer({
                     }
                   }
                 } catch (patchError) {
-                  logger?.warn?.(
-                    'Outbox webhook reconciled store, but failed to lock card',
-                    {
-                      request_id: requestId,
-                      error: sanitizeError(patchError, { secrets: delivererSecrets }),
-                    },
-                  );
+                  logger?.warn?.('Outbox webhook reconciled store, but failed to lock card', {
+                    request_id: requestId,
+                    error: sanitizeError(patchError, { secrets: delivererSecrets }),
+                  });
                   if (outboxStore && typeof outboxStore.enqueueUnique === 'function') {
                     try {
                       outboxStore.enqueueUnique('card_patch', {
@@ -283,14 +270,11 @@ export function createOutboxDeliverer({
                         payload: { messageId: current.message_id, card: lockedCard },
                       });
                     } catch (enqueueError) {
-                      logger?.warn?.(
-                        'Outbox webhook reconciled store, but failed to enqueue card_patch retry',
-                        {
-                          request_id: requestId,
-                          message_id: current.message_id,
-                          error: sanitizeError(enqueueError, { secrets: delivererSecrets }),
-                        },
-                      );
+                      logger?.warn?.('Outbox webhook reconciled store, but failed to enqueue card_patch retry', {
+                        request_id: requestId,
+                        message_id: current.message_id,
+                        error: sanitizeError(enqueueError, { secrets: delivererSecrets }),
+                      });
                     }
                   }
                 }
@@ -340,8 +324,8 @@ export function createOutboxDeliverer({
  * on-demand `triggerDrain()`, and clean `AbortController` teardown via `stop()`.
  */
 export function createOutboxScheduler({
-  store,
-  deliver,
+  store = undefined,
+  deliver = undefined,
   worker: injectedWorker = null,
   drainIntervalMs = DEFAULT_OUTBOX_DRAIN_MS,
   compactIntervalMs = DEFAULT_OUTBOX_COMPACT_MS,
@@ -351,12 +335,12 @@ export function createOutboxScheduler({
   runOnStart = true,
   setIntervalImpl = setInterval,
   clearIntervalImpl = clearInterval,
-  maxAttempts,
-  baseBackoffMs,
-  maxBackoffMs,
-  leaseMs,
-  backoffMs,
-  auditLog,
+  maxAttempts = undefined,
+  baseBackoffMs = undefined,
+  maxBackoffMs = undefined,
+  leaseMs = undefined,
+  backoffMs = undefined,
+  auditLog = undefined,
 } = {}) {
   if (!store || typeof store.claimNext !== 'function') {
     throw new TypeError('store must expose claimNext().');
@@ -376,9 +360,7 @@ export function createOutboxScheduler({
     });
 
   const resolvedDrainMs =
-    drainIntervalMs === undefined || drainIntervalMs === null
-      ? DEFAULT_OUTBOX_DRAIN_MS
-      : Number(drainIntervalMs);
+    drainIntervalMs === undefined || drainIntervalMs === null ? DEFAULT_OUTBOX_DRAIN_MS : Number(drainIntervalMs);
   const resolvedCompactMs =
     compactIntervalMs === undefined || compactIntervalMs === null
       ? DEFAULT_OUTBOX_COMPACT_MS

@@ -5,11 +5,7 @@
  * module; no business logic is duplicated here.
  */
 
-import {
-  isSoleVersionFlag,
-  readPackageVersion,
-  writeVersion,
-} from './cli-meta.mjs';
+import { isSoleVersionFlag, readPackageVersion, writeVersion } from './cli-meta.mjs';
 import { runInit } from './cli-init.mjs';
 import { runDoctor } from './cli-doctor.mjs';
 import { runSetup } from './cli-setup.mjs';
@@ -34,7 +30,7 @@ const TOP_USAGE = [
   '  send     Send decision cards and manage local HITL requests',
   '  reply    Reply to Feishu/Lark messages (text or pipe tables)',
   '  inbox    Pull or ACK durable inbound inbox batches',
-  '  recall   Recall one of the bot\'s outbound messages',
+  "  recall   Recall one of the bot's outbound messages",
   '  bridge   Run the long-running inbound bridge',
   '  mcp      Run the local stdio MCP server',
   '  help     Show this help or help for a command',
@@ -46,17 +42,7 @@ const TOP_USAGE = [
   '',
 ].join('\n');
 
-const ENV_FILE_COMMANDS = new Set([
-  'init',
-  'doctor',
-  'setup',
-  'send',
-  'reply',
-  'inbox',
-  'recall',
-  'bridge',
-  'mcp',
-]);
+const ENV_FILE_COMMANDS = new Set(['init', 'doctor', 'setup', 'send', 'reply', 'inbox', 'recall', 'bridge', 'mcp']);
 
 const HELP_TARGETS = ENV_FILE_COMMANDS;
 
@@ -106,9 +92,7 @@ export async function runAgentLarkUi(argv = [], io = {}) {
   }
 
   if (isSoleVersionFlag(argv)) {
-    const version = readPackageVersion(
-      io.packageRoot !== undefined ? { packageRoot: io.packageRoot } : undefined,
-    );
+    const version = readPackageVersion(io.packageRoot !== undefined ? { packageRoot: io.packageRoot } : undefined);
     writeVersion(stdout, version);
     return 0;
   }

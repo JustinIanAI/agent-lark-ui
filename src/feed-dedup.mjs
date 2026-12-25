@@ -47,10 +47,11 @@ const CHAT_TMP_PREFIX = '.chat-tmp-';
 const TMP_FILE_PREFIX = '.tmp-';
 // BLOCK-5 (Codex R1): reject ALL C0/C1 controls including \t \n \r —
 // any of these could smuggle a second record or break line-based feed files.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const FEED_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 export class FeedDedupError extends Error {
-  constructor(message, { cause } = {}) {
+  constructor(message, { cause = undefined } = {}) {
     super(message, cause !== undefined ? { cause } : undefined);
     this.name = 'FeedDedupError';
   }
@@ -80,9 +81,7 @@ function normalizeKey(value, max, label) {
     throw new FeedDedupError(`feed ${label} must not contain control characters.`);
   }
   if (normalized.length > max) {
-    throw new FeedDedupError(
-      `feed ${label} must be at most ${max} characters (got ${normalized.length}).`,
-    );
+    throw new FeedDedupError(`feed ${label} must be at most ${max} characters (got ${normalized.length}).`);
   }
   return normalized;
 }
@@ -94,37 +93,21 @@ export function createFeedDedup({
   burstWindowMs = DEFAULT_BURST_WINDOW_MS,
   burstCapPerWindow = DEFAULT_BURST_CAP_PER_WINDOW,
 } = {}) {
-  if (
-    !Number.isFinite(cooldownMs) ||
-    !Number.isInteger(cooldownMs) ||
-    cooldownMs < 0
-  ) {
+  if (!Number.isFinite(cooldownMs) || !Number.isInteger(cooldownMs) || cooldownMs < 0) {
     throw new TypeError('cooldownMs must be a non-negative integer.');
   }
-  if (
-    !Number.isFinite(burstWindowMs) ||
-    !Number.isInteger(burstWindowMs) ||
-    burstWindowMs < 0
-  ) {
+  if (!Number.isFinite(burstWindowMs) || !Number.isInteger(burstWindowMs) || burstWindowMs < 0) {
     throw new TypeError('burstWindowMs must be a non-negative integer.');
   }
   if (burstWindowMs < cooldownMs) {
-    throw new FeedDedupError(
-      'burstWindowMs must be >= cooldownMs (the burst window spans the cooldown).',
-    );
+    throw new FeedDedupError('burstWindowMs must be >= cooldownMs (the burst window spans the cooldown).');
   }
-  if (
-    !Number.isFinite(burstCapPerWindow) ||
-    !Number.isInteger(burstCapPerWindow) ||
-    burstCapPerWindow < 1
-  ) {
+  if (!Number.isFinite(burstCapPerWindow) || !Number.isInteger(burstCapPerWindow) || burstCapPerWindow < 1) {
     throw new TypeError('burstCapPerWindow must be a positive integer.');
   }
 
   const resolvedPath = filePath ? path.resolve(filePath) : null;
-  const storeDir = resolvedPath
-    ? path.join(path.dirname(resolvedPath), `${path.basename(resolvedPath)}.d`)
-    : null;
+  const storeDir = resolvedPath ? path.join(path.dirname(resolvedPath), `${path.basename(resolvedPath)}.d`) : null;
   const clock = now;
   // In-memory window state (filePath omitted): same envelope shape as disk.
   const memoryWindows = new Map();
@@ -136,8 +119,7 @@ export function createFeedDedup({
     return (
       readDirSafe(storeDir, {
         emptyValue: null,
-        onError: (error) =>
-          new FeedDedupError(`Unable to read feed dedup directory (${storeDir}).`, { cause: error }),
+        onError: (error) => new FeedDedupError(`Unable to read feed dedup directory (${storeDir}).`, { cause: error }),
       }) ?? []
     );
   }
@@ -187,17 +169,11 @@ export function createFeedDedup({
   }
 
   function entryPath(canonicalKey, revision) {
-    return path.join(
-      storeDir,
-      `f-${canonicalKey}-r${String(revision).padStart(6, '0')}.json`,
-    );
+    return path.join(storeDir, `f-${canonicalKey}-r${String(revision).padStart(6, '0')}.json`);
   }
 
   function chatPath(chatHash, revision) {
-    return path.join(
-      storeDir,
-      `chat-${chatHash}-r${String(revision).padStart(6, '0')}.json`,
-    );
+    return path.join(storeDir, `chat-${chatHash}-r${String(revision).padStart(6, '0')}.json`);
   }
 
   function chatHashOf(chat) {
@@ -219,9 +195,7 @@ export function createFeedDedup({
   function highestChatRevision(chat) {
     if (!storeDir) {
       const memory = memoryChatWindows.get(chatHashOf(chat));
-      return memory
-        ? { revision: memory.revision, entry: memory.entry }
-        : { revision: 0, entry: null };
+      return memory ? { revision: memory.revision, entry: memory.entry } : { revision: 0, entry: null };
     }
     const entries = readChatRevisions(chat);
     return entries.length
@@ -263,7 +237,10 @@ export function createFeedDedup({
     }
     const candidate = buildChatEnvelope(chatHash, (current.revision || 0) + 1, {
       chatId: chat,
-      window: [...liveWindow, { key: canonicalKey, at: isoNow(atMs), priority: 'normal', subject_id: subjectId ?? null }],
+      window: [
+        ...liveWindow,
+        { key: canonicalKey, at: isoNow(atMs), priority: 'normal', subject_id: subjectId ?? null },
+      ],
     });
     const published = publishChat(candidate);
     if (published.ok) {
@@ -272,9 +249,7 @@ export function createFeedDedup({
     // CAS conflict: reconcile against the winning revision (bounded).
     const winner = highestChatRevision(chat);
     const winnerWindow = winner.entry?.window ?? [];
-    const liveWinner = winnerWindow.filter(
-      (item) => Date.parse(item.at) > atMs - burstWindowMs,
-    );
+    const liveWinner = winnerWindow.filter((item) => Date.parse(item.at) > atMs - burstWindowMs);
     for (const item of liveWinner) {
       if (item.key === canonicalKey) {
         return { allowed: true, revision: winner.revision };
@@ -302,8 +277,7 @@ export function createFeedDedup({
       targetPath: target,
       payload: envelope,
       fsync: true,
-      onError: (error) =>
-        new FeedDedupError(`Unable to publish feed chat revision (${target}).`, { cause: error }),
+      onError: (error) => new FeedDedupError(`Unable to publish feed chat revision (${target}).`, { cause: error }),
     });
     return published.ok ? { ok: true, revision: envelope.revision } : { ok: false, conflict: true };
   }
@@ -330,8 +304,7 @@ export function createFeedDedup({
       targetPath: target,
       payload: envelope,
       fsync: true,
-      onError: (error) =>
-        new FeedDedupError(`Unable to publish feed dedup revision (${target}).`, { cause: error }),
+      onError: (error) => new FeedDedupError(`Unable to publish feed dedup revision (${target}).`, { cause: error }),
     });
     if (!published.ok) return { ok: false, conflict: true };
     // Mandatory post-link highest-revision re-scan.
@@ -355,9 +328,7 @@ export function createFeedDedup({
   function highestRevision(canonicalKey) {
     if (!storeDir) {
       const memory = memoryWindows.get(canonicalKey);
-      return memory
-        ? { revision: memory.revision, entry: memory.entry }
-        : { revision: 0, entry: null };
+      return memory ? { revision: memory.revision, entry: memory.entry } : { revision: 0, entry: null };
     }
     const entries = readRevisions(canonicalKey);
     return entries.length
@@ -386,15 +357,13 @@ export function createFeedDedup({
    * (4) burst cap, (5) send. The reservation is published via linkSync CAS
    * so concurrent processes cannot double-send.
    */
+  /**
+   * @param {Record<string, any>} params
+   */
   function decide({ chatId, dedupKey, priority, urgency, subjectId, eventType, at }) {
     // 1. Priority bypass (B-05 lock): approvals/critical ALWAYS send, never
     // suppressed or coalesced, and never count against the burst cap.
-    if (
-      priority === 'approval' ||
-      priority === 'critical' ||
-      urgency === 'critical' ||
-      eventType === 'approval'
-    ) {
+    if (priority === 'approval' || priority === 'critical' || urgency === 'critical' || eventType === 'approval') {
       return {
         action: 'send',
         reason: 'priority_bypass',
@@ -429,7 +398,7 @@ export function createFeedDedup({
     // pass the burst cap with different keys. A non-allowed reservation
     // (full chat window, or our key already reserved by a racing winner)
     // coalesces; an allowed reservation then publishes the key envelope.
-    const preScan = countChatWideSends(chat, atMs, true);
+    const preScan = /** @type {{ count: number, names: string[] | null }} */ (countChatWideSends(chat, atMs, true));
     const reservation = reserveChatWindow(chat, canonicalKey, atMs, subjectId);
     if (!reservation.allowed) {
       return {
@@ -439,11 +408,14 @@ export function createFeedDedup({
         next_allowed_at: isoNow(atMs + cooldownMs),
       };
     }
-    const published = publish((current.revision || 0) + 1, buildEnvelope(canonicalKey, (current.revision || 0) + 1, {
-      chatId: chat,
-      lastSentAt: isoNow(atMs),
-      window: [...live, { at: isoNow(atMs), priority: 'normal', subject_id: subjectId ?? null }],
-    }));
+    const published = publish(
+      (current.revision || 0) + 1,
+      buildEnvelope(canonicalKey, (current.revision || 0) + 1, {
+        chatId: chat,
+        lastSentAt: isoNow(atMs),
+        window: [...live, { at: isoNow(atMs), priority: 'normal', subject_id: subjectId ?? null }],
+      }),
+    );
     if (!published.ok) {
       // CAS conflict on the key envelope: the winner published first —
       // re-evaluate deterministically against the new state (its

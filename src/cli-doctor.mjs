@@ -8,13 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import {
-  ConfigError,
-  isValidChatId,
-  loadConfig,
-  resolveConfigValues,
-  resolveHitlStorePath,
-} from './config.mjs';
+import { ConfigError, isValidChatId, loadConfig, resolveConfigValues, resolveHitlStorePath } from './config.mjs';
 import { readPackageVersion } from './cli-meta.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
 import { scrubConfiguredSecrets } from './security/redact.mjs';
@@ -82,13 +76,11 @@ function firstNonEmpty(values, keys) {
 }
 
 function isValidWebhookUrl(raw) {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   if (/[\s\u0000-\u001f\u007f]/.test(raw)) return false;
   try {
     const parsed = new URL(raw);
-    return (
-      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
-      parsed.hostname !== ''
-    );
+    return (parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.hostname !== '';
   } catch {
     return false;
   }
@@ -122,6 +114,7 @@ function nearestExistingAncestor(target, existsSync) {
 function sanitizeText(text, secrets) {
   const scrubbed = scrubConfiguredSecrets(String(text), secrets);
   // Collapse control characters and keep single-line details bounded.
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   const oneLine = scrubbed.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
   return oneLine.length > 300 ? `${oneLine.slice(0, 297)}...` : oneLine;
 }
@@ -218,18 +211,11 @@ export async function runDoctor(argv = [], io = {}) {
   if (Number.isFinite(nodeMajor) && nodeMajor >= 22) {
     addCheck('node_version', 'ok', String(nodeVersion));
   } else {
-    addCheck(
-      'node_version',
-      'fail',
-      String(nodeVersion),
-      'Upgrade to Node.js 22 or newer.',
-    );
+    addCheck('node_version', 'fail', String(nodeVersion), 'Upgrade to Node.js 22 or newer.');
   }
 
   // 2. package_version
-  const version = readPackageVersion(
-    packageRoot !== undefined ? { packageRoot } : undefined,
-  );
+  const version = readPackageVersion(packageRoot !== undefined ? { packageRoot } : undefined);
   addCheck('package_version', 'ok', version);
 
   // 3. env_file
@@ -249,12 +235,7 @@ export async function runDoctor(argv = [], io = {}) {
   if (appId.value !== '') {
     addCheck('app_id', 'ok', `${appId.key} present`);
   } else {
-    addCheck(
-      'app_id',
-      'fail',
-      'missing',
-      'Set LARK_APP_ID or FEISHU_APP_ID, or run agent-lark-ui init.',
-    );
+    addCheck('app_id', 'fail', 'missing', 'Set LARK_APP_ID or FEISHU_APP_ID, or run agent-lark-ui init.');
   }
 
   // 5. app_secret
@@ -262,12 +243,7 @@ export async function runDoctor(argv = [], io = {}) {
   if (appSecret.value !== '') {
     addCheck('app_secret', 'ok', 'present');
   } else {
-    addCheck(
-      'app_secret',
-      'fail',
-      'missing',
-      'Set LARK_APP_SECRET or FEISHU_APP_SECRET, or run agent-lark-ui init.',
-    );
+    addCheck('app_secret', 'fail', 'missing', 'Set LARK_APP_SECRET or FEISHU_APP_SECRET, or run agent-lark-ui init.');
   }
 
   // 6. chat_id_default
@@ -317,9 +293,7 @@ export async function runDoctor(argv = [], io = {}) {
     addCheck(
       'store_writable',
       'ok',
-      ancestor === storeParent
-        ? `writable: ${storeParent}`
-        : `nearest existing ancestor writable: ${ancestor}`,
+      ancestor === storeParent ? `writable: ${storeParent}` : `nearest existing ancestor writable: ${ancestor}`,
     );
   } else {
     addCheck(
@@ -333,12 +307,7 @@ export async function runDoctor(argv = [], io = {}) {
   // 9. webhook_url
   const rawWebhook = String(values.AGENT_WEBHOOK_URL ?? '').trim();
   if (rawWebhook === '') {
-    addCheck(
-      'webhook_url',
-      'warn',
-      'not configured',
-      'Required by agent-lark-bridge; outbound CLIs do not need it.',
-    );
+    addCheck('webhook_url', 'warn', 'not configured', 'Required by agent-lark-bridge; outbound CLIs do not need it.');
   } else if (isValidWebhookUrl(rawWebhook)) {
     addCheck('webhook_url', 'ok', 'configured (valid URL)');
   } else {
@@ -351,13 +320,7 @@ export async function runDoctor(argv = [], io = {}) {
   }
 
   // Collect secrets to scrub from every emitted string.
-  const secrets = [
-    appId.value,
-    appSecret.value,
-    chatDefault.value,
-    rawWebhook,
-    ...webhookExtraSecrets(rawWebhook),
-  ];
+  const secrets = [appId.value, appSecret.value, chatDefault.value, rawWebhook, ...webhookExtraSecrets(rawWebhook)];
 
   // 10. token_probe (only with --live)
   if (live) {
@@ -382,10 +345,7 @@ export async function runDoctor(argv = [], io = {}) {
           readFileSync,
         });
       } catch (error) {
-        const message =
-          error instanceof ConfigError
-            ? error.message
-            : safeErrorDetail(error);
+        const message = error instanceof ConfigError ? error.message : safeErrorDetail(error);
         addCheck(
           'token_probe',
           'skip',
@@ -398,13 +358,10 @@ export async function runDoctor(argv = [], io = {}) {
         try {
           let client = io.client;
           if (!client) {
-            const sdk =
-              io.sdk ??
-              (await (io.loadSdk ?? loadSdk)());
+            const sdk = io.sdk ?? (await (io.loadSdk ?? loadSdk)());
             client = (io.createFeishuClient ?? createFeishuClient)(sdk, config);
           }
-          const timeoutMs =
-            io.timeoutMs !== undefined ? io.timeoutMs : 15_000;
+          const timeoutMs = io.timeoutMs !== undefined ? io.timeoutMs : 15_000;
           const response = await withTimeout(
             Promise.resolve(
               client.auth.tenantAccessToken.internal.create({
@@ -414,16 +371,11 @@ export async function runDoctor(argv = [], io = {}) {
             timeoutMs,
           );
           const token =
-            typeof response?.data?.tenant_access_token === 'string'
-              ? response.data.tenant_access_token
-              : '';
+            typeof response?.data?.tenant_access_token === 'string' ? response.data.tenant_access_token : '';
           if (token !== '') secrets.push(token);
           const code = response?.code;
           if (typeof code === 'number' && code !== 0) {
-            const msg =
-              typeof response?.msg === 'string' && response.msg !== ''
-                ? response.msg
-                : 'unknown error';
+            const msg = typeof response?.msg === 'string' && response.msg !== '' ? response.msg : 'unknown error';
             addCheck(
               'token_probe',
               'fail',

@@ -31,13 +31,8 @@ const FIVE_ENCODINGS = [
 ];
 
 test('src/secret-scrub.mjs is a zero-dependency leaf module with zero imports', () => {
-  const source = fs.readFileSync(
-    path.join(ROOT, 'src/secret-scrub.mjs'),
-    'utf8',
-  );
-  const stripped = source
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/^\s*\/\/.*$/gm, '');
+  const source = fs.readFileSync(path.join(ROOT, 'src/secret-scrub.mjs'), 'utf8');
+  const stripped = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
   assert.equal(/\bimport\s+/.test(stripped), false, 'must have no static imports');
   assert.equal(/\bimport\s*\(/.test(stripped), false, 'must have no dynamic imports');
   assert.equal(/node:(?:fs|crypto|path)/.test(stripped), false, 'must not reference node:fs/crypto/path');
@@ -54,10 +49,7 @@ test('src/hitl-store.mjs re-exports replaceConfiguredSecrets and scrubConfigured
 });
 
 test('normalizeSecrets deduplicates, filters invalid entries, and sorts longest-first', () => {
-  assert.deepEqual(
-    normalizeSecrets(['a', 'abc', 'ab', 'abc', '', null, undefined, 42, {}]),
-    ['abc', 'ab', 'a'],
-  );
+  assert.deepEqual(normalizeSecrets(['a', 'abc', 'ab', 'abc', '', null, undefined, 42, {}]), ['abc', 'ab', 'a']);
   assert.deepEqual(normalizeSecrets('single-secret'), ['single-secret']);
   assert.deepEqual(normalizeSecrets(null), []);
   assert.deepEqual(normalizeSecrets(undefined), []);
@@ -71,18 +63,12 @@ test('defaultScrubber coerces values with String()', () => {
 });
 
 test('replaceConfiguredSecrets supports custom markers without regex replacement expansion', () => {
-  assert.equal(
-    replaceConfiguredSecrets('leak s3cr3t%2fa+b end', [SAMPLE_SECRET], '$&[MASK]'),
-    'leak $&[MASK] end',
-  );
+  assert.equal(replaceConfiguredSecrets('leak s3cr3t%2fa+b end', [SAMPLE_SECRET], '$&[MASK]'), 'leak $&[MASK] end');
 });
 
 test('longest-first matching redacts full secret before shorter prefix', () => {
   const input = 'token=secret-full-value and secret';
-  assert.equal(
-    scrubConfiguredSecrets(input, ['secret', 'secret-full-value']),
-    'token=[REDACTED] and [REDACTED]',
-  );
+  assert.equal(scrubConfiguredSecrets(input, ['secret', 'secret-full-value']), 'token=[REDACTED] and [REDACTED]');
 });
 
 test('parity: hitl-store, error-redact, feishu channel, and logger redact all five encodings of a secret with slashes and spaces', async () => {
@@ -100,9 +86,17 @@ test('parity: hitl-store, error-redact, feishu channel, and logger redact all fi
       { detail: sample, [variant]: 'v', nested: [sample] },
       { secrets: [SAMPLE_SECRET] },
     );
-    assert.equal(fieldsOut.detail, 'upstream failed for [REDACTED] in request', `sanitizeLogFields value failed on ${label}`);
+    assert.equal(
+      fieldsOut.detail,
+      'upstream failed for [REDACTED] in request',
+      `sanitizeLogFields value failed on ${label}`,
+    );
     assert.equal(fieldsOut['[REDACTED]'], 'v', `sanitizeLogFields key failed on ${label}`);
-    assert.equal(fieldsOut.nested[0], 'upstream failed for [REDACTED] in request', `sanitizeLogFields array failed on ${label}`);
+    assert.equal(
+      fieldsOut.nested[0],
+      'upstream failed for [REDACTED] in request',
+      `sanitizeLogFields array failed on ${label}`,
+    );
 
     // 3. src/channels/feishu.mjs
     const failingClient = {
@@ -124,11 +118,13 @@ test('parity: hitl-store, error-redact, feishu channel, and logger redact all fi
           messageId: 'om_test_1',
           card: { schema: '2.0', body: { elements: [] } },
         }),
-      (error) => {
-        assert.equal(error.message.includes(variant), false, `feishu channel leaked ${label}`);
-        assert.equal(error.message.includes('[REDACTED]'), true, `feishu channel missing redaction on ${label}`);
-        return true;
-      },
+      /** @type {(error: any) => any} */ (
+        (error) => {
+          assert.equal(error.message.includes(variant), false, `feishu channel leaked ${label}`);
+          assert.equal(error.message.includes('[REDACTED]'), true, `feishu channel missing redaction on ${label}`);
+          return true;
+        }
+      ),
     );
 
     // 4. src/logger.mjs
@@ -187,23 +183,20 @@ test('malformed lone-surrogate secrets never throw during matching or redaction'
         messageId: 'om_test_surrogate',
         card: { schema: '2.0', body: { elements: [] } },
       }),
-    (error) => {
-      assert.equal(error.message.includes('prefix\uD800suffix'), false);
-      assert.equal(error.message.includes('[REDACTED]'), true);
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.equal(error.message.includes('prefix\uD800suffix'), false);
+        assert.equal(error.message.includes('[REDACTED]'), true);
+        return true;
+      }
+    ),
   );
 });
 
 test('src/error-redact.mjs preserves header, bearer, and assignment redaction order with configured secrets', () => {
-  const err = new Error(
-    'Authorization: Bearer s3cr3t%2fa+b; app_secret="s3cr3t/a b"; Bearer other-tok',
-  );
+  const err = new Error('Authorization: Bearer s3cr3t%2fa+b; app_secret="s3cr3t/a b"; Bearer other-tok');
   const sanitized = sanitizeError(err, { secrets: [SAMPLE_SECRET] });
   assert.equal(sanitized.message.includes('s3cr3t'), false);
   assert.equal(sanitized.message.includes('other-tok'), false);
-  assert.equal(
-    sanitized.message,
-    'Authorization: [REDACTED]; app_secret="[REDACTED]"; Bearer [REDACTED]',
-  );
+  assert.equal(sanitized.message, 'Authorization: [REDACTED]; app_secret="[REDACTED]"; Bearer [REDACTED]');
 });

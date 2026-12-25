@@ -83,15 +83,7 @@ const BLOCK_TYPES = Object.freeze([
   'review_bug_matrix',
 ]);
 const FORBIDDEN_BLOCK_TYPES = Object.freeze(['actions']);
-const FIELD_DEF_KEYS = Object.freeze([
-  'name',
-  'type',
-  'required',
-  'single_line',
-  'max_length',
-  'description',
-  'hint',
-]);
+const FIELD_DEF_KEYS = Object.freeze(['name', 'type', 'required', 'single_line', 'max_length', 'description', 'hint']);
 const TOP_LEVEL_KEYS = Object.freeze([
   'template_schema_version',
   'template',
@@ -138,7 +130,9 @@ const PLACEHOLDER_NAME_RE = /^[a-z][a-z0-9_]{0,39}$/;
 const SAFE_PATH_SEGMENT_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
 const IMG_KEY_RE = /^img_[A-Za-z0-9._-]{1,252}$/;
 const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const MULTILINE_DISALLOWED_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 
 const REDACTED = '[REDACTED]';
@@ -148,12 +142,9 @@ const PREPARED_BY_DEFINITION = new WeakMap();
 
 const HINT_REQUEST_ID_MISSING =
   'Generate a unique request_id (1-128 chars of [A-Za-z0-9._:-], starting alphanumeric), e.g. "req_pr_review_123".';
-const HINT_REQUEST_ID_INVALID =
-  'Generate a unique request_id, e.g. "req_pr_review_123".';
-const HINT_SOURCE_MISSING =
-  'Provide source_bot (or the source_agent alias) identifying the producing bot/agent.';
-const HINT_SOURCE_INVALID =
-  'Provide source_bot (or the source_agent alias) as a non-empty string.';
+const HINT_REQUEST_ID_INVALID = 'Generate a unique request_id, e.g. "req_pr_review_123".';
+const HINT_SOURCE_MISSING = 'Provide source_bot (or the source_agent alias) identifying the producing bot/agent.';
+const HINT_SOURCE_INVALID = 'Provide source_bot (or the source_agent alias) as a non-empty string.';
 const HINT_SOURCE_SHORT = 'Use a short bot/agent identifier such as "pr-reviewer".';
 const HINT_SOURCE_CONTROL = 'Use a plain bot/agent identifier.';
 
@@ -271,12 +262,7 @@ function scanForbiddenDeclaration(value, path, errors, seen, depth) {
   for (const name of names) {
     if (FORBIDDEN_KEY_SET.has(name)) {
       errors.push(
-        issue(
-          path,
-          'FORBIDDEN_KEY',
-          'contains a forbidden key',
-          'Remove forbidden keys from template declarations.',
-        ),
+        issue(path, 'FORBIDDEN_KEY', 'contains a forbidden key', 'Remove forbidden keys from template declarations.'),
       );
       continue;
     }
@@ -291,20 +277,28 @@ function scrubStaticSingleLine(value, field, errors, secrets, max, min) {
   const scrubbed = sanitizeTemplateText(value, secrets);
   if (SINGLE_LINE_CONTROL_RE.test(scrubbed)) {
     errors.push(
-      issue(field, 'INVALID_CONTENT', 'must not contain control characters', 'Remove control characters from this value.'),
+      issue(
+        field,
+        'INVALID_CONTENT',
+        'must not contain control characters',
+        'Remove control characters from this value.',
+      ),
     );
     return null;
   }
   const trimmed = scrubbed.trim();
   if (trimmed.length < min) {
-    errors.push(
-      issue(field, 'INVALID_CONTENT', 'must not be blank', 'Provide a non-blank value.'),
-    );
+    errors.push(issue(field, 'INVALID_CONTENT', 'must not be blank', 'Provide a non-blank value.'));
     return null;
   }
   if (trimmed.length > max) {
     errors.push(
-      issue(field, 'INVALID_LENGTH', `must be at most ${max} characters`, `Shorten this value to at most ${max} characters.`),
+      issue(
+        field,
+        'INVALID_LENGTH',
+        `must be at most ${max} characters`,
+        `Shorten this value to at most ${max} characters.`,
+      ),
     );
     return null;
   }
@@ -323,6 +317,7 @@ function tokenizeTemplate(raw, path, declaredNames, multiline, errors, secrets) 
     );
     return null;
   }
+  /** @type {any[]} */
   const tokens = [];
   let placeholderCount = 0;
 
@@ -330,9 +325,7 @@ function tokenizeTemplate(raw, path, declaredNames, multiline, errors, secrets) 
     if (text.length === 0) return true;
     let literal = sanitizeTemplateText(text, secrets);
     if (multiline) literal = normalizeMultiline(literal);
-    const badControl = multiline
-      ? MULTILINE_DISALLOWED_RE.test(literal)
-      : SINGLE_LINE_CONTROL_RE.test(literal);
+    const badControl = multiline ? MULTILINE_DISALLOWED_RE.test(literal) : SINGLE_LINE_CONTROL_RE.test(literal);
     if (badControl) {
       errors.push(
         issue(
@@ -496,12 +489,7 @@ function validateExternalDeclaration(rawInput, secrets) {
   const topKeys = Object.keys(rawInput);
   if (topKeys.some((key) => !TOP_LEVEL_KEYS.includes(key))) {
     errors.push(
-      issue(
-        '$',
-        'UNKNOWN_FIELD',
-        'contains an unknown field',
-        `Allowed keys: ${TOP_LEVEL_KEYS.join(', ')}.`,
-      ),
+      issue('$', 'UNKNOWN_FIELD', 'contains an unknown field', `Allowed keys: ${TOP_LEVEL_KEYS.join(', ')}.`),
     );
   }
 
@@ -522,10 +510,7 @@ function validateExternalDeclaration(rawInput, secrets) {
         `Set template_schema_version to "${EXTERNAL_TEMPLATE_SCHEMA_VERSION}".`,
       ),
     );
-  } else if (
-    typeof schemaDesc.value !== 'string' ||
-    schemaDesc.value !== EXTERNAL_TEMPLATE_SCHEMA_VERSION
-  ) {
+  } else if (typeof schemaDesc.value !== 'string' || schemaDesc.value !== EXTERNAL_TEMPLATE_SCHEMA_VERSION) {
     errors.push(
       issue(
         'template_schema_version',
@@ -539,12 +524,7 @@ function validateExternalDeclaration(rawInput, secrets) {
   const templateDesc = readOwnData(rawInput, 'template');
   if (!templateDesc.present || templateDesc.value === undefined) {
     errors.push(
-      issue(
-        'template',
-        'MISSING_FIELD',
-        'is required',
-        'Provide a template name matching ^[a-z0-9][a-z0-9-]{0,63}$.',
-      ),
+      issue('template', 'MISSING_FIELD', 'is required', 'Provide a template name matching ^[a-z0-9][a-z0-9-]{0,63}$.'),
     );
   } else if (typeof templateDesc.value !== 'string') {
     errors.push(issue('template', 'INVALID_TYPE', 'must be a string', 'Provide a lowercase template name.'));
@@ -563,9 +543,7 @@ function validateExternalDeclaration(rawInput, secrets) {
 
   const versionDesc = readOwnData(rawInput, 'version');
   if (!versionDesc.present || versionDesc.value === undefined) {
-    errors.push(
-      issue('version', 'MISSING_FIELD', 'is required', 'Provide a short template version such as "1.0.0".'),
-    );
+    errors.push(issue('version', 'MISSING_FIELD', 'is required', 'Provide a short template version such as "1.0.0".'));
   } else if (typeof versionDesc.value !== 'string') {
     errors.push(issue('version', 'INVALID_TYPE', 'must be a string', 'Provide a version string.'));
   } else if (!VERSION_RE.test(versionDesc.value)) {
@@ -583,9 +561,7 @@ function validateExternalDeclaration(rawInput, secrets) {
 
   const descriptionDesc = readOwnData(rawInput, 'description');
   if (!descriptionDesc.present || descriptionDesc.value === undefined) {
-    errors.push(
-      issue('description', 'MISSING_FIELD', 'is required', 'Provide a short human-readable description.'),
-    );
+    errors.push(issue('description', 'MISSING_FIELD', 'is required', 'Provide a short human-readable description.'));
   } else if (typeof descriptionDesc.value !== 'string') {
     errors.push(issue('description', 'INVALID_TYPE', 'must be a string', 'Provide a plain description string.'));
   } else if (containsPlaceholder(descriptionDesc.value)) {
@@ -619,7 +595,12 @@ function validateExternalDeclaration(rawInput, secrets) {
       kindValid = false;
     } else if (!DECISION_KINDS.includes(kindDesc.value)) {
       errors.push(
-        issue('kind', 'INVALID_CONTENT', 'must be approval, single_choice, or action_trigger', 'Use a supported decision kind.'),
+        issue(
+          'kind',
+          'INVALID_CONTENT',
+          'must be approval, single_choice, or action_trigger',
+          'Use a supported decision kind.',
+        ),
       );
       kindValid = false;
     } else {
@@ -633,12 +614,15 @@ function validateExternalDeclaration(rawInput, secrets) {
   const seenFieldNames = new Set();
   const fieldsDesc = readOwnData(rawInput, 'fields');
   if (!fieldsDesc.present || fieldsDesc.value === undefined) {
-    errors.push(
-      issue('fields', 'MISSING_FIELD', 'is required', 'Provide 1-32 declared field definitions.'),
-    );
+    errors.push(issue('fields', 'MISSING_FIELD', 'is required', 'Provide 1-32 declared field definitions.'));
   } else if (!Array.isArray(fieldsDesc.value)) {
     errors.push(
-      issue('fields', 'INVALID_TYPE', 'must be an array of field definitions', 'Provide a JSON array of field definitions.'),
+      issue(
+        'fields',
+        'INVALID_TYPE',
+        'must be an array of field definitions',
+        'Provide a JSON array of field definitions.',
+      ),
     );
   } else if (fieldsDesc.value.length < 1 || fieldsDesc.value.length > MAX_EXTERNAL_FIELDS) {
     errors.push(
@@ -663,12 +647,7 @@ function validateExternalDeclaration(rawInput, secrets) {
       }
       if (Object.keys(rawField).some((key) => !FIELD_DEF_KEYS.includes(key))) {
         errors.push(
-          issue(
-            path,
-            'UNKNOWN_FIELD',
-            'contains an unknown field',
-            `Allowed keys: ${FIELD_DEF_KEYS.join(', ')}.`,
-          ),
+          issue(path, 'UNKNOWN_FIELD', 'contains an unknown field', `Allowed keys: ${FIELD_DEF_KEYS.join(', ')}.`),
         );
       }
 
@@ -711,7 +690,12 @@ function validateExternalDeclaration(rawInput, secrets) {
         } else {
           if (seenFieldNames.has(rawName)) {
             errors.push(
-              issue(`${path}.name`, 'DUPLICATE_FIELD', 'duplicates another declared field name', 'Use unique field names.'),
+              issue(
+                `${path}.name`,
+                'DUPLICATE_FIELD',
+                'duplicates another declared field name',
+                'Use unique field names.',
+              ),
             );
           }
           seenFieldNames.add(rawName);
@@ -739,7 +723,12 @@ function validateExternalDeclaration(rawInput, secrets) {
           errors.push(issue(`${path}.type`, 'INVALID_TYPE', 'must be a string', 'Use "string" or "string_list".'));
         } else if (!DECLARED_FIELD_TYPES.includes(values.type)) {
           errors.push(
-            issue(`${path}.type`, 'INVALID_CONTENT', 'must be "string" or "string_list"', 'Use "string" or "string_list".'),
+            issue(
+              `${path}.type`,
+              'INVALID_CONTENT',
+              'must be "string" or "string_list"',
+              'Use "string" or "string_list".',
+            ),
           );
         } else {
           fieldType = values.type;
@@ -837,7 +826,12 @@ function validateExternalDeclaration(rawInput, secrets) {
   let titleTokens = null;
   if (!titleDesc.present || titleDesc.value === undefined) {
     errors.push(
-      issue('title_template', 'MISSING_FIELD', 'is required', 'Provide a title_template string with optional placeholders.'),
+      issue(
+        'title_template',
+        'MISSING_FIELD',
+        'is required',
+        'Provide a title_template string with optional placeholders.',
+      ),
     );
   } else if (typeof titleDesc.value !== 'string') {
     errors.push(issue('title_template', 'INVALID_TYPE', 'must be a string', 'Provide a title_template string.'));
@@ -849,7 +843,12 @@ function validateExternalDeclaration(rawInput, secrets) {
   let summaryTokens = null;
   if (!summaryDesc.present || summaryDesc.value === undefined) {
     errors.push(
-      issue('summary_template', 'MISSING_FIELD', 'is required', 'Provide a summary_template string with optional placeholders.'),
+      issue(
+        'summary_template',
+        'MISSING_FIELD',
+        'is required',
+        'Provide a summary_template string with optional placeholders.',
+      ),
     );
   } else if (typeof summaryDesc.value !== 'string') {
     errors.push(issue('summary_template', 'INVALID_TYPE', 'must be a string', 'Provide a summary_template string.'));
@@ -862,18 +861,27 @@ function validateExternalDeclaration(rawInput, secrets) {
   const subjectDesc = readOwnData(rawInput, 'subject');
   if (subjectDesc.present && subjectDesc.value !== undefined) {
     if (!isPlainObject(subjectDesc.value)) {
-      errors.push(issue('subject', 'INVALID_TYPE', 'must be a plain object', 'Provide subject templates as a JSON object.'));
+      errors.push(
+        issue('subject', 'INVALID_TYPE', 'must be a plain object', 'Provide subject templates as a JSON object.'),
+      );
     } else {
       if (Object.keys(subjectDesc.value).some((key) => !SUBJECT_KEYS.includes(key))) {
         errors.push(
-          issue('subject', 'UNKNOWN_FIELD', 'contains an unknown field', 'Allowed keys: id_template, revision_template.'),
+          issue(
+            'subject',
+            'UNKNOWN_FIELD',
+            'contains an unknown field',
+            'Allowed keys: id_template, revision_template.',
+          ),
         );
       }
       const subjectObj = { idTokens: null, revisionTokens: null };
       const idDesc = readOwnData(subjectDesc.value, 'id_template');
       if (idDesc.present && idDesc.value !== undefined) {
         if (typeof idDesc.value !== 'string') {
-          errors.push(issue('subject.id_template', 'INVALID_TYPE', 'must be a string', 'Provide a subject id template.'));
+          errors.push(
+            issue('subject.id_template', 'INVALID_TYPE', 'must be a string', 'Provide a subject id template.'),
+          );
         } else {
           subjectObj.idTokens = tokenizeTemplate(
             idDesc.value,
@@ -889,7 +897,12 @@ function validateExternalDeclaration(rawInput, secrets) {
       if (revDesc.present && revDesc.value !== undefined) {
         if (typeof revDesc.value !== 'string') {
           errors.push(
-            issue('subject.revision_template', 'INVALID_TYPE', 'must be a string', 'Provide a subject revision template.'),
+            issue(
+              'subject.revision_template',
+              'INVALID_TYPE',
+              'must be a string',
+              'Provide a subject revision template.',
+            ),
           );
         } else {
           subjectObj.revisionTokens = tokenizeTemplate(
@@ -931,7 +944,12 @@ function validateExternalDeclaration(rawInput, secrets) {
     const maxOptions = kindForValidation === 'approval' ? 4 : 10;
     if (!Array.isArray(rawOptions)) {
       errors.push(
-        issue('options', 'INVALID_OPTION', 'must be an array of static options', 'Provide static options as a JSON array.'),
+        issue(
+          'options',
+          'INVALID_OPTION',
+          'must be an array of static options',
+          'Provide static options as a JSON array.',
+        ),
       );
       optionsValid = false;
       optionsStructuralError = true;
@@ -947,9 +965,7 @@ function validateExternalDeclaration(rawInput, secrets) {
       optionsValid = false;
       optionsStructuralError = true;
     } else if (!isDenseArray(rawOptions)) {
-      errors.push(
-        issue('options', 'INVALID_OPTION', 'must be a dense array', 'Remove empty array slots.'),
-      );
+      errors.push(issue('options', 'INVALID_OPTION', 'must be a dense array', 'Remove empty array slots.'));
       optionsValid = false;
       optionsStructuralError = true;
     } else {
@@ -1036,9 +1052,7 @@ function validateExternalDeclaration(rawInput, secrets) {
   const normalizedBlocks = [];
   const blocksDesc = readOwnData(rawInput, 'blocks');
   if (!blocksDesc.present || blocksDesc.value === undefined) {
-    errors.push(
-      issue('blocks', 'MISSING_FIELD', 'is required', 'Provide 1-32 content block definitions.'),
-    );
+    errors.push(issue('blocks', 'MISSING_FIELD', 'is required', 'Provide 1-32 content block definitions.'));
   } else if (!Array.isArray(blocksDesc.value)) {
     errors.push(
       issue('blocks', 'INVALID_TYPE', 'must be an array of block definitions', 'Provide a JSON array of blocks.'),
@@ -1053,7 +1067,9 @@ function validateExternalDeclaration(rawInput, secrets) {
       ),
     );
   } else if (!isDenseArray(blocksDesc.value)) {
-    errors.push(issue('blocks', 'INVALID_TYPE', 'must be a dense array of block definitions', 'Remove empty array slots.'));
+    errors.push(
+      issue('blocks', 'INVALID_TYPE', 'must be a dense array of block definitions', 'Remove empty array slots.'),
+    );
   } else {
     for (let index = 0; index < blocksDesc.value.length; index += 1) {
       const rawBlock = blocksDesc.value[index];
@@ -1064,7 +1080,9 @@ function validateExternalDeclaration(rawInput, secrets) {
       }
       const typeDesc = readOwnData(rawBlock, 'type');
       if (!typeDesc.present || typeDesc.value === undefined) {
-        errors.push(issue(`${path}.type`, 'MISSING_FIELD', 'is required', `Use a block type: ${BLOCK_TYPES.join(', ')}.`));
+        errors.push(
+          issue(`${path}.type`, 'MISSING_FIELD', 'is required', `Use a block type: ${BLOCK_TYPES.join(', ')}.`),
+        );
         continue;
       }
       if (typeof typeDesc.value !== 'string') {
@@ -1108,7 +1126,12 @@ function validateExternalDeclaration(rawInput, secrets) {
       const allowedKeys = BLOCK_ALLOWED_KEYS[blockType];
       if (Object.keys(rawBlock).some((key) => !allowedKeys.includes(key))) {
         errors.push(
-          issue(path, 'UNKNOWN_FIELD', 'contains an unknown field for this block type', `Allowed keys: ${allowedKeys.join(', ')}.`),
+          issue(
+            path,
+            'UNKNOWN_FIELD',
+            'contains an unknown field for this block type',
+            `Allowed keys: ${allowedKeys.join(', ')}.`,
+          ),
         );
       }
 
@@ -1119,7 +1142,12 @@ function validateExternalDeclaration(rawInput, secrets) {
       if (whenDesc.present && whenDesc.value !== undefined) {
         if (typeof whenDesc.value !== 'string') {
           errors.push(
-            issue(`${path}.when_field`, 'INVALID_WHEN_FIELD', 'must be a declared field name', 'Reference a declared field name.'),
+            issue(
+              `${path}.when_field`,
+              'INVALID_WHEN_FIELD',
+              'must be a declared field name',
+              'Reference a declared field name.',
+            ),
           );
           blockHasError = true;
         } else if (containsPlaceholder(whenDesc.value)) {
@@ -1132,12 +1160,22 @@ function validateExternalDeclaration(rawInput, secrets) {
             ),
           );
           errors.push(
-            issue(`${path}.when_field`, 'INVALID_WHEN_FIELD', 'must be a declared field name', 'Reference a declared field name.'),
+            issue(
+              `${path}.when_field`,
+              'INVALID_WHEN_FIELD',
+              'must be a declared field name',
+              'Reference a declared field name.',
+            ),
           );
           blockHasError = true;
         } else if (!declaredNames.has(whenDesc.value)) {
           errors.push(
-            issue(`${path}.when_field`, 'INVALID_WHEN_FIELD', 'must name a declared field', 'Reference a declared field name.'),
+            issue(
+              `${path}.when_field`,
+              'INVALID_WHEN_FIELD',
+              'must name a declared field',
+              'Reference a declared field name.',
+            ),
           );
           blockHasError = true;
         } else {
@@ -1171,7 +1209,9 @@ function validateExternalDeclaration(rawInput, secrets) {
         const toneDesc = readOwnData(rawBlock, 'tone');
         if (toneDesc.present && toneDesc.value !== undefined) {
           if (typeof toneDesc.value !== 'string') {
-            errors.push(issue(`${path}.tone`, 'INVALID_TYPE', 'must be a string', `Use one of: ${CALLOUT_TONES.join(', ')}.`));
+            errors.push(
+              issue(`${path}.tone`, 'INVALID_TYPE', 'must be a string', `Use one of: ${CALLOUT_TONES.join(', ')}.`),
+            );
             blockHasError = true;
           } else if (containsPlaceholder(toneDesc.value)) {
             errors.push(
@@ -1187,7 +1227,12 @@ function validateExternalDeclaration(rawInput, secrets) {
             const scrubbed = sanitizeTemplateText(toneDesc.value, secrets);
             if (!CALLOUT_TONES.includes(scrubbed)) {
               errors.push(
-                issue(`${path}.tone`, 'INVALID_CONTENT', `must be one of: ${CALLOUT_TONES.join(', ')}`, 'Use a supported callout tone.'),
+                issue(
+                  `${path}.tone`,
+                  'INVALID_CONTENT',
+                  `must be one of: ${CALLOUT_TONES.join(', ')}`,
+                  'Use a supported callout tone.',
+                ),
               );
               blockHasError = true;
             } else {
@@ -1226,7 +1271,12 @@ function validateExternalDeclaration(rawInput, secrets) {
         const imgDesc = readOwnData(rawBlock, 'img_key');
         if (!imgDesc.present || imgDesc.value === undefined) {
           errors.push(
-            issue(`${path}.img_key`, 'MISSING_FIELD', 'is required', 'Provide an img_key such as "img_release_summary".'),
+            issue(
+              `${path}.img_key`,
+              'MISSING_FIELD',
+              'is required',
+              'Provide an img_key such as "img_release_summary".',
+            ),
           );
           blockHasError = true;
         } else if (typeof imgDesc.value !== 'string') {
@@ -1318,7 +1368,9 @@ function validateExternalDeclaration(rawInput, secrets) {
 
   const frozenTokens = (tokens) => Object.freeze((tokens ?? []).map((token) => Object.freeze({ ...token })));
   const frozenFields = Object.freeze(normalizedFields.map((field) => deepFreeze({ ...field })));
-  const frozenOptions = optionsPresent ? Object.freeze(normalizedOptions.map((option) => deepFreeze({ ...option }))) : null;
+  const frozenOptions = optionsPresent
+    ? Object.freeze(normalizedOptions.map((option) => deepFreeze({ ...option })))
+    : null;
   const frozenBlocks = Object.freeze(
     normalizedBlocks.map((block) => {
       const entry = { type: block.type };
@@ -1381,6 +1433,7 @@ function validateExternalDeclaration(rawInput, secrets) {
     subjectRevisionTokens: subject && subject.revisionTokens !== null ? frozenTokens(subject.revisionTokens) : null,
     blocks: Object.freeze(
       normalizedBlocks.map((block) => {
+        /** @type {Record<string, any>} */
         const entry = { ...block };
         if (entry.markdownTokens) entry.markdownTokens = frozenTokens(entry.markdownTokens);
         if (entry.titleTokens) entry.titleTokens = frozenTokens(entry.titleTokens);
@@ -1607,11 +1660,7 @@ function canFoldRendered(tokens, values, leafMax, folded = [], profile = FEISHU_
     warnings: [],
     folded: localFolded,
   });
-  return (
-    localFolded.length === 1 &&
-    normalized.text.length <= leafMax &&
-    localFolded[0].content.length > leafMax
-  );
+  return localFolded.length === 1 && normalized.text.length <= leafMax && localFolded[0].content.length > leafMax;
 }
 
 function joinTokens(tokens, values) {
@@ -1699,12 +1748,7 @@ function renderTokensRaw(tokens, values, leafMax, path, state, secrets, mode) {
     if (output.length === 0) {
       return {
         ok: false,
-        error: errorEntry(
-          path,
-          'INVALID_CONTENT',
-          'must not be blank',
-          `Provide content for fields used in ${path}.`,
-        ),
+        error: errorEntry(path, 'INVALID_CONTENT', 'must not be blank', `Provide content for fields used in ${path}.`),
       };
     }
     if (output.length > leafMax) {
@@ -1763,12 +1807,7 @@ function renderTokensRaw(tokens, values, leafMax, path, state, secrets, mode) {
     if (output.length === 0) {
       return {
         ok: false,
-        error: errorEntry(
-          path,
-          'INVALID_CONTENT',
-          'must not be blank',
-          `Provide content for fields used in ${path}.`,
-        ),
+        error: errorEntry(path, 'INVALID_CONTENT', 'must not be blank', `Provide content for fields used in ${path}.`),
       };
     }
     if (output.length > leafMax) {
@@ -2096,9 +2135,7 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
         continue;
       }
       if (trimmed.length > field.max_length) {
-        errors.push(
-          errorEntry(itemPath, 'INVALID_LENGTH', `must be at most ${field.max_length} characters`, hint),
-        );
+        errors.push(errorEntry(itemPath, 'INVALID_LENGTH', `must be at most ${field.max_length} characters`, hint));
         continue;
       }
       items.push(trimmed);
@@ -2198,7 +2235,13 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
   );
   if (!summaryResult.ok) {
     return sanitizeEnvelope(
-      { ok: false, code: 'INVALID_TEMPLATE_INPUT', template: prepared.name, missing: [], errors: [summaryResult.error] },
+      {
+        ok: false,
+        code: 'INVALID_TEMPLATE_INPUT',
+        template: prepared.name,
+        missing: [],
+        errors: [summaryResult.error],
+      },
       secrets,
     );
   }
@@ -2269,7 +2312,13 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
       );
       if (!normalized.ok) {
         return sanitizeEnvelope(
-          { ok: false, code: 'INVALID_TEMPLATE_INPUT', template: prepared.name, missing: [], errors: [normalized.error] },
+          {
+            ok: false,
+            code: 'INVALID_TEMPLATE_INPUT',
+            template: prepared.name,
+            missing: [],
+            errors: [normalized.error],
+          },
           secrets,
         );
       }
@@ -2297,7 +2346,13 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
         );
         if (!rendered.ok) {
           return sanitizeEnvelope(
-            { ok: false, code: 'INVALID_TEMPLATE_INPUT', template: prepared.name, missing: [], errors: [rendered.error] },
+            {
+              ok: false,
+              code: 'INVALID_TEMPLATE_INPUT',
+              template: prepared.name,
+              missing: [],
+              errors: [rendered.error],
+            },
             secrets,
           );
         }
@@ -2315,7 +2370,13 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
       );
       if (!normalized.ok) {
         return sanitizeEnvelope(
-          { ok: false, code: 'INVALID_TEMPLATE_INPUT', template: prepared.name, missing: [], errors: [normalized.error] },
+          {
+            ok: false,
+            code: 'INVALID_TEMPLATE_INPUT',
+            template: prepared.name,
+            missing: [],
+            errors: [normalized.error],
+          },
           secrets,
         );
       }
@@ -2343,7 +2404,13 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
       );
       if (!titleRendered.ok) {
         return sanitizeEnvelope(
-          { ok: false, code: 'INVALID_TEMPLATE_INPUT', template: prepared.name, missing: [], errors: [titleRendered.error] },
+          {
+            ok: false,
+            code: 'INVALID_TEMPLATE_INPUT',
+            template: prepared.name,
+            missing: [],
+            errors: [titleRendered.error],
+          },
           secrets,
         );
       }
@@ -2400,7 +2467,13 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
         );
         if (!rendered.ok) {
           return sanitizeEnvelope(
-            { ok: false, code: 'INVALID_TEMPLATE_INPUT', template: prepared.name, missing: [], errors: [rendered.error] },
+            {
+              ok: false,
+              code: 'INVALID_TEMPLATE_INPUT',
+              template: prepared.name,
+              missing: [],
+              errors: [rendered.error],
+            },
             secrets,
           );
         }
@@ -2418,12 +2491,9 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
       // P2-7: interpolate declared {{field}} placeholders in string leaves
       // so structured external blocks receive runtime values instead of raw
       // template syntax; the IR validators then enforce the same bounds.
-      renderedBlocks.push(
-        interpolateRawBlock(block.raw, values, prepared.fieldNames),
-      );
+      renderedBlocks.push(interpolateRawBlock(block.raw, values, prepared.fieldNames));
     }
   }
-
 
   if (renderedBlocks.length + 1 > MAX_BLOCKS) {
     return sanitizeEnvelope(
@@ -2490,7 +2560,17 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
         code: 'INVALID_TEMPLATE_INPUT',
         template: prepared.name,
         missing: [],
-        errors: protocolErrors.length > 0 ? protocolErrors : [errorEntry('$', 'INVALID_CONTENT', 'request failed protocol validation', 'Provide valid input matching this template.')],
+        errors:
+          protocolErrors.length > 0
+            ? protocolErrors
+            : [
+                errorEntry(
+                  '$',
+                  'INVALID_CONTENT',
+                  'request failed protocol validation',
+                  'Provide valid input matching this template.',
+                ),
+              ],
       },
       secrets,
     );
@@ -2512,7 +2592,13 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
   if (!blockCheck.ok) {
     const blockErrors = blockCheck.errors.map((entry) => {
       const field = mapBlockErrorPath(entry.path);
-      const allowedCodes = new Set(['INVALID_CONTENT', 'INVALID_LENGTH', 'INVALID_TYPE', 'UNKNOWN_FIELD', 'MISSING_FIELD']);
+      const allowedCodes = new Set([
+        'INVALID_CONTENT',
+        'INVALID_LENGTH',
+        'INVALID_TYPE',
+        'UNKNOWN_FIELD',
+        'MISSING_FIELD',
+      ]);
       const code = allowedCodes.has(entry.code) ? entry.code : 'INVALID_CONTENT';
       return errorEntry(
         field,
@@ -2562,12 +2648,8 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
       const entry = errorEntry(
         'blocks',
         w.code,
-        typeof w.message === 'string'
-          ? w.message
-          : `template warning ${w.code}`,
-        typeof w.suggestion === 'string'
-          ? w.suggestion
-          : 'Review the compiled template content.',
+        typeof w.message === 'string' ? w.message : `template warning ${w.code}`,
+        typeof w.suggestion === 'string' ? w.suggestion : 'Review the compiled template content.',
       );
       for (const key of [
         'reason',
@@ -2657,9 +2739,10 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
   // Use the guarded elements (which already have folded panels substituted)
   // instead of re-rendering from blocks (which would lose the panels).
   const finalElements = elements;
-  const headerContent = safeResult.card && safeResult.card.header && safeResult.card.header.title
-    ? safeResult.card.header.title.content
-    : '';
+  const headerContent =
+    safeResult.card && safeResult.card.header && safeResult.card.header.title
+      ? safeResult.card.header.title.content
+      : '';
   if (typeof headerContent !== 'string' || headerContent.length === 0 || headerContent.length > MAX_BLOCK_TITLE) {
     return {
       ok: false,
@@ -2819,12 +2902,14 @@ export function buildExternalTemplate(input, options = {}) {
     throw new TemplateValidationError(result);
   }
 
-  const baseSchema = deepFreeze(deepClone({
-    template: prepared.name,
-    schema_version: EXTERNAL_TEMPLATE_SCHEMA_VERSION,
-    json_schema: baseJsonSchema(prepared),
-    minimal_example: prepared.minimalExample,
-  }));
+  const baseSchema = deepFreeze(
+    deepClone({
+      template: prepared.name,
+      schema_version: EXTERNAL_TEMPLATE_SCHEMA_VERSION,
+      json_schema: baseJsonSchema(prepared),
+      minimal_example: prepared.minimalExample,
+    }),
+  );
 
   const getSchema = (context = {}) => {
     const runtimeSecrets = contextSecrets(context);

@@ -4,11 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import {
-  createIncomingHandler,
-  dedupeKeysForEvent,
-  startBridge,
-} from '../src/bridge.mjs';
+import { createIncomingHandler, dedupeKeysForEvent, startBridge } from '../src/bridge.mjs';
 import { DedupeCache } from '../src/dedupe.mjs';
 import { createInboundInbox } from '../src/inbound-inbox.mjs';
 import { createLogger } from '../src/logger.mjs';
@@ -47,6 +43,9 @@ function captureLogger() {
   return { lines, logger };
 }
 
+/**
+ * @param {Record<string, any>} [params]
+ */
 function makeEvent({ message: messageOverrides = {}, sender: senderOverrides = {}, ...rest } = {}) {
   return {
     event_id: 'evt_1',
@@ -229,9 +228,7 @@ test('group messages require a mention by default', async () => {
     fetchImpl,
   });
 
-  const withoutMention = await handler(
-    makeEvent({ message: { chat_type: 'group', mentions: [] } }),
-  );
+  const withoutMention = await handler(makeEvent({ message: { chat_type: 'group', mentions: [] } }));
   assert.equal(withoutMention.status, 'ignored_no_mention');
   assert.equal(calls.length, 0);
 
@@ -260,9 +257,7 @@ test('groupRequireMention=false forwards unmentioned group messages', async () =
     fetchImpl,
   });
 
-  const result = await handler(
-    makeEvent({ message: { chat_type: 'group', mentions: [] } }),
-  );
+  const result = await handler(makeEvent({ message: { chat_type: 'group', mentions: [] } }));
 
   assert.equal(result.status, 'forwarded');
   assert.equal(calls.length, 1);
@@ -288,9 +283,7 @@ test('redelivered events are deduplicated by message_id and event_id', async () 
 
   const first = await handler(makeEvent());
   const second = await handler(makeEvent());
-  const third = await handler(
-    makeEvent({ event_id: 'evt_new', message: { message_id: 'om_1' } }),
-  );
+  const third = await handler(makeEvent({ event_id: 'evt_new', message: { message_id: 'om_1' } }));
 
   assert.equal(first.status, 'forwarded');
   assert.equal(second.status, 'duplicate');
@@ -526,12 +519,23 @@ test('startBridge constructs nothing extra when outboxPath/auditPath unset (back
     }
   }
   class FakeEventDispatcher {
-    constructor(options) { this.options = options; }
-    register(handlers) { this.handlers = handlers; return this; }
+    constructor(options) {
+      this.options = options;
+    }
+    register(handlers) {
+      this.handlers = handlers;
+      return this;
+    }
   }
   class FakeWSClient {
-    constructor(options) { this.options = options; instances.ws = this; }
-    async start({ eventDispatcher }) { this.dispatcher = eventDispatcher; this.started = true; }
+    constructor(options) {
+      this.options = options;
+      instances.ws = this;
+    }
+    async start({ eventDispatcher }) {
+      this.dispatcher = eventDispatcher;
+      this.started = true;
+    }
   }
   const sdk = {
     Client: FakeClient,
@@ -572,12 +576,23 @@ test('startBridge wires outboxStore + auditLog when config keys are set', async 
     }
   }
   class FakeEventDispatcher {
-    constructor(options) { this.options = options; }
-    register(handlers) { this.handlers = handlers; return this; }
+    constructor(options) {
+      this.options = options;
+    }
+    register(handlers) {
+      this.handlers = handlers;
+      return this;
+    }
   }
   class FakeWSClient {
-    constructor(options) { this.options = options; instances.ws = this; }
-    async start({ eventDispatcher }) { this.dispatcher = eventDispatcher; this.started = true; }
+    constructor(options) {
+      this.options = options;
+      instances.ws = this;
+    }
+    async start({ eventDispatcher }) {
+      this.dispatcher = eventDispatcher;
+      this.started = true;
+    }
   }
   const sdk = {
     Client: FakeClient,
@@ -761,10 +776,7 @@ test('inbound post message with text and multiple images appends one path line p
   );
 
   assert.equal(result.status, 'forwarded');
-  assert.equal(
-    calls[0].body.text,
-    'Report\nsee\n[image: /tmp/media/img_a.png]\n[image: /tmp/media/img_b.png]',
-  );
+  assert.equal(calls[0].body.text, 'Report\nsee\n[image: /tmp/media/img_a.png]\n[image: /tmp/media/img_b.png]');
   assert.equal(calls[0].body.attachments.length, 2);
   assert.deepEqual(
     calls[0].body.attachments.map((entry) => entry.image_key),
@@ -794,10 +806,7 @@ test('image download failure emits an explicit note and still forwards the event
   );
 
   assert.equal(result.status, 'forwarded');
-  assert.equal(
-    calls[0].body.text,
-    '[image download failed: img_bad — permission denied (im:resource)]',
-  );
+  assert.equal(calls[0].body.text, '[image download failed: img_bad — permission denied (im:resource)]');
   assert.equal('attachments' in calls[0].body, false);
   assert.match(lines.join('\n'), /image download failed/i);
 });
@@ -1075,6 +1084,7 @@ test('S1-T4: three same-chat events inside the coalesce window become one webhoo
   const inbox = makeInbox(t);
   const { logger } = captureLogger();
   const { calls, fetchImpl } = makeFetch();
+  /** @type {any} */
   let release;
   const gate = new Promise((resolve) => {
     release = resolve;
@@ -1122,6 +1132,7 @@ test('S1-T4: two chats bursting concurrently produce two independent batches', a
   const inbox = makeInbox(t);
   const { logger } = captureLogger();
   const { calls, fetchImpl } = makeFetch();
+  /** @type {any} */
   let release;
   const gate = new Promise((resolve) => {
     release = resolve;
@@ -1183,6 +1194,7 @@ test('S1-T5: per-chat single-flight chains; a slow chat does not block another c
   const inbox = makeInbox(t);
   const { logger } = captureLogger();
   const order = [];
+  /** @type {any} */
   let releaseSlow;
   const slow = new Promise((resolve) => {
     releaseSlow = resolve;
@@ -1202,9 +1214,7 @@ test('S1-T5: per-chat single-flight chains; a slow chat does not block another c
     sleep: async () => {},
   });
   const slowP = handler(makeEvent({ message: { message_id: 'om_slow', chat_id: 'oc_slow' } }));
-  const fastP = handler(
-    makeEvent({ event_id: 'evt_fast', message: { message_id: 'om_fast', chat_id: 'oc_fast' } }),
-  );
+  const fastP = handler(makeEvent({ event_id: 'evt_fast', message: { message_id: 'om_fast', chat_id: 'oc_fast' } }));
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(order.includes('end:oc_fast'), true);
   assert.equal(order.includes('end:oc_slow'), false);
@@ -1286,7 +1296,9 @@ test('S1-T5: lease expiry reclaims in_flight records; requeueUnacked retries una
   });
   handler.tick({ at: 1_700_000_000_000 + 11 });
   await handler.flush();
-  assert.ok(calls.length >= 1 || inbox.recordFor('om_1').state === 'received' || inbox.recordFor('om_1').state === 'dispatched');
+  assert.ok(
+    calls.length >= 1 || inbox.recordFor('om_1').state === 'received' || inbox.recordFor('om_1').state === 'dispatched',
+  );
 });
 
 test('S1-T3: background enrichment retries transient failures and fails gracefully at exhaustion', async (t) => {
@@ -1482,7 +1494,10 @@ test('S1-T5: full-batch retry reuses the Idempotency-Key; partial ACK derives a 
   assert.notEqual(freshId, fullId);
   assert.equal(calls.length, 2);
   assert.equal(calls[1].options.headers['Idempotency-Key'], `inbound:${freshId}`);
-  assert.deepEqual(calls[1].body.messages.map((m) => m.message_id), ['om_2']);
+  assert.deepEqual(
+    calls[1].body.messages.map((m) => m.message_id),
+    ['om_2'],
+  );
   assert.equal(inbox.recordFor('om_1').state, 'acked');
   assert.equal(inbox.recordFor('om_2').batch_id, freshId);
 });
@@ -1515,8 +1530,21 @@ test('S1-T3: background merge_forward expansion lands done with the expanded tra
   const { logger } = captureLogger();
   const { calls, fetchImpl } = makeFetch();
   const items = [
-    { id: 'om_root', msg_type: 'merge_forward', body: { content: '{}' }, sender: { id: 'ou_user', sender_type: 'user' }, create_time: '1700000000' },
-    { id: 'om_c1', msg_type: 'text', body: { content: JSON.stringify({ text: 'alpha' }) }, sender: { id: 'ou_child', sender_type: 'user' }, create_time: '1700000001', upper_message_id: 'om_root' },
+    {
+      id: 'om_root',
+      msg_type: 'merge_forward',
+      body: { content: '{}' },
+      sender: { id: 'ou_user', sender_type: 'user' },
+      create_time: '1700000000',
+    },
+    {
+      id: 'om_c1',
+      msg_type: 'text',
+      body: { content: JSON.stringify({ text: 'alpha' }) },
+      sender: { id: 'ou_child', sender_type: 'user' },
+      create_time: '1700000001',
+      upper_message_id: 'om_root',
+    },
   ];
   const handler = createIncomingHandler({
     config: makeConfig({ inboundCoalesceMs: 0 }),
@@ -1653,12 +1681,23 @@ test('startBridge schedules outbox draining on startup, interval, and onReconnec
     }
   }
   class FakeEventDispatcher {
-    constructor(options) { this.options = options; }
-    register(handlers) { this.handlers = handlers; return this; }
+    constructor(options) {
+      this.options = options;
+    }
+    register(handlers) {
+      this.handlers = handlers;
+      return this;
+    }
   }
   class FakeWSClient {
-    constructor(options) { this.options = options; instances.ws = this; }
-    async start({ eventDispatcher }) { this.dispatcher = eventDispatcher; this.started = true; }
+    constructor(options) {
+      this.options = options;
+      instances.ws = this;
+    }
+    async start({ eventDispatcher }) {
+      this.dispatcher = eventDispatcher;
+      this.started = true;
+    }
   }
   const sdk = {
     Client: FakeClient,
@@ -1794,10 +1833,7 @@ test('webhook mode scrubs secrets, bearer tokens, credential assignments, and UR
   assert.equal(result.status, 'forwarded');
   assert.equal(calls.length, 1);
   const posted = JSON.stringify(calls[0].body);
-  assert.equal(
-    calls[0].body.text.includes('[image download failed: img_v2_inert_001 — '),
-    true,
-  );
+  assert.equal(calls[0].body.text.includes('[image download failed: img_v2_inert_001 — '), true);
   for (const forbidden of [
     INERT_APP_SECRET,
     INERT_BEARER_TOKEN,
@@ -1882,16 +1918,8 @@ test('inbox mode scrubs secrets, bearer tokens, credential assignments, and URLs
     'cdn.example.invalid',
     'inert_sig_marker_002',
   ]) {
-    assert.equal(
-      record.enrichment_error.includes(forbidden),
-      false,
-      `enrichment_error leaked ${forbidden}`,
-    );
-    assert.equal(
-      persistedFiles.includes(forbidden),
-      false,
-      `persisted inbox file leaked ${forbidden}`,
-    );
+    assert.equal(record.enrichment_error.includes(forbidden), false, `enrichment_error leaked ${forbidden}`);
+    assert.equal(persistedFiles.includes(forbidden), false, `persisted inbox file leaked ${forbidden}`);
     assert.equal(posted.includes(forbidden), false, `dispatched webhook leaked ${forbidden}`);
   }
 });
@@ -1949,7 +1977,6 @@ test('image download error sanitizer scrubs credentials across the 200-char boun
   assert.equal(calls[4].body.text.includes(INERT_APP_SECRET), false);
   assert.match(calls[4].body.text, /\[image download failed: img_edge_4 — plain string with /);
 });
-
 
 test('unallowlisted flood (1,001 events) does not evict allowlisted dedupe keys', async () => {
   const { logger } = captureLogger();
@@ -2095,4 +2122,3 @@ test('rejected and inbound-disabled events leave DedupeCache untouched and keep 
 
   assert.equal(calls.length, 0);
 });
-

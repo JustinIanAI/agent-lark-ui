@@ -98,14 +98,7 @@ function statusFields(latest) {
   };
 }
 
-function terminalPayload({
-  requestId,
-  latest,
-  effectiveStatus,
-  expired,
-  waitedMs,
-  pollCount,
-}) {
+function terminalPayload({ requestId, latest, effectiveStatus, expired, waitedMs, pollCount }) {
   return {
     ok: true,
     tool: 'wait_for_decision',
@@ -185,8 +178,8 @@ export function storeErrorPayload({ requestId, error, waitedMs, pollCount }) {
  * Poll the shared local store until the request reaches a terminal status,
  * the timeout budget elapses, or `signal` aborts.
  *
- * @param {object} params
- * @param {string} params.requestId
+ * @param {object} [params]
+ * @param {string} [params.requestId]
  * @param {string|null} [params.storePath]
  * @param {number} [params.timeoutMs]
  * @param {number} [params.pollIntervalMs]
@@ -194,22 +187,29 @@ export function storeErrorPayload({ requestId, error, waitedMs, pollCount }) {
  * @param {(ms: number, signal?: AbortSignal) => Promise<void>|void} [params.sleep]
  * @param {AbortSignal} [params.signal]
  * @param {(requestId: string) => object} [params.loadStatus]
+ * @param {Record<string, string | undefined>} [params.env]
+ * @param {string} [params.envFile]
+ * @param {string} [params.packageRoot]
+ * @param {string} [params.cwd]
+ * @param {Function} [params.existsSync]
+ * @param {Function} [params.readFileSync]
+ * @returns {Promise<Record<string, any>>}
  */
 export async function waitForDecision({
-  requestId,
+  requestId = undefined,
   storePath = null,
   timeoutMs = WAIT_FOR_DECISION_DEFAULT_TIMEOUT_MS,
   pollIntervalMs = WAIT_FOR_DECISION_DEFAULT_POLL_INTERVAL_MS,
   now = () => Date.now(),
   sleep = defaultSleep,
-  signal,
-  loadStatus,
-  env,
-  envFile,
-  packageRoot,
-  cwd,
-  existsSync,
-  readFileSync,
+  signal = undefined,
+  loadStatus = undefined,
+  env = undefined,
+  envFile = undefined,
+  packageRoot = undefined,
+  cwd = undefined,
+  existsSync = undefined,
+  readFileSync = undefined,
 } = {}) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 0) {
     throw new TypeError('timeoutMs must be an integer >= 0');

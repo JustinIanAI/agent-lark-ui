@@ -7,7 +7,9 @@
 
 import { createHash } from 'node:crypto';
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const UNSAFE_URL_RE = /[\s()[\]<>`\\]/;
 const DEFAULT_MAX_URL = 2000;
@@ -18,16 +20,17 @@ const DEFAULT_MAX_URL = 2000;
  * Pass `{ allowNullPrototype: false }` for strict validators that must reject
  * `Object.create(null)`, or `{ allowNullPrototype: true }` (default) for
  * callers that accept null-prototype dictionaries.
+ *
+ * @param {unknown} value
+ * @param {{ allowNullPrototype?: boolean }} [options]
+ * @returns {value is Record<string, any>}
  */
 export function isPlainObject(value, { allowNullPrototype = true } = {}) {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false;
   }
   const prototype = Object.getPrototypeOf(value);
-  return (
-    prototype === Object.prototype ||
-    (allowNullPrototype && prototype === null)
-  );
+  return prototype === Object.prototype || (allowNullPrototype && prototype === null);
 }
 
 function deepFreezeInner(value, seen, ownDataOnly) {
@@ -92,12 +95,7 @@ export function issue(code, path, message) {
  * Validates that `value` is a string satisfying blankness, max length, and
  * control-character constraints, pushing structured issues onto `errors`.
  */
-export function checkString(
-  errors,
-  value,
-  path,
-  { max, allowEmpty = false } = {},
-) {
+export function checkString(errors, value, path, { max = undefined, allowEmpty = false } = {}) {
   if (typeof value !== 'string') {
     errors.push(issue('INVALID_TYPE', path, 'must be a string'));
     return false;
@@ -107,15 +105,11 @@ export function checkString(
     return false;
   }
   if (max && value.length > max) {
-    errors.push(
-      issue('INVALID_LENGTH', path, `must be at most ${max} characters`),
-    );
+    errors.push(issue('INVALID_LENGTH', path, `must be at most ${max} characters`));
     return false;
   }
   if (CONTROL_CHAR_RE.test(value)) {
-    errors.push(
-      issue('INVALID_CONTENT', path, 'must not contain control characters'),
-    );
+    errors.push(issue('INVALID_CONTENT', path, 'must not contain control characters'));
     return false;
   }
   return true;

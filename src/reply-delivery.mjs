@@ -53,7 +53,9 @@ export const REPLY_HEADER_TEMPLATES = Object.freeze([
 ]);
 
 const DEFAULT_HEADER_TEMPLATE = 'blue';
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const TITLE_CONTROL_RE = /[\u0000-\u001f\u007f]/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CELL_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
 const MAX_TABLE_DISPLAY_NAME_LENGTH = 200;
 const MAX_TABLE_CELL_LENGTH = 10_000;
@@ -85,9 +87,7 @@ function truncateTitleUtf16Safe(title, maxUtf16Units) {
   return cut;
 }
 
-const COMMONMARK_ESCAPABLE = new Set(
-  '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~'.split(''),
-);
+const COMMONMARK_ESCAPABLE = new Set('!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~'.split(''));
 
 const WORD_EDGE_RE = /[\p{L}\p{N}_]/u;
 
@@ -157,8 +157,7 @@ function stripInlineMarkdown(raw) {
         continue;
       }
       let inner = text.slice(i + run, close);
-      if (inner.length >= 2 && inner[0] === ' ' && inner[inner.length - 1] === ' '
-          && inner.trim() !== '') {
+      if (inner.length >= 2 && inner[0] === ' ' && inner[inner.length - 1] === ' ' && inner.trim() !== '') {
         inner = inner.slice(1, -1);
       }
       pushLiteral(inner);
@@ -188,7 +187,7 @@ function stripInlineMarkdown(raw) {
     if (index + run > units.length) return false;
     for (let k = 0; k < run; k += 1) {
       const unit = units[index + k];
-      if (unit.literal || unit.text !== '*' && unit.text !== '_' && unit.text !== '~') {
+      if (unit.literal || (unit.text !== '*' && unit.text !== '_' && unit.text !== '~')) {
         return false;
       }
       if (unit.text !== units[index].text) return false;
@@ -227,10 +226,7 @@ function stripInlineMarkdown(raw) {
           continue;
         }
         if (units[v].text === '_') {
-          const nextWord =
-            v + run < units.length &&
-            !units[v + run].literal &&
-            WORD_EDGE_RE.test(units[v + run].text);
+          const nextWord = v + run < units.length && !units[v + run].literal && WORD_EDGE_RE.test(units[v + run].text);
           if (nextWord) {
             v += 1;
             continue;
@@ -344,7 +340,7 @@ const IMPLICIT_TITLE_FALLBACK_WARNING = {
  * @param {{envFile?: string, packageRoot?: string}} [options]
  * @returns {string|undefined}
  */
-function resolveEnvDefaultTitle(env, { envFile, packageRoot } = {}) {
+function resolveEnvDefaultTitle(env, { envFile = undefined, packageRoot = undefined } = {}) {
   const fromEnv = env?.AGENT_LARK_DEFAULT_TITLE;
   if (fromEnv !== undefined && String(fromEnv).trim() !== '') {
     return String(fromEnv);
@@ -383,7 +379,7 @@ function resolveEnvDefaultTitle(env, { envFile, packageRoot } = {}) {
  * @param {{env?: Record<string, string|undefined>, envFile?: string, packageRoot?: string}} [options]
  * @returns {string}
  */
-function deriveFallbackCardTitle(markdown, { env = process.env, envFile, packageRoot } = {}) {
+function deriveFallbackCardTitle(markdown, { env = process.env, envFile = undefined, packageRoot = undefined } = {}) {
   const source = String(markdown ?? '').replace(/\r\n?/g, '\n');
   const lines = source.split('\n');
   let index = 0;
@@ -399,6 +395,7 @@ function deriveFallbackCardTitle(markdown, { env = process.env, envFile, package
     candidate = candidate
       .replace(/^(?:[-*+>])[ \t]+/, '')
       .replace(/^#{1,6}[ \t]+/, '')
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
       .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
       .trim()
       .replace(/\s+/g, ' ');
@@ -436,18 +433,28 @@ function deriveFallbackCardTitle(markdown, { env = process.env, envFile, package
  * genuinely headerless card.
  *
  * @param {string} markdown
- * @param {{title?: string, noHeader?: boolean, headerTemplate?: string, strict?: boolean, env?: Record<string, string|undefined>, envFile?: string}} [options]
+ * @param {{title?: string, noHeader?: boolean, headerTemplate?: string, intent?: string, strict?: boolean, env?: Record<string, string|undefined>, envFile?: string, packageRoot?: string}} [options]
  * @returns {{text: string, title: string|undefined, headerSource: 'explicit'|'promoted'|'fallback'|'none', warnings: object[]}}
  */
-function resolveCardHeader(markdown, { title, noHeader, headerTemplate, intent, strict = false, env = process.env, envFile, packageRoot } = {}) {
+function resolveCardHeader(
+  markdown,
+  {
+    title = undefined,
+    noHeader = undefined,
+    headerTemplate = undefined,
+    intent = undefined,
+    strict = false,
+    env = process.env,
+    envFile = undefined,
+    packageRoot = undefined,
+  } = {},
+) {
   const warnings = [];
   if (noHeader === true && strict === true) {
     throw new UsageError('--strict cannot be combined with --no-header.');
   }
   if (noHeader === true && (title !== undefined || headerTemplate !== undefined || intent !== undefined)) {
-    throw new UsageError(
-      '--no-header cannot be combined with --title, --template, or --intent.',
-    );
+    throw new UsageError('--no-header cannot be combined with --title, --template, or --intent.');
   }
 
   if (title !== undefined) {
@@ -455,9 +462,7 @@ function resolveCardHeader(markdown, { title, noHeader, headerTemplate, intent, 
     try {
       normalized = validateReplyTitle(title);
     } catch (error) {
-      throw new UsageError(
-        error.message.replace(/^title\b/, '--title'),
-      );
+      throw new UsageError(error.message.replace(/^title\b/, '--title'));
     }
     const explicitTitle = normalized === undefined ? undefined : normalized;
     if (explicitTitle === undefined) {
@@ -489,9 +494,7 @@ function resolveCardHeader(markdown, { title, noHeader, headerTemplate, intent, 
     try {
       promotedTitle = validateReplyTitle(extracted.title);
     } catch (error) {
-      throw new UsageError(
-        error.message.replace(/^title\b/, '--title'),
-      );
+      throw new UsageError(error.message.replace(/^title\b/, '--title'));
     }
     if (promotedTitle === undefined) {
       throw new UsageError(
@@ -521,14 +524,14 @@ function resolveCardHeader(markdown, { title, noHeader, headerTemplate, intent, 
     text: String(markdown ?? ''),
     title: fallbackTitle,
     headerSource: 'fallback',
-    warnings: [ { ...IMPLICIT_TITLE_FALLBACK_WARNING } ],
+    warnings: [{ ...IMPLICIT_TITLE_FALLBACK_WARNING }],
   };
 }
 
 export { UsageError };
 
 export class ReplyError extends Error {
-  constructor(message, { cause, delivered = 0, messageIds = [] } = {}) {
+  constructor(message, { cause = undefined, delivered = 0, messageIds = [] } = {}) {
     super(message, cause ? { cause } : undefined);
     this.name = 'ReplyError';
     this.delivered = delivered;
@@ -545,21 +548,14 @@ export function validateReplyTitle(title) {
   }
   const trimmed = title.trim();
   if (trimmed.length > MAX_REPLY_TITLE_LENGTH) {
-    throw new RangeError(
-      `title must be at most ${MAX_REPLY_TITLE_LENGTH} characters.`,
-    );
+    throw new RangeError(`title must be at most ${MAX_REPLY_TITLE_LENGTH} characters.`);
   }
   return trimmed === '' ? undefined : trimmed;
 }
 
 export function validateHeaderTemplate(template) {
-  if (
-    typeof template !== 'string' ||
-    !REPLY_HEADER_TEMPLATES.includes(template)
-  ) {
-    throw new RangeError(
-      `header_template must be one of ${REPLY_HEADER_TEMPLATES.join(', ')}.`,
-    );
+  if (typeof template !== 'string' || !REPLY_HEADER_TEMPLATES.includes(template)) {
+    throw new RangeError(`header_template must be one of ${REPLY_HEADER_TEMPLATES.join(', ')}.`);
   }
   return template;
 }
@@ -567,8 +563,8 @@ export function validateHeaderTemplate(template) {
 /**
  * Validate card header options fail-closed.
  *
- * @param {{title?: unknown, headerTemplate?: unknown, header_template?: unknown}} options
- * @returns {{title: string|undefined, headerTemplate: string}}
+ * @param {{title?: unknown, headerTemplate?: unknown, header_template?: unknown, intent?: unknown}} options
+ * @returns {{title: string|undefined, headerTemplate: string, warnings: object[]}}
  */
 function normalizeHeaderOptionsWithWarnings(options) {
   if (options === undefined || options === null) {
@@ -588,10 +584,7 @@ function normalizeHeaderOptionsWithWarnings(options) {
   ) {
     throw new RangeError('headerTemplate and header_template must match.');
   }
-  const rawTemplate =
-    options.headerTemplate !== undefined
-      ? options.headerTemplate
-      : options.header_template;
+  const rawTemplate = options.headerTemplate !== undefined ? options.headerTemplate : options.header_template;
   const warnings = [];
   let headerTemplate = DEFAULT_HEADER_TEMPLATE;
   if (options.intent !== undefined) {
@@ -603,8 +596,7 @@ function normalizeHeaderOptionsWithWarnings(options) {
           code: 'INTENT_OVERRIDES_HEADER_TEMPLATE',
           field: 'header_template',
           message: `Explicit header template "${validatedRaw}" was overridden by intent "${options.intent}" (mapped to "${mapped}").`,
-          suggestion:
-            'Pass only --intent for semantic header color, or align --template with the mapped color.',
+          suggestion: 'Pass only --intent for semantic header color, or align --template with the mapped color.',
         });
       }
     }
@@ -668,7 +660,6 @@ export function chunkText(text, maxChars = MAX_MESSAGE_CHARS) {
   return chunks;
 }
 
-
 function formatCardChunkTitle(baseTitle, index, total) {
   if (baseTitle === undefined) return undefined;
   if (total <= 1) return baseTitle;
@@ -721,14 +712,8 @@ function splitCardUnits(text, placeholderSet) {
   return units;
 }
 
-function chunkCardMarkdown(
-  markdown,
-  { maxChars, title, headerTemplate, noHeader, folded },
-) {
-  if (
-    maxChars !== undefined &&
-    (!Number.isInteger(maxChars) || maxChars < 1)
-  ) {
+function chunkCardMarkdown(markdown, { maxChars, title, headerTemplate, noHeader, folded }) {
+  if (maxChars !== undefined && (!Number.isInteger(maxChars) || maxChars < 1)) {
     throw new RangeError('maxChars must be a positive integer.');
   }
   const normalized = String(markdown ?? '')
@@ -771,9 +756,7 @@ function chunkCardMarkdown(
       return null;
     }
     const cardJson = buildCardContent(candidate, measureOptions);
-    return Buffer.byteLength(cardJson, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT
-      ? cardJson
-      : null;
+    return Buffer.byteLength(cardJson, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT ? cardJson : null;
   };
 
   const units = splitCardUnits(normalized, placeholderSet);
@@ -912,35 +895,18 @@ function chunkCardMarkdown(
   return chunks;
 }
 
-function degradeOverBudgetCard({
-  chunk,
-  title,
-  headerTemplate,
-  noHeader,
-  folded,
-  warnings,
-}) {
+function degradeOverBudgetCard({ chunk, title, headerTemplate, noHeader, folded, warnings }) {
   const baseOptions = {
     title,
     headerTemplate,
     noHeader: title === undefined,
     folded,
   };
-  const originalBytes = Buffer.byteLength(
-    buildCardContent(chunk, baseOptions),
-    'utf8',
-  );
-  const byPlaceholder = new Map(
-    (Array.isArray(folded) ? folded : []).map((entry) => [
-      entry.placeholder,
-      entry,
-    ]),
-  );
+  const originalBytes = Buffer.byteLength(buildCardContent(chunk, baseOptions), 'utf8');
+  const byPlaceholder = new Map((Array.isArray(folded) ? folded : []).map((entry) => [entry.placeholder, entry]));
   const visible = String(chunk)
     .split('\n')
-    .map((line) =>
-      byPlaceholder.has(line) ? byPlaceholder.get(line).content : line,
-    )
+    .map((line) => (byPlaceholder.has(line) ? byPlaceholder.get(line).content : line))
     .join('\n');
   const plainOptions = {
     title,
@@ -1071,11 +1037,12 @@ function tryParseTable(lines, start) {
  * non-empty `{ type: 'markdown' }` chunks.
  *
  * @param {unknown} markdown
- * @returns {Array<{type: 'markdown', content: string}|{type: 'hr'}|{type: 'table', spec: object}>}
+ * @returns {Array<Record<string, any>>}
  */
 export function parseMarkdownSegments(markdown) {
   const source = String(markdown ?? '').replace(/\r\n?/g, '\n');
   const lines = source.split('\n');
+  /** @type {Array<{type: 'markdown', content: string}|{type: 'hr'}|{type: 'table', spec: object}>} */
   const segments = [];
   let buffer = [];
   let fence = null;
@@ -1132,7 +1099,7 @@ export function parseMarkdownSegments(markdown) {
  * Build a Feishu Card 2.0 (`schema: "2.0"`) payload string.
  *
  * @param {string} markdown
- * @param {{title?: string, headerTemplate?: string, header_template?: string, noHeader?: boolean, folded?: Array<{placeholder: string, content: string, chars: number}>}} [options]
+ * @param {{title?: string, headerTemplate?: string, header_template?: string, intent?: string, noHeader?: boolean, folded?: Array<{placeholder: string, content: string, chars: number}>}} [options]
  * @returns {string} JSON string
  */
 export function buildCardContent(markdown, options) {
@@ -1150,8 +1117,7 @@ export function buildCardContent(markdown, options) {
  * @returns {{content: string, warnings: object[]}}
  */
 export function buildCardContentWithMeta(markdown, options) {
-  const { title, headerTemplate, warnings } =
-    normalizeHeaderOptionsWithWarnings(options);
+  const { title, headerTemplate, warnings } = normalizeHeaderOptionsWithWarnings(options);
   const noHeader = options === null || options === undefined ? false : options.noHeader === true;
   const folded = options && Array.isArray(options.folded) ? options.folded : [];
   const source = String(markdown ?? '');
@@ -1173,9 +1139,7 @@ export function buildCardContentWithMeta(markdown, options) {
       if (segment.type === 'hr') {
         elements.push({ tag: 'hr' });
       } else if (segment.type === 'table') {
-        elements.push(
-          ...renderTableElements(segment.spec, { table_index: tableIndex }),
-        );
+        elements.push(...renderTableElements(segment.spec, { table_index: tableIndex }));
         tableIndex += 1;
       }
       continue;
@@ -1228,6 +1192,9 @@ export function buildCardContentWithMeta(markdown, options) {
   return { content: JSON.stringify(card), warnings };
 }
 
+/**
+ * @param {Record<string, any>} params
+ */
 export function buildReplyPayloads({
   text,
   format = 'text',
@@ -1245,17 +1212,13 @@ export function buildReplyPayloads({
     throw new ReplyError('Invalid reply format.');
   }
   if (format === 'text' && (title !== undefined || headerTemplate !== undefined || intent !== undefined)) {
-    throw new ReplyError(
-      'Reply --title, --template and --intent are only supported with --format card.',
-    );
+    throw new ReplyError('Reply --title, --template and --intent are only supported with --format card.');
   }
   if (format === 'text' && noHeader) {
     throw new ReplyError('Reply --no-header is only supported with --format card.');
   }
   if (format === 'card' && noHeader && intent !== undefined) {
-    throw new UsageError(
-      '--no-header cannot be combined with --title, --template, or --intent.',
-    );
+    throw new UsageError('--no-header cannot be combined with --title, --template, or --intent.');
   }
   if (format === 'text' && strict) {
     // UsageError (not ReplyError): a strict/format misuse is an operator
@@ -1330,10 +1293,7 @@ export function buildReplyPayloads({
 
   let chunks;
   if (format === 'text') {
-    chunks = chunkText(
-      effectiveText,
-      maxChars === undefined ? MAX_MESSAGE_CHARS : maxChars,
-    );
+    chunks = chunkText(effectiveText, maxChars === undefined ? MAX_MESSAGE_CHARS : maxChars);
   } else {
     chunks = chunkCardMarkdown(effectiveText, {
       maxChars,
@@ -1345,16 +1305,13 @@ export function buildReplyPayloads({
   }
   if (chunks.length === 0) throw new ReplyError('Reply text is empty.');
 
+  /** @type {Array<{ msg_type: string; content: string }> & { warnings?: any[] }} */
   const payloads = chunks.map((entry, index) => {
     if (format === 'text') {
       return { msg_type: 'text', content: buildTextContent(entry) };
     }
     const { chunk, content: prebuiltContent, measuredTitle } = entry;
-    const chunkTitle = formatCardChunkTitle(
-      resolvedHeader.title,
-      index,
-      chunks.length,
-    );
+    const chunkTitle = formatCardChunkTitle(resolvedHeader.title, index, chunks.length);
     let content;
     if (prebuiltContent !== null && chunkTitle === measuredTitle) {
       content = prebuiltContent;
@@ -1409,15 +1366,31 @@ async function sendChunk(client, target, msgType, content) {
  * Send a reply, chunking oversized text.
  *
  * @param {object} params
- * @param {object} params.client Feishu SDK client
- * @param {{type: 'message'|'chat', id: string}} params.target
+ * @param {any} params.client Feishu SDK client
+ * @param {{type: string, id: string}} params.target
  * @param {string} params.text
- * @param {'text'|'card'} [params.format]
+ * @param {string} [params.format]
  * @param {string} [params.title] Card 2.0 header title (card format only)
  * @param {string} [params.headerTemplate] Card 2.0 header color (card only)
+ * @param {string} [params.intent]
+ * @param {boolean} [params.noHeader]
+ * @param {boolean} [params.strict]
+ * @param {Record<string, string | undefined>} [params.env]
+ * @param {string} [params.envFile]
+ * @param {string} [params.packageRoot]
  * @param {number} [params.maxChars]
- * @param {object} [params.logger]
+ * @param {any} [params.logger]
  * @param {string[]} [params.secrets]
+ * @param {() => number} [params.now]
+ * @param {any} [params.feedDedup]
+ * @param {string | null} [params.chatId]
+ * @param {string | null} [params.dedupKey]
+ * @param {string} [params.priority]
+ * @param {string} [params.urgency]
+ * @param {string | null} [params.eventType]
+ * @param {string | null} [params.subjectId]
+ * @param {any} [params.auditLog]
+ * @param {string | null} [params.auditPath]
  */
 export async function deliverReply({
   client,
@@ -1504,7 +1477,9 @@ export async function deliverReply({
             next_allowed_at: feedDecision.next_allowed_at ?? null,
           },
         });
-      } catch { /* audit is best-effort */ }
+      } catch {
+        /* audit is best-effort */
+      }
     } else if (auditPath) {
       // No auditLog object: lazily create one from the path (best-effort).
       try {
@@ -1529,7 +1504,9 @@ export async function deliverReply({
             next_allowed_at: feedDecision.next_allowed_at ?? null,
           },
         });
-      } catch { /* audit is best-effort */ }
+      } catch {
+        /* audit is best-effort */
+      }
     }
     return {
       ok: true,
@@ -1570,10 +1547,7 @@ export async function deliverReply({
       response = await sendChunk(client, target, msgType, content);
     } catch (error) {
       throw new ReplyError(
-        scrubSecrets(
-          `Failed to send chunk ${index + 1}/${payloads.length}: ${error?.message ?? error}`,
-          secrets,
-        ),
+        scrubSecrets(`Failed to send chunk ${index + 1}/${payloads.length}: ${error?.message ?? error}`, secrets),
         { cause: error, delivered: index, messageIds },
       );
     }
@@ -1581,10 +1555,10 @@ export async function deliverReply({
     if (!response || (typeof response.code === 'number' && response.code !== 0)) {
       const code = response?.code ?? 'unknown';
       const msg = scrubSecrets(response?.msg ?? 'unknown error', secrets);
-      throw new ReplyError(
-        `Feishu API rejected chunk ${index + 1}/${payloads.length}: code=${code} msg=${msg}`,
-        { delivered: index, messageIds },
-      );
+      throw new ReplyError(`Feishu API rejected chunk ${index + 1}/${payloads.length}: code=${code} msg=${msg}`, {
+        delivered: index,
+        messageIds,
+      });
     }
 
     const messageId = response?.data?.message_id;

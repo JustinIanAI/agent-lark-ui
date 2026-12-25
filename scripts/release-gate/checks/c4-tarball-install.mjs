@@ -21,7 +21,7 @@ function networkFailure(result) {
   return /EAI_AGAIN|ENOTFOUND|ECONN|ETIMEDOUT|ENETUNREACH|network|registry|fetch failed|404|403/i.test(text);
 }
 
-export async function runC4({ repoRoot, keep = false, retain = false, protectedRoots = [] } = {}) {
+export async function runC4({ repoRoot = undefined, keep = false, retain = false, protectedRoots = [] } = {}) {
   const sandbox = createSandbox({ prefix: 'agent-lark-ui-gate-c4-', keep });
   const checks = [];
   const failures = [];
@@ -55,13 +55,13 @@ export async function runC4({ repoRoot, keep = false, retain = false, protectedR
       addCheck('pack_manifest', manifestOk, `entries=${entryCount}`, 'C4_PACK_FAILED');
       const expectedFilename = `agent-lark-ui-${repoVersion}.tgz`;
       const namingOk =
-        packed.name === 'agent-lark-ui' &&
-        packed.version === repoVersion &&
-        packed.filename === expectedFilename;
+        packed.name === 'agent-lark-ui' && packed.version === repoVersion && packed.filename === expectedFilename;
       addCheck(
         'tarball_naming',
         namingOk,
-        namingOk ? `${packed.name}@${packed.version} (${packed.filename})` : `unexpected ${packed.name}@${packed.version} (${packed.filename}); expected agent-lark-ui@${repoVersion} (${expectedFilename})`,
+        namingOk
+          ? `${packed.name}@${packed.version} (${packed.filename})`
+          : `unexpected ${packed.name}@${packed.version} (${packed.filename}); expected agent-lark-ui@${repoVersion} (${expectedFilename})`,
         'C4_TARBALL_NAME_INVALID',
       );
       let installResult;
@@ -74,7 +74,9 @@ export async function runC4({ repoRoot, keep = false, retain = false, protectedR
       addCheck(
         'install',
         installOk,
-        installOk ? 'installed into isolated sandbox project' : redact(installResult.stderr.trim().split('\n').slice(-3).join(' | ')),
+        installOk
+          ? 'installed into isolated sandbox project'
+          : redact(installResult.stderr.trim().split('\n').slice(-3).join(' | ')),
         installOk ? null : networkFailure(installResult) ? 'C4_NETWORK_UNAVAILABLE' : 'C4_INSTALL_FAILED',
       );
       if (installOk) {
@@ -83,7 +85,12 @@ export async function runC4({ repoRoot, keep = false, retain = false, protectedR
         try {
           installed = readInstalledPackage(packageDir);
         } catch (error) {
-          addCheck('installed_version', false, redact(String(error?.message ?? error)), 'C4_INSTALLED_VERSION_MISMATCH');
+          addCheck(
+            'installed_version',
+            false,
+            redact(String(error?.message ?? error)),
+            'C4_INSTALLED_VERSION_MISMATCH',
+          );
         }
         if (installed) {
           const versionOk = installed.pkg.version === repoVersion;
@@ -95,7 +102,12 @@ export async function runC4({ repoRoot, keep = false, retain = false, protectedR
           );
           const depPath = path.join(sandbox.project, 'node_modules', '@larksuiteoapi', 'node-sdk', 'package.json');
           const depOk = fs.existsSync(depPath);
-          addCheck('runtime_dependency', depOk, depOk ? '@larksuiteoapi/node-sdk present' : 'runtime dependency missing', 'C4_DEPENDENCY_MISSING');
+          addCheck(
+            'runtime_dependency',
+            depOk,
+            depOk ? '@larksuiteoapi/node-sdk present' : 'runtime dependency missing',
+            'C4_DEPENDENCY_MISSING',
+          );
           const excludedReleaseNotes = (Array.isArray(rootPkg.files) ? rootPkg.files : [])
             .filter((entry) => typeof entry === 'string' && entry.startsWith('!docs/releases/'))
             .map((entry) => entry.slice(1));
@@ -116,7 +128,12 @@ export async function runC4({ repoRoot, keep = false, retain = false, protectedR
           const bins = listInstalledBins(sandbox.project);
           const missingShims = EXPECTED_BINS.filter((name) => !fs.existsSync(path.join(bins.binDir, name)));
           const shimsOk = missingShims.length === 0 && EXPECTED_BINS.every((name) => bins.shims.includes(name));
-          addCheck('bin_shims', shimsOk, shimsOk ? '7 shims present' : `missing shims: ${missingShims.join(', ')}`, 'C4_BIN_SHIM_MISSING');
+          addCheck(
+            'bin_shims',
+            shimsOk,
+            shimsOk ? '7 shims present' : `missing shims: ${missingShims.join(', ')}`,
+            'C4_BIN_SHIM_MISSING',
+          );
           const badTargets = [];
           for (const name of EXPECTED_BINS) {
             const target = bins.targets[name];
@@ -128,7 +145,12 @@ export async function runC4({ repoRoot, keep = false, retain = false, protectedR
             if (mode !== 0o755) badTargets.push(`${name}:mode=${mode.toString(8)}`);
           }
           const targetsOk = badTargets.length === 0;
-          addCheck('bin_targets', targetsOk, targetsOk ? '7 targets present mode 0755' : badTargets.join(', '), 'C4_BIN_TARGET_MISSING');
+          addCheck(
+            'bin_targets',
+            targetsOk,
+            targetsOk ? '7 targets present mode 0755' : badTargets.join(', '),
+            'C4_BIN_TARGET_MISSING',
+          );
 
           const binEnv = sandboxEnv(sandbox, { network: false, protectedRoots });
           assertIsolatedEnv(binEnv, { sandbox, protectedRoots });
@@ -140,17 +162,34 @@ export async function runC4({ repoRoot, keep = false, retain = false, protectedR
               versionProblems.push(`${name}:missing`);
               continue;
             }
-            const shimRes = await runCommand({ command: shim, args: ['--version'], cwd: sandbox.project, env: binEnv, timeoutMs: 15000 });
+            const shimRes = await runCommand({
+              command: shim,
+              args: ['--version'],
+              cwd: sandbox.project,
+              env: binEnv,
+              timeoutMs: 15000,
+            });
             if (shimRes.code !== 0 || shimRes.stdout !== `${repoVersion}\n` || shimRes.stderr.trim() !== '') {
               versionProblems.push(`${name}:shim`);
             }
-            const directRes = await runCommand({ command: process.execPath, args: ['--', target, '--version'], cwd: sandbox.project, env: binEnv, timeoutMs: 15000 });
+            const directRes = await runCommand({
+              command: process.execPath,
+              args: ['--', target, '--version'],
+              cwd: sandbox.project,
+              env: binEnv,
+              timeoutMs: 15000,
+            });
             if (directRes.code !== 0 || directRes.stdout !== `${repoVersion}\n` || directRes.stderr.trim() !== '') {
               versionProblems.push(`${name}:direct`);
             }
           }
           const versionOkBins = versionProblems.length === 0;
-          addCheck('bin_version', versionOkBins, versionOkBins ? `7 bins report ${repoVersion}` : versionProblems.join(', '), 'C4_BIN_VERSION_MISMATCH');
+          addCheck(
+            'bin_version',
+            versionOkBins,
+            versionOkBins ? `7 bins report ${repoVersion}` : versionProblems.join(', '),
+            'C4_BIN_VERSION_MISMATCH',
+          );
 
           const helpProblems = [];
           for (const name of EXPECTED_BINS) {
@@ -159,7 +198,13 @@ export async function runC4({ repoRoot, keep = false, retain = false, protectedR
               helpProblems.push(`${name}:missing`);
               continue;
             }
-            const res = await runCommand({ command: shim, args: ['--help'], cwd: sandbox.project, env: binEnv, timeoutMs: 15000 });
+            const res = await runCommand({
+              command: shim,
+              args: ['--help'],
+              cwd: sandbox.project,
+              env: binEnv,
+              timeoutMs: 15000,
+            });
             if (res.code !== 0 || res.stdout.trim() === '') helpProblems.push(`${name}:help`);
           }
           const helpOk = helpProblems.length === 0;
@@ -176,7 +221,8 @@ export async function runC4({ repoRoot, keep = false, retain = false, protectedR
           if (lsRes.code !== 0) lsProblems.push('npm ls exited non-zero');
           try {
             const parsed = JSON.parse(lsRes.stdout);
-            if (Array.isArray(parsed.problems) && parsed.problems.length > 0) lsProblems = lsProblems.concat(parsed.problems);
+            if (Array.isArray(parsed.problems) && parsed.problems.length > 0)
+              lsProblems = lsProblems.concat(parsed.problems);
           } catch {
             if (lsRes.stdout.trim() !== '') lsProblems.push('npm ls JSON invalid');
           }

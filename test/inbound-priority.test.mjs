@@ -4,11 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import {
-  createInboundInbox,
-  deriveBatchId,
-  deriveTopicBatchId,
-} from '../src/inbound-inbox.mjs';
+import { createInboundInbox, deriveBatchId, deriveTopicBatchId } from '../src/inbound-inbox.mjs';
 import { claimInboundQueue } from '../src/inbox-consumer.mjs';
 import { createMcpServer } from '../src/mcp-server.mjs';
 
@@ -92,7 +88,10 @@ function buildFourTierScenario(t, options = {}) {
   state.t = 2_001;
   enqueueReady(inbox, state, { message_id: 'om_s1', root_id: 'r-s', steer: false });
   const sClaim = inbox.claimBatch('oc_1', { at: 2_100 });
-  assert.deepEqual(sClaim.map((record) => record.message_id), ['om_s2', 'om_s1']);
+  assert.deepEqual(
+    sClaim.map((record) => record.message_id),
+    ['om_s2', 'om_s1'],
+  );
   requeueAfterDispatch(inbox, ['om_s2', 'om_s1'], {
     batchId: sClaim[0].batch_id,
     leaseId: sClaim[0].lease_id,
@@ -447,14 +446,14 @@ test('V11-T2 priority: all-or-nothing rollback still applies to priority claim',
     dir,
     now: () => 1_000,
     scrubber,
-    linkSync: (...args) => {
+    linkSync: (existingPath, newPath) => {
       if (failNext) {
         failNext = false;
         const error = new Error('exists');
-        error.code = 'EEXIST';
+        /** @type {any} */ (error).code = 'EEXIST';
         throw error;
       }
-      return fs.linkSync(...args);
+      return fs.linkSync(existingPath, newPath);
     },
   });
   enqueueReady(inbox, null, { message_id: 'om_s', root_id: 'r', steer: true });
@@ -481,10 +480,7 @@ test('V11-T2 priority: peek order shares comparator and consumer claim uses it',
   const candidateKeys = inbox.listClaimCandidates('oc_1').map((candidate) => candidate.key);
   assert.deepEqual(
     preview.batches.map((batch) => batch.batch_id),
-    [
-      deriveTopicBatchId('oc_1', 'r-s', ['om_s']),
-      deriveTopicBatchId('oc_1', 'r-q', ['om_q']),
-    ],
+    [deriveTopicBatchId('oc_1', 'r-s', ['om_s']), deriveTopicBatchId('oc_1', 'r-q', ['om_q'])],
   );
   assert.deepEqual(
     inbox.listClaimCandidates('oc_1').map((candidate) => candidate.members[0].message_id),
@@ -507,7 +503,6 @@ test('V11-T2 priority: peek order shares comparator and consumer claim uses it',
   assert.equal(inbox.recordFor('om_q').state, 'received');
 });
 
-
 test('V11-T2 priority: root tie-break uses code-unit ordering matching baseline sort', (t) => {
   const { inbox, state } = makeEnv(t, { batchByRoot: true });
   state.t = 1_000;
@@ -521,13 +516,13 @@ test('V11-T2 priority: root tie-break uses code-unit ordering matching baseline 
   const preview = inbox.peekUnacked({ chatId: 'oc_1' });
   assert.deepEqual(
     preview.batches.map((batch) => batch.batch_id),
-    [
-      deriveTopicBatchId('oc_1', 'root-B', ['om_b']),
-      deriveTopicBatchId('oc_1', 'root-a', ['om_a']),
-    ],
+    [deriveTopicBatchId('oc_1', 'root-B', ['om_b']), deriveTopicBatchId('oc_1', 'root-a', ['om_a'])],
   );
   const claimed = inbox.claimBatch('oc_1', { at: 2_000 });
-  assert.deepEqual(claimed.map((record) => record.message_id), ['om_b']);
+  assert.deepEqual(
+    claimed.map((record) => record.message_id),
+    ['om_b'],
+  );
   assert.equal(claimed[0].batch_id, deriveTopicBatchId('oc_1', 'root-B', ['om_b']));
 });
 
@@ -567,17 +562,13 @@ test('V11-T2 priority: MCP claim_inbound_batch uses shared comparator and expose
   });
   assert.ok(response && !response.error, JSON.stringify(response));
   assert.equal(response.result.isError, false);
-  const payload =
-    response.result.structuredContent ?? JSON.parse(response.result.content[0].text);
+  const payload = response.result.structuredContent ?? JSON.parse(response.result.content[0].text);
   assert.equal(payload.ok, true);
   assert.equal(payload.mode, 'claim');
   assert.equal(payload.claimed_count, 1);
   assert.equal(payload.batches.length, 1);
   assert.equal(payload.batches[0].chat_id, 'oc_1');
-  assert.equal(
-    payload.batches[0].batch_id,
-    deriveTopicBatchId('oc_1', 'root-s', ['om_steer']),
-  );
+  assert.equal(payload.batches[0].batch_id, deriveTopicBatchId('oc_1', 'root-s', ['om_steer']));
   assert.deepEqual(payload.batches[0].append_of, {
     batch_id: prior[0].batch_id,
     message_ids: ['om_prior'],

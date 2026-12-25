@@ -39,10 +39,7 @@ test('execution-blocked exports, defaults, schema and minimal example', () => {
     { id: 'abort_operation', label: '⏹️ 终止当前操作', style: 'default' },
   ]);
   assert.equal(Object.isFrozen(EXECUTION_BLOCKED_JSON_SCHEMA), true);
-  assert.equal(
-    EXECUTION_BLOCKED_JSON_SCHEMA.$schema,
-    'https://json-schema.org/draft/2020-12/schema',
-  );
+  assert.equal(EXECUTION_BLOCKED_JSON_SCHEMA.$schema, 'https://json-schema.org/draft/2020-12/schema');
   assert.equal(EXECUTION_BLOCKED_JSON_SCHEMA.type, 'object');
   assert.equal(EXECUTION_BLOCKED_JSON_SCHEMA.additionalProperties, false);
   assert.deepEqual(EXECUTION_BLOCKED_JSON_SCHEMA.required, [
@@ -56,34 +53,16 @@ test('execution-blocked exports, defaults, schema and minimal example', () => {
     'unblock_options',
     'recommended_option',
   ]);
-  assert.deepEqual(EXECUTION_BLOCKED_JSON_SCHEMA.anyOf, [
-    { required: ['source_bot'] },
-    { required: ['source_agent'] },
-  ]);
-  assert.equal(
-    EXECUTION_BLOCKED_JSON_SCHEMA.properties.unblock_options.minItems,
-    2,
-  );
-  assert.equal(
-    EXECUTION_BLOCKED_JSON_SCHEMA.properties.unblock_options.maxItems,
-    8,
-  );
-  assert.equal(
-    EXECUTION_BLOCKED_JSON_SCHEMA.properties.unblock_options.items.additionalProperties,
-    false,
-  );
-  assert.equal(
-    EXECUTION_BLOCKED_JSON_SCHEMA.properties.decision.additionalProperties,
-    false,
-  );
+  assert.deepEqual(EXECUTION_BLOCKED_JSON_SCHEMA.anyOf, [{ required: ['source_bot'] }, { required: ['source_agent'] }]);
+  assert.equal(EXECUTION_BLOCKED_JSON_SCHEMA.properties.unblock_options.minItems, 2);
+  assert.equal(EXECUTION_BLOCKED_JSON_SCHEMA.properties.unblock_options.maxItems, 8);
+  assert.equal(EXECUTION_BLOCKED_JSON_SCHEMA.properties.unblock_options.items.additionalProperties, false);
+  assert.equal(EXECUTION_BLOCKED_JSON_SCHEMA.properties.decision.additionalProperties, false);
 
   const schema = getExecutionBlockedSchema();
   assert.equal(schema.template, 'execution-blocked');
   assert.equal(schema.schema_version, '1.0');
-  assert.equal(
-    schema.json_schema.$schema,
-    'https://json-schema.org/draft/2020-12/schema',
-  );
+  assert.equal(schema.json_schema.$schema, 'https://json-schema.org/draft/2020-12/schema');
   assert.deepEqual(validateExecutionBlockedInput(schema.minimal_example), {
     ok: true,
     template: 'execution-blocked',
@@ -94,10 +73,7 @@ test('execution-blocked exports, defaults, schema and minimal example', () => {
   schema.json_schema.title = 'hacked';
   schema.minimal_example.decision.title = 'hacked';
   assert.notEqual(getExecutionBlockedSchema().json_schema.title, 'hacked');
-  assert.notEqual(
-    getExecutionBlockedSchema().minimal_example.decision.title,
-    'hacked',
-  );
+  assert.notEqual(getExecutionBlockedSchema().minimal_example.decision.title, 'hacked');
 });
 
 test('execution-blocked required evidence self-heals', () => {
@@ -154,9 +130,7 @@ test('execution-blocked required evidence self-heals', () => {
     pros: ['p'],
     cons: ['c'],
   }));
-  const tooMany = validateExecutionBlockedInput(
-    example({ unblock_options: manyOptions }),
-  );
+  const tooMany = validateExecutionBlockedInput(example({ unblock_options: manyOptions }));
   assert.equal(tooMany.code, 'MISSING_REQUIRED_EVIDENCE');
   assert.ok(tooMany.missing.some((e) => e.field === 'unblock_options'));
 
@@ -164,22 +138,14 @@ test('execution-blocked required evidence self-heals', () => {
   delete missingPros.unblock_options[0].pros;
   const noPros = validateExecutionBlockedInput(missingPros);
   assert.equal(noPros.code, 'MISSING_REQUIRED_EVIDENCE');
-  assert.ok(
-    noPros.missing.some((e) => e.field === 'unblock_options[0].pros'),
-  );
-  assert.ok(
-    noPros.missing.some((e) => e.field === 'unblock_options[0].cons') === false,
-  );
+  assert.ok(noPros.missing.some((e) => e.field === 'unblock_options[0].pros'));
+  assert.ok(noPros.missing.some((e) => e.field === 'unblock_options[0].cons') === false);
 
   const emptyCons = rawExample();
   emptyCons.unblock_options[1].cons = [];
   const noCons = validateExecutionBlockedInput(emptyCons);
   assert.equal(noCons.code, 'MISSING_REQUIRED_EVIDENCE');
-  assert.ok(
-    noCons.missing.some(
-      (e) => e.field === 'unblock_options[1].cons' && /at least one/.test(e.why),
-    ),
-  );
+  assert.ok(noCons.missing.some((e) => e.field === 'unblock_options[1].cons' && /at least one/.test(e.why)));
 
   const noSteps = rawExample();
   delete noSteps.attempted_steps;
@@ -204,9 +170,7 @@ test('execution-blocked locked duplicate option error and recommendation hints',
     },
   );
 
-  const mismatch = validateExecutionBlockedInput(
-    example({ recommended_option: 'Nonexistent option' }),
-  );
+  const mismatch = validateExecutionBlockedInput(example({ recommended_option: 'Nonexistent option' }));
   assert.equal(mismatch.ok, false);
   assert.equal(mismatch.code, 'MISSING_REQUIRED_EVIDENCE');
   const entry = mismatch.missing.find((e) => e.field === 'recommended_option');
@@ -268,11 +232,7 @@ test('execution-blocked structural, unknown, forbidden and sparse errors', () =>
     }),
   );
   assert.equal(nestedDecision.code, 'INVALID_TEMPLATE_INPUT');
-  assert.ok(
-    nestedDecision.errors.some(
-      (e) => e.field === 'decision' && e.code === 'UNKNOWN_FIELD',
-    ),
-  );
+  assert.ok(nestedDecision.errors.some((e) => e.field === 'decision' && e.code === 'UNKNOWN_FIELD'));
   assert.equal(JSON.stringify(nestedDecision).includes('nestedSecretKey'), false);
 
   const nestedOption = compileExecutionBlockedInput(
@@ -284,18 +244,11 @@ test('execution-blocked structural, unknown, forbidden and sparse errors', () =>
     }),
   );
   assert.equal(nestedOption.code, 'INVALID_TEMPLATE_INPUT');
-  assert.ok(
-    nestedOption.errors.some(
-      (e) => e.field === 'unblock_options[0]' && e.code === 'UNKNOWN_FIELD',
-    ),
-  );
+  assert.ok(nestedOption.errors.some((e) => e.field === 'unblock_options[0]' && e.code === 'UNKNOWN_FIELD'));
   assert.equal(JSON.stringify(nestedOption).includes('altSecretKey'), false);
 
   const forbidden = JSON.parse(
-    JSON.stringify(example()).replace(
-      '"source_bot"',
-      '"__proto__":{"polluted":true},"source_bot"',
-    ),
+    JSON.stringify(example()).replace('"source_bot"', '"__proto__":{"polluted":true},"source_bot"'),
   );
   const forbiddenResult = validateExecutionBlockedInput(forbidden);
   assert.equal(forbiddenResult.code, 'INVALID_TEMPLATE_INPUT');
@@ -320,9 +273,7 @@ test('execution-blocked structural, unknown, forbidden and sparse errors', () =>
     'evidence_markdown',
   ]) {
     assert.ok(
-      [...(badTypesResult.missing ?? []), ...(badTypesResult.errors ?? [])].some(
-        (e) => e.field === field,
-      ),
+      [...(badTypesResult.missing ?? []), ...(badTypesResult.errors ?? [])].some((e) => e.field === field),
       field,
     );
   }
@@ -334,9 +285,7 @@ test('execution-blocked structural, unknown, forbidden and sparse errors', () =>
   // Item-level failures on a required array stay INVALID_TEMPLATE_INPUT errors
   // (only the field-level wrong-type mapping is MISSING_REQUIRED_EVIDENCE).
   assert.ok(
-    [...(badItemResult.missing ?? []), ...(badItemResult.errors ?? [])].some(
-      (e) => e.field === 'attempted_steps[0]',
-    ),
+    [...(badItemResult.missing ?? []), ...(badItemResult.errors ?? [])].some((e) => e.field === 'attempted_steps[0]'),
   );
 
   const overLimit = rawExample();
@@ -358,9 +307,7 @@ test('execution-blocked structural, unknown, forbidden and sparse errors', () =>
   const nonStringItemResult = compileExecutionBlockedInput(nonStringItem);
   assert.equal(nonStringItemResult.ok, false);
   assert.equal(nonStringItemResult.code, 'MISSING_REQUIRED_EVIDENCE');
-  assert.ok(
-    nonStringItemResult.missing.some((e) => e.field === 'attempted_steps[0]'),
-  );
+  assert.ok(nonStringItemResult.missing.some((e) => e.field === 'attempted_steps[0]'));
 });
 
 test('execution-blocked comparison table aggregate limit fails closed at input validation', () => {
@@ -381,10 +328,7 @@ test('execution-blocked comparison table aggregate limit fails closed at input v
   assert.ok(
     overflowing.errors.some(
       (e) =>
-        e.field === 'unblock_options' &&
-        e.code === 'INVALID_LENGTH' &&
-        /table/i.test(e.why) &&
-        /Shorten/.test(e.hint),
+        e.field === 'unblock_options' && e.code === 'INVALID_LENGTH' && /table/i.test(e.why) && /Shorten/.test(e.hint),
     ),
   );
 });
@@ -397,9 +341,7 @@ test('execution-blocked source alias precedence and compile/card mapping', () =>
   assert.equal(aliasResult.ok, true);
   assert.equal(aliasResult.request.source_bot, 'ops-bot');
 
-  const both = compileExecutionBlockedInput(
-    example({ source_bot: 'primary-bot', source_agent: 'alias-bot' }),
-  );
+  const both = compileExecutionBlockedInput(example({ source_bot: 'primary-bot', source_agent: 'alias-bot' }));
   assert.equal(both.request.source_bot, 'primary-bot');
 
   const blankOwn = rawExample();
@@ -408,7 +350,10 @@ test('execution-blocked source alias precedence and compile/card mapping', () =>
   const blankOwnResult = validateExecutionBlockedInput(blankOwn);
   assert.equal(blankOwnResult.ok, false);
   assert.ok(blankOwnResult.missing.some((e) => e.field === 'source_bot'));
-  assert.equal(blankOwnResult.missing.some((e) => e.field === 'source_agent'), false);
+  assert.equal(
+    blankOwnResult.missing.some((e) => e.field === 'source_agent'),
+    false,
+  );
 
   const input = example({
     goal_id: 'goal-eb',
@@ -437,22 +382,13 @@ test('execution-blocked source alias precedence and compile/card mapping', () =>
   assert.deepEqual(input, snapshot);
 
   assert.equal(compiled.request.kind, 'approval');
-  assert.equal(
-    compiled.request.subject_id,
-    `execution-blocked:${EXECUTION_BLOCKED_MINIMAL_EXAMPLE.decision.id}`,
-  );
-  assert.equal(
-    compiled.request.subject_revision,
-    EXECUTION_BLOCKED_MINIMAL_EXAMPLE.decision.revision,
-  );
+  assert.equal(compiled.request.subject_id, `execution-blocked:${EXECUTION_BLOCKED_MINIMAL_EXAMPLE.decision.id}`);
+  assert.equal(compiled.request.subject_revision, EXECUTION_BLOCKED_MINIMAL_EXAMPLE.decision.revision);
   assert.equal(
     compiled.request.title,
     `${EXECUTION_BLOCKED_MINIMAL_EXAMPLE.decision.id}: ${EXECUTION_BLOCKED_MINIMAL_EXAMPLE.decision.title}`,
   );
-  assert.equal(
-    compiled.request.summary,
-    EXECUTION_BLOCKED_MINIMAL_EXAMPLE.blocker_summary,
-  );
+  assert.equal(compiled.request.summary, EXECUTION_BLOCKED_MINIMAL_EXAMPLE.blocker_summary);
   assert.deepEqual(compiled.request.options, DEFAULT_EXECUTION_BLOCKED_OPTIONS);
   assert.equal(compiled.request.allow_input, true);
   assert.equal(compiled.request.goal_id, 'goal-eb');
@@ -466,10 +402,7 @@ test('execution-blocked source alias precedence and compile/card mapping', () =>
   assert.equal(compiled.card.schema, '2.0');
   assert.equal(compiled.card.config.width_mode, 'fill');
   assert.equal(compiled.card.config.update_multi, true);
-  assert.equal(
-    compiled.card.header.title.content,
-    `[Execution Blocked · deploy-bot] ${compiled.request.title}`,
-  );
+  assert.equal(compiled.card.header.title.content, `[Execution Blocked · deploy-bot] ${compiled.request.title}`);
   assert.equal(compiled.card.header.title.content.length <= 200, true);
 
   const blocks = compiled.blocks;
@@ -537,11 +470,12 @@ test('execution-blocked source alias precedence and compile/card mapping', () =>
   });
   assert.equal(simple.ok, true);
   assert.equal(simple.request.subject_revision, undefined);
-  assert.equal(simple.blocks.some((b) => b.title === '可逆性'), false);
+  assert.equal(
+    simple.blocks.some((b) => b.title === '可逆性'),
+    false,
+  );
   assert.deepEqual(
-    simple.blocks
-      .filter((b) => b.type === 'table')[0]
-      .table.columns.map((c) => c.name),
+    simple.blocks.filter((b) => b.type === 'table')[0].table.columns.map((c) => c.name),
     ['option', 'pros', 'cons'],
   );
 });
@@ -554,18 +488,17 @@ test('execution-blocked assert, determinism, controls and CRLF normalization', (
   });
   assert.throws(
     () => assertValidExecutionBlockedInput({}),
-    (error) => {
-      assert.ok(error instanceof TemplateValidationError);
-      assert.equal(error.template, 'execution-blocked');
-      assert.equal(error.code, 'MISSING_REQUIRED_EVIDENCE');
-      assert.ok(error.result && error.result.ok === false);
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.ok(error instanceof TemplateValidationError);
+        assert.equal(error.template, 'execution-blocked');
+        assert.equal(error.code, 'MISSING_REQUIRED_EVIDENCE');
+        assert.ok(error.result && error.result.ok === false);
+        return true;
+      }
+    ),
   );
-  assert.deepEqual(
-    compileExecutionBlockedInput(example()),
-    compileExecutionBlockedInput(example()),
-  );
+  assert.deepEqual(compileExecutionBlockedInput(example()), compileExecutionBlockedInput(example()));
 
   const normalized = compileExecutionBlockedInput(
     example({
@@ -592,7 +525,10 @@ test('execution-blocked assert, determinism, controls and CRLF normalization', (
     const result = validateExecutionBlockedInput(bad);
     assert.equal(result.ok, false, field);
     const entries = [...(result.missing ?? []), ...(result.errors ?? [])];
-    assert.ok(entries.some((e) => e.field === field), field);
+    assert.ok(
+      entries.some((e) => e.field === field),
+      field,
+    );
     assert.equal(JSON.stringify(result).includes('\u0007'), false);
   }
 
@@ -655,11 +591,7 @@ test('execution-blocked sanitizes outputs, diagnostics and preserves clean URLs'
     }),
   );
   assert.equal(clean.ok, true);
-  assert.ok(
-    clean.blocks[0].markdown.includes(
-      'https://github.com/acme/repo/pull/9?view=full#section',
-    ),
-  );
+  assert.ok(clean.blocks[0].markdown.includes('https://github.com/acme/repo/pull/9?view=full#section'));
 
   const secretDiag = 'prefixSecret token=abc suffixSecret';
   const invalid = validateExecutionBlockedInput(
@@ -676,10 +608,9 @@ test('execution-blocked sanitizes outputs, diagnostics and preserves clean URLs'
 
 test('execution-blocked direct helpers scrub configured secrets from fixed template fields', () => {
   const secret = 'execution';
-  const validateResult = validateExecutionBlockedInput(
-    example({ request_id: 'req_direct_helper_scrub_1' }),
-    { secrets: [secret] },
-  );
+  const validateResult = validateExecutionBlockedInput(example({ request_id: 'req_direct_helper_scrub_1' }), {
+    secrets: [secret],
+  });
   assert.equal(validateResult.ok, true);
   assert.equal(JSON.stringify(validateResult).includes(secret), false);
   assert.equal(validateResult.template, '[REDACTED]-blocked');

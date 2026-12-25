@@ -56,14 +56,10 @@ for (const file of files) {
 
 if (findings.length > 0) {
   for (const finding of findings) {
-    process.stderr.write(
-      `${finding.file}${finding.line ? `:${finding.line}` : ''} [${finding.rule}]\n`,
-    );
+    process.stderr.write(`${finding.file}${finding.line ? `:${finding.line}` : ''} [${finding.rule}]\n`);
   }
   process.stderr.write(`check:leaks failed: ${findings.length} finding(s)\n`);
   process.exit(1);
 }
 
-process.stdout.write(
-  `check:leaks passed: ${files.length} files scanned, ${tracked.length} tracked, 0 findings\n`,
-);
+process.stdout.write(`check:leaks passed: ${files.length} files scanned, ${tracked.length} tracked, 0 findings\n`);

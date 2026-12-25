@@ -9,19 +9,8 @@
  */
 
 import { MAX_BLOCK_MARKDOWN } from '../blocks.mjs';
-import {
-  BaseDecisionTemplate,
-  MAX_REQUEST_ID,
-  REQUEST_ID_RE,
-  buildEnvelopeJsonSchema,
-} from './base-template.mjs';
-import {
-  generateCandidate,
-  isSafeHttpUrlValue,
-  pickCandidate,
-  pickSafeUrl,
-  safeText,
-} from './example-safe.mjs';
+import { BaseDecisionTemplate, MAX_REQUEST_ID, REQUEST_ID_RE, buildEnvelopeJsonSchema } from './base-template.mjs';
+import { generateCandidate, isSafeHttpUrlValue, pickCandidate, pickSafeUrl, safeText } from './example-safe.mjs';
 import { sanitizeTemplateUrl } from './sanitize.mjs';
 import {
   checkSparseArray,
@@ -61,6 +50,7 @@ export const DEFAULT_INFO_REQUEST_OPTIONS = Object.freeze([
   }),
 ]);
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const BLOCK_MARKDOWN_CHUNK = MAX_BLOCK_MARKDOWN - 256;
@@ -107,8 +97,7 @@ const CANDIDATE_CHOICE_FIELDS = Object.freeze(['label', 'when']);
 const DECISION_HINT = `Allowed decision fields: ${DECISION_FIELDS.join(', ')}.`;
 const CANDIDATE_CHOICE_HINT = `Allowed candidate_choices fields: ${CANDIDATE_CHOICE_FIELDS.join(', ')}.`;
 
-const ALLOW_INPUT_HINT =
-  'Use a boolean; defaults to false (Path 1); true opts into the remark form on desktop.';
+const ALLOW_INPUT_HINT = 'Use a boolean; defaults to false (Path 1); true opts into the remark form on desktop.';
 
 function validateDecision(decision, missing, errors) {
   const nestedHint = 'Provide decision: { id, title, revision?, url? }.';
@@ -127,14 +116,7 @@ function validateDecision(decision, missing, errors) {
   for (const key of Object.keys(decision)) {
     if (FORBIDDEN_KEYS.has(key)) continue;
     if (!DECISION_FIELDS.includes(key)) {
-      errors.push(
-        errorEntry(
-          'decision',
-          'UNKNOWN_FIELD',
-          'is not part of info-request.decision',
-          DECISION_HINT,
-        ),
-      );
+      errors.push(errorEntry('decision', 'UNKNOWN_FIELD', 'is not part of info-request.decision', DECISION_HINT));
     }
   }
 
@@ -163,12 +145,7 @@ function validateDecision(decision, missing, errors) {
   if (decision.url !== undefined) {
     if (typeof decision.url !== 'string') {
       errors.push(
-        errorEntry(
-          'decision.url',
-          'INVALID_TYPE',
-          'must be a string',
-          'Provide decision.url as an http(s) URL.',
-        ),
+        errorEntry('decision.url', 'INVALID_TYPE', 'must be a string', 'Provide decision.url as an http(s) URL.'),
       );
     } else if (!isHttpUrl(decision.url)) {
       errors.push(
@@ -199,22 +176,13 @@ function validateCandidateChoices(choices, missing, errors) {
     return { list: [], structural: false };
   }
   if (!Array.isArray(choices)) {
-    missing.push(
-      missingEntry('candidate_choices', 'must be an array', hint),
-    );
+    missing.push(missingEntry('candidate_choices', 'must be an array', hint));
     return { list: [], structural: false };
   }
   checkSparseArray(errors, choices, 'candidate_choices');
-  if (
-    choices.length < MIN_CANDIDATE_CHOICES ||
-    choices.length > MAX_CANDIDATE_CHOICES
-  ) {
+  if (choices.length < MIN_CANDIDATE_CHOICES || choices.length > MAX_CANDIDATE_CHOICES) {
     missing.push(
-      missingEntry(
-        'candidate_choices',
-        `must contain ${MIN_CANDIDATE_CHOICES}-${MAX_CANDIDATE_CHOICES} choices`,
-        hint,
-      ),
+      missingEntry('candidate_choices', `must contain ${MIN_CANDIDATE_CHOICES}-${MAX_CANDIDATE_CHOICES} choices`, hint),
     );
     return { list: [], structural: false };
   }
@@ -231,9 +199,7 @@ function validateCandidateChoices(choices, missing, errors) {
     const prefix = `candidate_choices[${index}]`;
     const choice = choices[index];
     if (!isPlainObject(choice)) {
-      errors.push(
-        errorEntry(prefix, 'INVALID_TYPE', 'must be a plain object', hint),
-      );
+      errors.push(errorEntry(prefix, 'INVALID_TYPE', 'must be a plain object', hint));
       structural = false;
       continue;
     }
@@ -241,12 +207,7 @@ function validateCandidateChoices(choices, missing, errors) {
       if (FORBIDDEN_KEYS.has(key)) continue;
       if (!CANDIDATE_CHOICE_FIELDS.includes(key)) {
         errors.push(
-          errorEntry(
-            prefix,
-            'UNKNOWN_FIELD',
-            'is not part of an info-request candidate choice',
-            CANDIDATE_CHOICE_HINT,
-          ),
+          errorEntry(prefix, 'UNKNOWN_FIELD', 'is not part of an info-request candidate choice', CANDIDATE_CHOICE_HINT),
         );
       }
     }
@@ -284,14 +245,7 @@ export const INFO_REQUEST_JSON_SCHEMA = buildEnvelopeJsonSchema({
   title: 'agent-lark-ui info-request template input',
   description:
     'Info Request approval template for PRD v2 §10.7 information gathering. Required evidence: request_id, source_bot (or source_agent), decision { id, title, revision?, url? }, question, missing_context, usage_purpose and candidate_choices (2-8 with unique labels). Defaults to approval buttons [choose_option_1, choose_option_2, reply_in_chat] and allow_input=false.',
-  required: [
-    'request_id',
-    'decision',
-    'question',
-    'missing_context',
-    'usage_purpose',
-    'candidate_choices',
-  ],
+  required: ['request_id', 'decision', 'question', 'missing_context', 'usage_purpose', 'candidate_choices'],
   defaultOptions: DEFAULT_INFO_REQUEST_OPTIONS,
   optionsDescription:
     'Optional approval options following agent_hitl_v1 rules. Omit options to use the default three buttons [choose_option_1, choose_option_2, reply_in_chat]; explicit invalid options fail closed. allow_input defaults to false.',
@@ -394,10 +348,7 @@ export const INFO_REQUEST_MINIMAL_EXAMPLE = deepFreeze({
       when: 'Forecast is uncertain; validate on a slice of nodes first.',
     },
   ],
-  existing_info: [
-    'Capacity forecast v3 draft (pending holiday numbers)',
-    'Edge node rollout runbook v2',
-  ],
+  existing_info: ['Capacity forecast v3 draft (pending holiday numbers)', 'Edge node rollout runbook v2'],
   default_assumption:
     'If no reply arrives before the freeze, the new nodes ship with adaptive shaping and a staged canary slice.',
 });
@@ -447,8 +398,7 @@ function buildFallbackInfoRequestExample(secrets) {
       MAX_REQUEST_ID,
       'req',
     ),
-    source_bot:
-      safeText(secrets, ['ops-lead', 'safe-bot', 'info-bot']) ?? 'bot',
+    source_bot: safeText(secrets, ['ops-lead', 'safe-bot', 'info-bot']) ?? 'bot',
     decision: {
       id: safeTechIdentifier(
         secrets,
@@ -458,11 +408,7 @@ function buildFallbackInfoRequestExample(secrets) {
         'IR',
       ),
       title:
-        safeText(secrets, [
-          'Sanitized info request',
-          'Info request approval',
-          'Safe info title',
-        ]) ?? 'Info request',
+        safeText(secrets, ['Sanitized info request', 'Info request approval', 'Safe info title']) ?? 'Info request',
       revision: safeTechIdentifier(
         secrets,
         ['v1.0', 'rev-1', 'revision-1'],
@@ -471,36 +417,19 @@ function buildFallbackInfoRequestExample(secrets) {
         'rev',
       ),
     },
-    question:
-      safeText(secrets, [
-        'Sanitized question.',
-        'Safe question.',
-        'Details omitted.',
-      ]) ?? 'Safe content.',
+    question: safeText(secrets, ['Sanitized question.', 'Safe question.', 'Details omitted.']) ?? 'Safe content.',
     missing_context:
-      safeText(secrets, [
-        'Sanitized missing context.',
-        'Safe missing context.',
-        'Details omitted.',
-      ]) ?? 'Safe content.',
+      safeText(secrets, ['Sanitized missing context.', 'Safe missing context.', 'Details omitted.']) ?? 'Safe content.',
     usage_purpose:
-      safeText(secrets, [
-        'Sanitized usage purpose.',
-        'Safe usage purpose.',
-        'Details omitted.',
-      ]) ?? 'Safe content.',
+      safeText(secrets, ['Sanitized usage purpose.', 'Safe usage purpose.', 'Details omitted.']) ?? 'Safe content.',
     candidate_choices: [
       {
         label: firstLabel,
-        when:
-          safeText(secrets, ['Sanitized when.', 'Safe when.', 'Details omitted.']) ??
-          'Safe detail.',
+        when: safeText(secrets, ['Sanitized when.', 'Safe when.', 'Details omitted.']) ?? 'Safe detail.',
       },
       {
         label: safeChoiceLabel(secrets, new Set([firstLabel]), 1),
-        when:
-          safeText(secrets, ['Sanitized when.', 'Safe when.', 'Details omitted.']) ??
-          'Safe detail.',
+        when: safeText(secrets, ['Sanitized when.', 'Safe when.', 'Details omitted.']) ?? 'Safe detail.',
       },
     ],
   };
@@ -525,11 +454,7 @@ function repairInfoRequestExample(sanitized, secrets) {
     return buildFallbackInfoRequestExample(secrets);
   }
   const decision = sanitized.decision;
-  if (
-    typeof decision.id !== 'string' ||
-    !REQUEST_ID_RE.test(decision.id) ||
-    SINGLE_LINE_CONTROL_RE.test(decision.id)
-  ) {
+  if (typeof decision.id !== 'string' || !REQUEST_ID_RE.test(decision.id) || SINGLE_LINE_CONTROL_RE.test(decision.id)) {
     decision.id = safeTechIdentifier(
       secrets,
       ['IR-001', 'IR-101', 'IR-EXAMPLE', 'INFO-001'],
@@ -545,11 +470,7 @@ function repairInfoRequestExample(sanitized, secrets) {
     SINGLE_LINE_CONTROL_RE.test(decision.title)
   ) {
     decision.title =
-      safeText(secrets, [
-        'Sanitized info request',
-        'Info request approval',
-        'Safe info title',
-      ]) ?? 'Info request';
+      safeText(secrets, ['Sanitized info request', 'Info request approval', 'Safe info title']) ?? 'Info request';
   }
   if (decision.revision !== undefined) {
     if (
@@ -572,43 +493,28 @@ function repairInfoRequestExample(sanitized, secrets) {
     else delete decision.url;
   }
 
-  ensureTechText(
-    sanitized,
-    'question',
-    MAX_QUESTION,
-    secrets,
-    ['Sanitized question.', 'Safe question.', 'Details omitted.'],
-  );
-  ensureTechText(
-    sanitized,
-    'missing_context',
-    MAX_MISSING_CONTEXT,
-    secrets,
-    ['Sanitized missing context.', 'Safe missing context.', 'Details omitted.'],
-  );
-  ensureTechText(
-    sanitized,
-    'usage_purpose',
-    MAX_USAGE_PURPOSE,
-    secrets,
-    ['Sanitized usage purpose.', 'Safe usage purpose.', 'Details omitted.'],
-  );
-  repairTechStringList(
-    sanitized,
-    'existing_info',
-    MAX_EXISTING_INFO,
-    MAX_EXISTING_INFO_ITEM,
-    secrets,
-    'Safe info.',
-  );
+  ensureTechText(sanitized, 'question', MAX_QUESTION, secrets, [
+    'Sanitized question.',
+    'Safe question.',
+    'Details omitted.',
+  ]);
+  ensureTechText(sanitized, 'missing_context', MAX_MISSING_CONTEXT, secrets, [
+    'Sanitized missing context.',
+    'Safe missing context.',
+    'Details omitted.',
+  ]);
+  ensureTechText(sanitized, 'usage_purpose', MAX_USAGE_PURPOSE, secrets, [
+    'Sanitized usage purpose.',
+    'Safe usage purpose.',
+    'Details omitted.',
+  ]);
+  repairTechStringList(sanitized, 'existing_info', MAX_EXISTING_INFO, MAX_EXISTING_INFO_ITEM, secrets, 'Safe info.');
   if (sanitized.default_assumption !== undefined) {
-    ensureTechText(
-      sanitized,
-      'default_assumption',
-      MAX_DEFAULT_ASSUMPTION,
-      secrets,
-      ['Sanitized assumption.', 'Safe assumption.', 'Details omitted.'],
-    );
+    ensureTechText(sanitized, 'default_assumption', MAX_DEFAULT_ASSUMPTION, secrets, [
+      'Sanitized assumption.',
+      'Safe assumption.',
+      'Details omitted.',
+    ]);
   }
 
   if (!Array.isArray(sanitized.candidate_choices)) {
@@ -640,23 +546,15 @@ function repairInfoRequestExample(sanitized, secrets) {
     }
     choice.label = label;
     usedLabels.add(label);
-    ensureTechText(
-      choice,
-      'when',
-      MAX_CHOICE_WHEN,
-      secrets,
-      ['Sanitized when.', 'Safe when.', 'Details omitted.'],
-    );
+    ensureTechText(choice, 'when', MAX_CHOICE_WHEN, secrets, ['Sanitized when.', 'Safe when.', 'Details omitted.']);
   });
 
   if (sanitized.evidence_markdown !== undefined) {
-    ensureTechText(
-      sanitized,
-      'evidence_markdown',
-      MAX_EVIDENCE,
-      secrets,
-      ['Sanitized evidence.', 'Safe evidence.', 'Details omitted.'],
-    );
+    ensureTechText(sanitized, 'evidence_markdown', MAX_EVIDENCE, secrets, [
+      'Sanitized evidence.',
+      'Safe evidence.',
+      'Details omitted.',
+    ]);
   }
   return sanitized;
 }
@@ -704,13 +602,7 @@ class InfoRequestTemplate extends BaseDecisionTemplate {
         input.decision.url = sanitizeTemplateUrl(rawUrl, secrets);
       }
     }
-    for (const field of [
-      'question',
-      'missing_context',
-      'usage_purpose',
-      'default_assumption',
-      'evidence_markdown',
-    ]) {
+    for (const field of ['question', 'missing_context', 'usage_purpose', 'default_assumption', 'evidence_markdown']) {
       if (typeof input[field] === 'string') {
         input[field] = normalizeMultiline(input[field]);
       }
@@ -728,35 +620,21 @@ class InfoRequestTemplate extends BaseDecisionTemplate {
       hint: 'Describe the concise question and missing-context summary (max 2000 chars).',
     });
 
-    const missingContext = requiredText(
-      missing,
-      input.missing_context,
-      'missing_context',
-      {
-        max: MAX_MISSING_CONTEXT,
-        singleLine: false,
-        multiline: true,
-        hint: 'Describe what information is needed and why the work is blocked (max 2000 chars).',
-      },
-    );
+    const missingContext = requiredText(missing, input.missing_context, 'missing_context', {
+      max: MAX_MISSING_CONTEXT,
+      singleLine: false,
+      multiline: true,
+      hint: 'Describe what information is needed and why the work is blocked (max 2000 chars).',
+    });
 
-    const usagePurpose = requiredText(
-      missing,
-      input.usage_purpose,
-      'usage_purpose',
-      {
-        max: MAX_USAGE_PURPOSE,
-        singleLine: false,
-        multiline: true,
-        hint: 'Describe how the requested information will be used (max 1000 chars).',
-      },
-    );
+    const usagePurpose = requiredText(missing, input.usage_purpose, 'usage_purpose', {
+      max: MAX_USAGE_PURPOSE,
+      singleLine: false,
+      multiline: true,
+      hint: 'Describe how the requested information will be used (max 1000 chars).',
+    });
 
-    const candidateChoices = validateCandidateChoices(
-      input.candidate_choices,
-      missing,
-      errors,
-    );
+    const candidateChoices = validateCandidateChoices(input.candidate_choices, missing, errors);
 
     const existingInfo =
       input.existing_info === undefined
@@ -779,17 +657,12 @@ class InfoRequestTemplate extends BaseDecisionTemplate {
 
     let evidenceMarkdown = null;
     if (input.evidence_markdown !== undefined) {
-      evidenceMarkdown = optionalText(
-        errors,
-        input.evidence_markdown,
-        'evidence_markdown',
-        {
-          max: MAX_EVIDENCE,
-          singleLine: false,
-          multiline: true,
-          hint: 'Provide markdown evidence (max 20000 chars).',
-        },
-      );
+      evidenceMarkdown = optionalText(errors, input.evidence_markdown, 'evidence_markdown', {
+        max: MAX_EVIDENCE,
+        singleLine: false,
+        multiline: true,
+        hint: 'Provide markdown evidence (max 20000 chars).',
+      });
     }
 
     return {
@@ -823,9 +696,7 @@ class InfoRequestTemplate extends BaseDecisionTemplate {
     } = prepared;
     const blocks = [];
 
-    const summaryLines = [
-      `**Info Request · ${decision.id}** — ${decision.title}`,
-    ];
+    const summaryLines = [`**Info Request · ${decision.id}** — ${decision.title}`];
     const detailParts = [];
     if (decision.revision !== undefined) {
       detailParts.push(`${decision.revision}`);
@@ -852,18 +723,12 @@ class InfoRequestTemplate extends BaseDecisionTemplate {
     });
 
     if (existingInfo.length > 0) {
-      const chunks = chunkMarkdown(
-        existingInfo.map((item) => `- ${item}`).join('\n'),
-        BLOCK_MARKDOWN_CHUNK,
-      );
+      const chunks = chunkMarkdown(existingInfo.map((item) => `- ${item}`).join('\n'), BLOCK_MARKDOWN_CHUNK);
       chunks.forEach((markdown, index) => {
         blocks.push({
           type: 'callout',
           tone: 'info',
-          title:
-            chunks.length === 1
-              ? '已有信息'
-              : `已有信息 (${index + 1}/${chunks.length})`,
+          title: chunks.length === 1 ? '已有信息' : `已有信息 (${index + 1}/${chunks.length})`,
           markdown,
         });
       });
@@ -873,9 +738,7 @@ class InfoRequestTemplate extends BaseDecisionTemplate {
       type: 'callout',
       tone: 'success',
       title: '候选选择',
-      markdown: candidateChoices
-        .map((choice) => `- **${choice.label}**：${choice.when}`)
-        .join('\n'),
+      markdown: candidateChoices.map((choice) => `- **${choice.label}**：${choice.when}`).join('\n'),
     });
 
     if (defaultAssumption !== null) {
@@ -892,10 +755,7 @@ class InfoRequestTemplate extends BaseDecisionTemplate {
       chunks.forEach((markdown, index) => {
         blocks.push({
           type: 'collapsible',
-          title:
-            chunks.length === 1
-              ? '查看完整证据'
-              : `查看完整证据 (${index + 1}/${chunks.length})`,
+          title: chunks.length === 1 ? '查看完整证据' : `查看完整证据 (${index + 1}/${chunks.length})`,
           expanded: false,
           markdown,
         });

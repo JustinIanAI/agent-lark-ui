@@ -38,6 +38,7 @@ const USAGE = [
 ].join('\n');
 
 const CLIENTS = new Set(['codex', 'claude', 'cursor']);
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_PATTERN = /[\u0000-\u001f\u007f]/;
 const CANONICAL_HEADER_PATTERN = /^\s*\[mcp_servers\.agent-lark-ui\]\s*(#.*)?$/;
 const SERVER_KEY = 'agent-lark-ui';
@@ -57,7 +58,13 @@ function exitCodeFor(code) {
 }
 
 function oneLine(text) {
-  return String(text).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 300);
+  return (
+    String(text)
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
+      .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+      .trim()
+      .slice(0, 300)
+  );
 }
 
 // ── Argument parsing ───────────────────────────────────────────────────────
@@ -328,10 +335,12 @@ function parseTomlAssignment(cleanLine) {
 
 const TOML_DATE_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/;
 const TOML_TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.[0-9]+)?$/;
-const TOML_DATETIME_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])[Tt ](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.[0-9]+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)?$/;
+const TOML_DATETIME_RE =
+  /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])[Tt ](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.[0-9]+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)?$/;
 const TOML_DECIMAL_INT_RE = /^[+-]?(?:0|[1-9](?:_?[0-9])*)$/;
 const TOML_PREFIX_INT_RE = /^(?:0x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*)$/;
-const TOML_FLOAT_RE = /^[+-]?(?:inf|nan|(?:0|[1-9](?:_?[0-9])*)(?:\.[0-9](?:_?[0-9])*)?(?:[eE][+-]?[0-9](?:_?[0-9])*)?)$/;
+const TOML_FLOAT_RE =
+  /^[+-]?(?:inf|nan|(?:0|[1-9](?:_?[0-9])*)(?:\.[0-9](?:_?[0-9])*)?(?:[eE][+-]?[0-9](?:_?[0-9])*)?)$/;
 
 function isValidTomlScalar(token) {
   return (
@@ -353,14 +362,7 @@ function parseTomlValueAt(source, startIndex) {
 
   const isInlineWs = (ch) => ch === ' ' || ch === '\t';
   const isScalarDelimiter = (ch) =>
-    ch === ' ' ||
-    ch === '\t' ||
-    ch === '\r' ||
-    ch === '\n' ||
-    ch === '#' ||
-    ch === ',' ||
-    ch === ']' ||
-    ch === '}';
+    ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '#' || ch === ',' || ch === ']' || ch === '}';
   const fail = () => {
     throw new Error('TOML_VALUE_SYNTAX');
   };
@@ -369,10 +371,7 @@ function parseTomlValueAt(source, startIndex) {
   };
   const skipArrayTrivia = () => {
     for (;;) {
-      while (
-        pos < len &&
-        (isInlineWs(source[pos]) || source[pos] === '\n' || source[pos] === '\r')
-      ) {
+      while (pos < len && (isInlineWs(source[pos]) || source[pos] === '\n' || source[pos] === '\r')) {
         pos += 1;
       }
       if (pos < len && source[pos] === '#') {
@@ -491,9 +490,7 @@ function parseTomlValueAt(source, startIndex) {
     // TOML permits a space between a date and time in a local/offset datetime.
     if (TOML_DATE_RE.test(token) && pos < len && source[pos] === ' ') {
       const rest = source.slice(pos);
-      const match = rest.match(
-        /^ (\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})?)/,
-      );
+      const match = rest.match(/^ (\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})?)/);
       if (match) {
         const after = pos + match[0].length;
         if (after >= len || isScalarDelimiter(source[after])) {
@@ -640,12 +637,7 @@ function parseTomlValueAt(source, startIndex) {
   };
 
   skipInlineWs();
-  if (
-    pos >= len ||
-    source[pos] === '\n' ||
-    source[pos] === '\r' ||
-    source[pos] === '#'
-  ) {
+  if (pos >= len || source[pos] === '\n' || source[pos] === '\r' || source[pos] === '#') {
     fail();
   }
   parseValue();
@@ -661,11 +653,7 @@ function parseTomlValueAt(source, startIndex) {
 function isConflictingTomlPath(keyPath) {
   if (!Array.isArray(keyPath) || keyPath.length === 0) return false;
   if (keyPath.length === 1 && keyPath[0] === TOML_CONTAINER_KEY) return true;
-  return (
-    keyPath.length >= 2 &&
-    keyPath[0] === TOML_CONTAINER_KEY &&
-    keyPath[1] === TOML_SERVER_KEY
-  );
+  return keyPath.length >= 2 && keyPath[0] === TOML_CONTAINER_KEY && keyPath[1] === TOML_SERVER_KEY;
 }
 
 function scanToml(text) {
@@ -693,10 +681,7 @@ function scanToml(text) {
       }
       const parsed = parseTomlHeader(clean);
       if (parsed.error) {
-        throw new SetupError(
-          'INVALID_CLIENT_CONFIG',
-          `Malformed TOML header syntax at line ${idx + 1}.`,
-        );
+        throw new SetupError('INVALID_CLIENT_CONFIG', `Malformed TOML header syntax at line ${idx + 1}.`);
       }
       if (CANONICAL_HEADER_PATTERN.test(clean)) {
         openBlock = { start: idx };
@@ -715,10 +700,7 @@ function scanToml(text) {
 
     const parsed = parseTomlAssignment(clean);
     if (parsed.error) {
-      throw new SetupError(
-        'INVALID_CLIENT_CONFIG',
-        `Malformed TOML key syntax at line ${idx + 1}.`,
-      );
+      throw new SetupError('INVALID_CLIENT_CONFIG', `Malformed TOML key syntax at line ${idx + 1}.`);
     }
     if (openBlock === null) {
       const absolutePath = [...currentPath, ...parsed.path];
@@ -735,18 +717,12 @@ function scanToml(text) {
       endPos = parseTomlValueAt(text, line.start + parsed.valueOffset);
     } catch (error) {
       if (error instanceof Error && error.message === 'TOML_VALUE_SYNTAX') {
-        throw new SetupError(
-          'INVALID_CLIENT_CONFIG',
-          `Malformed TOML value syntax at line ${idx + 1}.`,
-        );
+        throw new SetupError('INVALID_CLIENT_CONFIG', `Malformed TOML value syntax at line ${idx + 1}.`);
       }
       throw error;
     }
     let lastLineIndex = idx;
-    while (
-      lastLineIndex + 1 < lines.length &&
-      lines[lastLineIndex + 1].start <= endPos
-    ) {
+    while (lastLineIndex + 1 < lines.length && lines[lastLineIndex + 1].start <= endPos) {
       lastLineIndex += 1;
     }
     idx = lastLineIndex;
@@ -785,10 +761,7 @@ function readConfigText(target) {
   try {
     return fs.readFileSync(target, 'utf8');
   } catch (error) {
-    throw new SetupError(
-      'IO_ERROR',
-      `cannot read ${target}: ${oneLine(error?.message ?? error)}`,
-    );
+    throw new SetupError('IO_ERROR', `cannot read ${target}: ${oneLine(error?.message ?? error)}`);
   }
 }
 
@@ -805,10 +778,7 @@ function planCodex({ target, exists, command, envFile, force }) {
   const original = readConfigText(target);
   const scan = scanToml(original);
   if (scan.blocks.length > 1) {
-    throw new SetupError(
-      'MCP_SERVER_EXISTS',
-      'Multiple [mcp_servers.agent-lark-ui] tables exist; refusing to modify.',
-    );
+    throw new SetupError('MCP_SERVER_EXISTS', 'Multiple [mcp_servers.agent-lark-ui] tables exist; refusing to modify.');
   }
   if (scan.blocks.length === 1) {
     const info = scan.blocks[0];
@@ -827,10 +797,7 @@ function planCodex({ target, exists, command, envFile, force }) {
         `Existing [mcp_servers.agent-lark-ui] block differs in ${target}; use --force to replace it.`,
       );
     }
-    const content =
-      original.slice(0, info.startOffset) +
-      `${block}\n` +
-      original.slice(info.endOffset);
+    const content = original.slice(0, info.startOffset) + `${block}\n` + original.slice(info.endOffset);
     return { status: 'configured', changed: true, content, existing: true };
   }
   let prefix = original;
@@ -861,24 +828,15 @@ function planJson({ target, exists, desiredEntry, force }) {
   try {
     parsed = JSON.parse(original);
   } catch {
-    throw new SetupError(
-      'INVALID_CLIENT_CONFIG',
-      `Invalid JSON in client config: ${target}`,
-    );
+    throw new SetupError('INVALID_CLIENT_CONFIG', `Invalid JSON in client config: ${target}`);
   }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new SetupError(
-      'INVALID_CLIENT_CONFIG',
-      `Client config root must be a JSON object: ${target}`,
-    );
+    throw new SetupError('INVALID_CLIENT_CONFIG', `Client config root must be a JSON object: ${target}`);
   }
   if (Object.hasOwn(parsed, 'mcpServers')) {
     const servers = parsed.mcpServers;
     if (servers === null || typeof servers !== 'object' || Array.isArray(servers)) {
-      throw new SetupError(
-        'INVALID_CLIENT_CONFIG',
-        `Client config mcpServers must be a JSON object: ${target}`,
-      );
+      throw new SetupError('INVALID_CLIENT_CONFIG', `Client config mcpServers must be a JSON object: ${target}`);
     }
   } else {
     parsed.mcpServers = {};
@@ -914,10 +872,7 @@ function planJson({ target, exists, desiredEntry, force }) {
 // ── Skill source enumeration and copy (§6.6) ───────────────────────────────
 
 function isWithin(parentReal, candidateReal) {
-  return (
-    candidateReal === parentReal ||
-    candidateReal.startsWith(parentReal + path.sep)
-  );
+  return candidateReal === parentReal || candidateReal.startsWith(parentReal + path.sep);
 }
 
 function planSkill({ packageRoot, skillDest }) {
@@ -1005,10 +960,7 @@ function planSkill({ packageRoot, skillDest }) {
 function writeFileAtomic(targetPath, data, mode) {
   const dir = path.dirname(targetPath);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmp = path.join(
-    dir,
-    `.${path.basename(targetPath)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
-  );
+  const tmp = path.join(dir, `.${path.basename(targetPath)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
   let fd;
   try {
     fd = fs.openSync(tmp, 'wx', 0o600);
@@ -1053,10 +1005,7 @@ function createBackup(target, originalBuffer) {
     return bak;
   } catch (error) {
     if (error?.code === 'EEXIST') return null;
-    throw new SetupError(
-      'IO_ERROR',
-      `cannot create backup ${bak}: ${oneLine(error?.message ?? error)}`,
-    );
+    throw new SetupError('IO_ERROR', `cannot create backup ${bak}: ${oneLine(error?.message ?? error)}`);
   }
 }
 
@@ -1069,20 +1018,14 @@ function applyConfigWrite({ target, plan, exists }) {
       originalBuffer = fs.readFileSync(target);
       existingMode = fs.statSync(target).mode & 0o777;
     } catch (error) {
-      throw new SetupError(
-        'IO_ERROR',
-        `cannot inspect ${target}: ${oneLine(error?.message ?? error)}`,
-      );
+      throw new SetupError('IO_ERROR', `cannot inspect ${target}: ${oneLine(error?.message ?? error)}`);
     }
     backupPath = createBackup(target, originalBuffer);
   }
   try {
     writeFileAtomic(target, plan.content, exists ? existingMode : 0o600);
   } catch (error) {
-    throw new SetupError(
-      'IO_ERROR',
-      `cannot write ${target}: ${oneLine(error?.message ?? error)}`,
-    );
+    throw new SetupError('IO_ERROR', `cannot write ${target}: ${oneLine(error?.message ?? error)}`);
   }
   return backupPath;
 }
@@ -1115,10 +1058,7 @@ function assertSkillDirectoryPath(dirPath) {
     }
   }
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
-    throw new SetupError(
-      'IO_ERROR',
-      `skill destination is not a directory: ${current}`,
-    );
+    throw new SetupError('IO_ERROR', `skill destination is not a directory: ${current}`);
   }
 }
 
@@ -1133,14 +1073,8 @@ function validateSkillDestination(skillDest, skillPlan) {
     const parent = path.dirname(dir);
     if (parent !== dir) {
       const parentStat = lstatSkillPath(parent);
-      if (
-        parentStat !== null &&
-        (parentStat.isSymbolicLink() || !parentStat.isDirectory())
-      ) {
-        throw new SetupError(
-          'IO_ERROR',
-          `skill destination is not a directory: ${parent}`,
-        );
+      if (parentStat !== null && (parentStat.isSymbolicLink() || !parentStat.isDirectory())) {
+        throw new SetupError('IO_ERROR', `skill destination is not a directory: ${parent}`);
       }
     }
   }
@@ -1168,10 +1102,7 @@ function ensureDestinationDirectory(dirPath) {
     return;
   }
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
-    throw new SetupError(
-      'IO_ERROR',
-      `skill destination is not a directory: ${dirPath}`,
-    );
+    throw new SetupError('IO_ERROR', `skill destination is not a directory: ${dirPath}`);
   }
 }
 
@@ -1186,18 +1117,12 @@ function applySkillCopies(skillPlan, skillDest) {
       data = fs.readFileSync(copy.abs);
       mode = fs.statSync(copy.abs).mode & 0o777;
     } catch (error) {
-      throw new SetupError(
-        'IO_ERROR',
-        `cannot read skill file ${copy.abs}: ${oneLine(error?.message ?? error)}`,
-      );
+      throw new SetupError('IO_ERROR', `cannot read skill file ${copy.abs}: ${oneLine(error?.message ?? error)}`);
     }
     try {
       writeFileAtomic(copy.to, data, mode);
     } catch (error) {
-      throw new SetupError(
-        'IO_ERROR',
-        `cannot write skill file ${copy.to}: ${oneLine(error?.message ?? error)}`,
-      );
+      throw new SetupError('IO_ERROR', `cannot write skill file ${copy.to}: ${oneLine(error?.message ?? error)}`);
     }
   }
 }
@@ -1229,10 +1154,7 @@ export async function runSetup(argv = [], io = {}) {
     const existsSync = io.existsSync ?? fs.existsSync;
     const homeDir = io.homeDir ?? (String(env.HOME ?? '').trim() || os.homedir());
     const codexHomeRaw = String(env.CODEX_HOME ?? '').trim();
-    const codexHome =
-      codexHomeRaw !== ''
-        ? path.resolve(cwd, codexHomeRaw)
-        : path.join(homeDir, '.codex');
+    const codexHome = codexHomeRaw !== '' ? path.resolve(cwd, codexHomeRaw) : path.join(homeDir, '.codex');
 
     const envFile = resolveSetupEnvFile({
       explicitPath: options.envFile,
@@ -1242,9 +1164,7 @@ export async function runSetup(argv = [], io = {}) {
       existsSync,
     });
     const command =
-      options.command !== undefined
-        ? options.command
-        : path.resolve(packageRoot, 'bin', 'agent-lark-mcp.mjs');
+      options.command !== undefined ? options.command : path.resolve(packageRoot, 'bin', 'agent-lark-mcp.mjs');
     if (CONTROL_PATTERN.test(command)) {
       throw new SetupError('USAGE_ERROR', 'command must not contain control characters');
     }
@@ -1266,10 +1186,7 @@ export async function runSetup(argv = [], io = {}) {
         : options.client === 'claude'
           ? path.join(homeDir, '.claude', 'skills', 'agent-lark-ui')
           : path.join(homeDir, '.cursor', 'skills', 'agent-lark-ui');
-    const skillDest =
-      options.skillDir !== undefined
-        ? path.resolve(cwd, options.skillDir)
-        : defaultSkillDest;
+    const skillDest = options.skillDir !== undefined ? path.resolve(cwd, options.skillDir) : defaultSkillDest;
     if (CONTROL_PATTERN.test(skillDest)) {
       throw new SetupError('USAGE_ERROR', 'skill directory must not contain control characters');
     }
@@ -1297,23 +1214,16 @@ export async function runSetup(argv = [], io = {}) {
             force: options.force,
           });
 
-    const skillPlan = options.installSkill
-      ? planSkill({ packageRoot, skillDest })
-      : null;
+    const skillPlan = options.installSkill ? planSkill({ packageRoot, skillDest }) : null;
     if (skillPlan) {
       validateSkillDestination(skillDest, skillPlan);
     }
     const skillFiles = skillPlan ? skillPlan.copies.map((copy) => copy.rel) : [];
-    const skillCopies = skillPlan
-      ? skillPlan.copies.map((copy) => ({ from: copy.from, to: copy.to }))
-      : [];
+    const skillCopies = skillPlan ? skillPlan.copies.map((copy) => ({ from: copy.from, to: copy.to })) : [];
 
     if (options.dryRun) {
       const status = plan.changed ? 'dry_run' : 'already_configured';
-      const backupPath =
-        plan.changed && exists && !existsSync(`${target}.bak`)
-          ? `${target}.bak`
-          : null;
+      const backupPath = plan.changed && exists && !existsSync(`${target}.bak`) ? `${target}.bak` : null;
       if (wantsJson) {
         const payload = {
           ok: true,
@@ -1337,9 +1247,7 @@ export async function runSetup(argv = [], io = {}) {
           stdout.write(`already_configured ${target} (dry run; no changes)\n`);
         }
         if (options.client === 'claude') {
-          stdout.write(
-            `claude mcp add --transport stdio agent-lark-ui -e AGENT_ENV_FILE=${envFile} -- ${command}\n`,
-          );
+          stdout.write(`claude mcp add --transport stdio agent-lark-ui -e AGENT_ENV_FILE=${envFile} -- ${command}\n`);
         }
         if (options.installSkill) {
           stdout.write(`skill ${skillDest} (${skillCopies.length} file(s))\n`);
@@ -1377,23 +1285,17 @@ export async function runSetup(argv = [], io = {}) {
     } else {
       stdout.write(`${plan.status} ${target}\n`);
       if (options.client === 'claude') {
-        stdout.write(
-          `claude mcp add --transport stdio agent-lark-ui -e AGENT_ENV_FILE=${envFile} -- ${command}\n`,
-        );
+        stdout.write(`claude mcp add --transport stdio agent-lark-ui -e AGENT_ENV_FILE=${envFile} -- ${command}\n`);
       }
       if (options.installSkill) {
-        stdout.write(
-          `installed skill: ${skillDest} (${skillFiles.length} file(s))\n`,
-        );
+        stdout.write(`installed skill: ${skillDest} (${skillFiles.length} file(s))\n`);
       }
     }
     return 0;
   } catch (error) {
     if (error instanceof SetupError) {
       if (wantsJson) {
-        stdout.write(
-          `${JSON.stringify({ ok: false, code: error.code, message: error.message })}\n`,
-        );
+        stdout.write(`${JSON.stringify({ ok: false, code: error.code, message: error.message })}\n`);
       } else {
         stderr.write(`agent-lark-ui setup: ${error.message}\n`);
         if (error.code === 'USAGE_ERROR') {

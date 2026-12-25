@@ -36,10 +36,22 @@ function captureIo() {
   let out = '';
   let err = '';
   return {
-    stdout: { write: (chunk) => { out += String(chunk); } },
-    stderr: { write: (chunk) => { err += String(chunk); } },
-    get out() { return out; },
-    get err() { return err; },
+    stdout: {
+      write: (chunk) => {
+        out += String(chunk);
+      },
+    },
+    stderr: {
+      write: (chunk) => {
+        err += String(chunk);
+      },
+    },
+    get out() {
+      return out;
+    },
+    get err() {
+      return err;
+    },
   };
 }
 
@@ -106,22 +118,10 @@ function createMockClient(messageId = 'om_pipe_msg_1') {
 }
 
 test('applyIntentToCard is defined only in src/decision-pipeline.mjs (zero copies in send.mjs, decision-send.mjs, and decision-send-cli.mjs)', () => {
-  const pipelineSrc = fs.readFileSync(
-    path.join(ROOT, 'src/decision-pipeline.mjs'),
-    'utf8',
-  );
-  const mcpSendSrc = fs.readFileSync(
-    path.join(ROOT, 'src/mcp/handlers/send.mjs'),
-    'utf8',
-  );
-  const decisionSendSrc = fs.readFileSync(
-    path.join(ROOT, 'src/decision-send.mjs'),
-    'utf8',
-  );
-  const cliSendSrc = fs.readFileSync(
-    path.join(ROOT, 'src/decision-send-cli.mjs'),
-    'utf8',
-  );
+  const pipelineSrc = fs.readFileSync(path.join(ROOT, 'src/decision-pipeline.mjs'), 'utf8');
+  const mcpSendSrc = fs.readFileSync(path.join(ROOT, 'src/mcp/handlers/send.mjs'), 'utf8');
+  const decisionSendSrc = fs.readFileSync(path.join(ROOT, 'src/decision-send.mjs'), 'utf8');
+  const cliSendSrc = fs.readFileSync(path.join(ROOT, 'src/decision-send-cli.mjs'), 'utf8');
 
   assert.match(pipelineSrc, /export function applyIntentToCard\(/);
   assert.doesNotMatch(mcpSendSrc, /function applyIntentToCard\(/);
@@ -196,11 +196,7 @@ test('live MCP send re-sanitizes when loadConfig introduces new secrets while st
   const dir = tmpDir(t);
   const envFile = path.join(dir, '.env');
   const secretFromEnvFile = 'sec_loaded_from_env_file_xyz';
-  fs.writeFileSync(
-    envFile,
-    `FEISHU_APP_ID=cli_env_file_app\nFEISHU_APP_SECRET=${secretFromEnvFile}\n`,
-    'utf8',
-  );
+  fs.writeFileSync(envFile, `FEISHU_APP_ID=cli_env_file_app\nFEISHU_APP_SECRET=${secretFromEnvFile}\n`, 'utf8');
 
   const { client, created } = createMockClient('om_mcp_resanitize_1');
   const counts = { validate: 0, badge: 0 };
@@ -245,17 +241,14 @@ test('live MCP send re-sanitizes when loadConfig introduces new secrets while st
 test('CLI template send with --allowed-approvers preserves template Card 2.0 elements in both dry-run and live paths', async (t) => {
   const dir = tmpDir(t);
   const inputFile = path.join(dir, 'pr-review.json');
-  fs.writeFileSync(
-    inputFile,
-    JSON.stringify(prReviewInput({ request_id: 'req_cli_tpl_badge' })),
-    'utf8',
-  );
+  fs.writeFileSync(inputFile, JSON.stringify(prReviewInput({ request_id: 'req_cli_tpl_badge' })), 'utf8');
 
   const baselineIo = captureIo();
-  const baselineCode = await main(
-    ['--template', 'pr-review', '--request', inputFile, '--dry-run', '--json'],
-    { env: {}, stdout: baselineIo.stdout, stderr: baselineIo.stderr },
-  );
+  const baselineCode = await main(['--template', 'pr-review', '--request', inputFile, '--dry-run', '--json'], {
+    env: {},
+    stdout: baselineIo.stdout,
+    stderr: baselineIo.stderr,
+  });
   assert.equal(baselineCode, 0, baselineIo.err);
   const baseline = JSON.parse(baselineIo.out);
 
@@ -562,14 +555,8 @@ test('MCP and CLI parity for compileTemplateAsync, feed_dedup metadata, and inbo
     request: sampleReq,
   });
 
-  assert.equal(
-    mcpFeed.feedDedupKey,
-    buildDefaultFeedDedupKey('mcp', sampleReq),
-  );
-  assert.equal(
-    cliFeed.feedDedupKey,
-    buildDefaultFeedDedupKey('cli', sampleReq),
-  );
+  assert.equal(mcpFeed.feedDedupKey, buildDefaultFeedDedupKey('mcp', sampleReq));
+  assert.equal(cliFeed.feedDedupKey, buildDefaultFeedDedupKey('cli', sampleReq));
   assert.equal(mcpFeed.feedPriority, cliFeed.feedPriority);
   assert.equal(mcpFeed.feedUrgency, 'warning');
   assert.equal(cliFeed.feedUrgency, 'warning');
@@ -752,7 +739,11 @@ test('hasNewSecrets and resanitizeCompiledPayloadIfNeeded skip redundant templat
     isTemplate: true,
     previousSecrets: ['sec_1'],
     nextSecrets: ['sec_1'],
-    hooks: { onValidatePayload: () => { validateCalls += 1; } },
+    hooks: {
+      onValidatePayload: () => {
+        validateCalls += 1;
+      },
+    },
   });
   assert.equal(skipped.ok, true);
   assert.equal(skipped.resanitized, false);
@@ -764,7 +755,11 @@ test('hasNewSecrets and resanitizeCompiledPayloadIfNeeded skip redundant templat
     isTemplate: true,
     previousSecrets: ['sec_1'],
     nextSecrets: ['sec_1', 'sec_2'],
-    hooks: { onValidatePayload: () => { validateCalls += 1; } },
+    hooks: {
+      onValidatePayload: () => {
+        validateCalls += 1;
+      },
+    },
   });
   assert.equal(ran.ok, true);
   assert.equal(ran.resanitized, true);
@@ -787,7 +782,11 @@ test('decorateDecisionCard renders raw requests once and attaches badge for temp
     isTemplate: false,
     allowedApprovers: ['  ou_user_1  ', 'ou_user_1'],
     intent: 'error',
-    hooks: { onAttachAuthorizationBadge: () => { badgeCalls += 1; } },
+    hooks: {
+      onAttachAuthorizationBadge: () => {
+        badgeCalls += 1;
+      },
+    },
   });
   assert.equal(badgeCalls, 0, 'raw request renders via renderDecisionCard, not attachAuthorizationBadgeToCard');
   assert.deepEqual(rawDecorated.request.allowed_approvers, ['ou_user_1']);

@@ -43,24 +43,21 @@ const OUTBOX_ENTRY_RE = /^o-([0-9a-f]{64})-r(\d{6})\.json$/;
 const OUTBOX_REV_PREFIX_RE = /^o-([0-9a-f]{64})-r(\d{6})/;
 const TMP_FILE_PREFIX = '.tmp-';
 
-const OUTBOX_STATES = new Set([
-  'pending',
-  'in_flight',
-  'delivered',
-  'dead_letter',
-  'compacted',
-]);
+const OUTBOX_STATES = new Set(['pending', 'in_flight', 'delivered', 'dead_letter', 'compacted']);
 const TERMINAL_STATES = new Set(['delivered', 'dead_letter', 'compacted']);
 
 export class OutboxStoreError extends Error {
-  constructor(message, { cause } = {}) {
+  /** @type {string | undefined} */
+  code;
+
+  constructor(message, { cause = undefined } = {}) {
     super(message, cause !== undefined ? { cause } : undefined);
     this.name = 'OutboxStoreError';
   }
 }
 
 export class OutboxStoreConflictError extends OutboxStoreError {
-  constructor(message, { cause } = {}) {
+  constructor(message, { cause = undefined } = {}) {
     super(message, { cause });
     this.name = 'OutboxStoreConflictError';
     this.code = 'CAS_CONFLICT';
@@ -78,11 +75,7 @@ function entryPath(storeDir, outboxId, revision) {
 
 function canonicalTuple(kind, identity) {
   if (kind === 'webhook') {
-    return JSON.stringify([
-      'webhook',
-      String(identity.request_id ?? ''),
-      identity.execution_id ?? null,
-    ]);
+    return JSON.stringify(['webhook', String(identity.request_id ?? ''), identity.execution_id ?? null]);
   }
   if (kind === 'card_patch') {
     return JSON.stringify([
@@ -104,9 +97,7 @@ function validateIdentity(kind, identity) {
     const requestId = String(identity.request_id ?? '');
     const executionId = identity.execution_id ?? null;
     if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(requestId)) {
-      throw new OutboxStoreError(
-        'webhook request_id must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric.',
-      );
+      throw new OutboxStoreError('webhook request_id must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric.');
     }
     if (executionId !== null && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(String(executionId))) {
       throw new OutboxStoreError(
@@ -121,14 +112,16 @@ function validateIdentity(kind, identity) {
     const targetState = String(identity.target_state ?? '');
     const cardRevision = String(identity.card_revision ?? '');
     if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(requestId)) {
-      throw new OutboxStoreError(
-        'card_patch request_id must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric.',
-      );
+      throw new OutboxStoreError('card_patch request_id must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric.');
     }
     if (!/^om_[A-Za-z0-9_-]{1,}$/.test(messageId)) {
       throw new OutboxStoreError('card_patch message_id must start with "om_".');
     }
-    if (!['processing', 'retry', 'resolved', 'applied', 'failed', 'expired', 'invalidated', 'cancelled'].includes(targetState)) {
+    if (
+      !['processing', 'retry', 'resolved', 'applied', 'failed', 'expired', 'invalidated', 'cancelled'].includes(
+        targetState,
+      )
+    ) {
       throw new OutboxStoreError(`card_patch target_state is invalid: ${targetState}`);
     }
     if (cardRevision === '') {
@@ -150,9 +143,9 @@ export function createOutboxStore({
   scrubber = null,
   maxAttempts = DEFAULT_MAX_ATTEMPTS,
   leaseMs = DEFAULT_LEASE_MS,
-  backoffMs,
-  baseBackoffMs,
-  maxBackoffMs,
+  backoffMs = undefined,
+  baseBackoffMs = undefined,
+  maxBackoffMs = undefined,
   auditLog = null,
   readOnly = false,
 } = {}) {
@@ -169,9 +162,7 @@ export function createOutboxStore({
     throw new TypeError('maxBackoffMs must be a non-negative number.');
   }
   const resolvedPath = filePath ? path.resolve(filePath) : null;
-  const storeDir = resolvedPath
-    ? path.join(path.dirname(resolvedPath), `${path.basename(resolvedPath)}.d`)
-    : null;
+  const storeDir = resolvedPath ? path.join(path.dirname(resolvedPath), `${path.basename(resolvedPath)}.d`) : null;
   const scrub = typeof scrubber === 'function' ? scrubber : defaultScrubber;
   const clock = now;
   const maxAttemptsResolved = maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
@@ -185,7 +176,7 @@ export function createOutboxStore({
       ? backoffMs
       : typeof backoffMs === 'number'
         ? () => backoffMs
-        : ((attempts) => Math.min(maxBackoffResolved, baseBackoffResolved * 2 ** Math.max(0, attempts - 1)));
+        : (attempts) => Math.min(maxBackoffResolved, baseBackoffResolved * 2 ** Math.max(0, attempts - 1));
 
   function auditEvent(kind, data) {
     if (!auditLog || typeof auditLog.record !== 'function') return;
@@ -196,11 +187,7 @@ export function createOutboxStore({
         // B5/R2: outbox audit events always carry the real request_id at
         // top level (identity first, then payload, then extra) — never null.
         request_id:
-          data?.identity?.request_id ??
-          data?.request_id ??
-          data?.extra?.request_id ??
-          data?.data?.request_id ??
-          null,
+          data?.identity?.request_id ?? data?.request_id ?? data?.extra?.request_id ?? data?.data?.request_id ?? null,
         data: {
           outbox_id: data?.outbox_id ?? null,
           kind: data?.kind ?? null,
@@ -217,8 +204,7 @@ export function createOutboxStore({
     return (
       readDirSafe(storeDir, {
         emptyValue: null,
-        onError: (error) =>
-          new OutboxStoreError(`Unable to read outbox directory (${storeDir}).`, { cause: error }),
+        onError: (error) => new OutboxStoreError(`Unable to read outbox directory (${storeDir}).`, { cause: error }),
       }) ?? []
     );
   }
@@ -235,7 +221,11 @@ export function createOutboxStore({
     const file = path.join(storeDir, items[items.length - 1].name);
     const read = readText(file);
     if (read.quarantined || read.text === null) return null;
-    try { return parseEnvelope(read.text, file); } catch { return null; }
+    try {
+      return parseEnvelope(read.text, file);
+    } catch {
+      return null;
+    }
   }
 
   function parseEnvelope(text, file) {
@@ -269,11 +259,8 @@ export function createOutboxStore({
    * revision).
    */
   function readRevisions(outboxId, preGroupedItems = null) {
-    if (!storeDir) return [];
-    const matched =
-      preGroupedItems ??
-      groupEntries(readDirNames(), OUTBOX_REV_PREFIX_RE).get(outboxId) ??
-      [];
+    if (!storeDir) return { entries: [], corruptCount: 0 };
+    const matched = preGroupedItems ?? groupEntries(readDirNames(), OUTBOX_REV_PREFIX_RE).get(outboxId) ?? [];
     const entries = [];
     let corruptCount = 0;
     for (const item of matched) {
@@ -300,7 +287,11 @@ export function createOutboxStore({
       return { revision: 0, entry: null, corrupt: true };
     }
     return scan.entries.length
-      ? { revision: scan.entries[scan.entries.length - 1].revision, entry: scan.entries[scan.entries.length - 1], corrupt: false }
+      ? {
+          revision: scan.entries[scan.entries.length - 1].revision,
+          entry: scan.entries[scan.entries.length - 1],
+          corrupt: false,
+        }
       : { revision: 0, entry: null, corrupt: false };
   }
 
@@ -320,8 +311,7 @@ export function createOutboxStore({
       targetPath: target,
       payload: envelope,
       fsync: true,
-      onError: (error) =>
-        new OutboxStoreError(`Unable to publish outbox revision (${target}).`, { cause: error }),
+      onError: (error) => new OutboxStoreError(`Unable to publish outbox revision (${target}).`, { cause: error }),
     });
     if (!published.ok) return { ok: false, conflict: true };
     // Mandatory post-link highest-revision re-scan.
@@ -332,20 +322,25 @@ export function createOutboxStore({
     return { ok: true, revision: nextRevision };
   }
 
-  function buildEnvelope(outboxId, kind, state, {
-    attempts = 0,
-    maxAttempts: bound = maxAttemptsResolved,
-    leaseId = null,
-    generation = 0,
-    nextAttemptAt = null,
-    leaseExpiresAt = null,
-    payload = {},
-    error = null,
-    nowMs,
-    createdAt = null,
-    identity = null,
-  }) {
-    const stamp = isoNow(clock === undefined ? undefined : clock(nowMs ?? Date.now()));
+  function buildEnvelope(
+    outboxId,
+    kind,
+    state,
+    {
+      attempts = 0,
+      maxAttempts: bound = maxAttemptsResolved,
+      leaseId = null,
+      generation = 0,
+      nextAttemptAt = null,
+      leaseExpiresAt = null,
+      payload = {},
+      error = null,
+      nowMs = undefined,
+      createdAt = null,
+      identity = null,
+    },
+  ) {
+    const stamp = isoNow(clock === undefined ? undefined : /** @type {any} */ (clock)(nowMs ?? Date.now()));
     return {
       store_version: OUTBOX_STORE_VERSION,
       revision: 0,
@@ -407,12 +402,15 @@ export function createOutboxStore({
     if (!published.ok) {
       const current = highestRevision(outboxId);
       if (current.entry) return { ...current.entry, outbox_id: outboxId, already_enqueued: true };
-      throw new OutboxStoreConflictError(
-        `Outbox entry ${outboxId} was concurrently published.`,
-      );
+      throw new OutboxStoreConflictError(`Outbox entry ${outboxId} was concurrently published.`);
     }
     const current = highestRevision(outboxId);
-    auditEvent('outbox_enqueued', { outbox_id: outboxId, kind, state: 'pending', extra: { request_id: valid.request_id } });
+    auditEvent('outbox_enqueued', {
+      outbox_id: outboxId,
+      kind,
+      state: 'pending',
+      extra: { request_id: valid.request_id },
+    });
     return { ...(current.entry ?? envelope), outbox_id: outboxId, revision: 1, already_enqueued: false };
   }
 
@@ -444,7 +442,12 @@ export function createOutboxStore({
         dead.revision = entry.revision + 1;
         const published = publish(dead.revision, dead);
         if (!published.ok) continue;
-        auditEvent('outbox_dead_letter', { outbox_id: outboxId, kind: entry.kind, state: 'dead_letter', request_id: entry.identity?.request_id ?? entry.payload?.request_id ?? null });
+        auditEvent('outbox_dead_letter', {
+          outbox_id: outboxId,
+          kind: entry.kind,
+          state: 'dead_letter',
+          request_id: entry.identity?.request_id ?? entry.payload?.request_id ?? null,
+        });
         continue;
       }
       claimable.push({ entry, outboxId, revision: entry.revision });
@@ -474,7 +477,12 @@ export function createOutboxStore({
     return current.entry ?? next;
   }
 
-  function fencedMark(outboxId, leaseId, { generation, now: nowValue, maxAttempts } = {}, build) {
+  function fencedMark(
+    outboxId,
+    leaseId,
+    { generation = undefined, now: nowValue = undefined, maxAttempts = undefined } = {},
+    build,
+  ) {
     const current = highestRevision(outboxId);
     const entry = current.entry;
     if (!entry) {
@@ -487,31 +495,23 @@ export function createOutboxStore({
         ? maxAttempts
         : entry.max_attempts;
     if (entry.state !== 'in_flight') {
-      const error = new OutboxStoreError(
-        `Outbox entry ${outboxId} is ${entry.state}, not in_flight.`,
-      );
+      const error = new OutboxStoreError(`Outbox entry ${outboxId} is ${entry.state}, not in_flight.`);
       error.code = 'ALREADY_TERMINAL';
       throw error;
     }
     if (entry.lease_id !== leaseId) {
-      const error = new OutboxStoreError(
-        `Outbox entry ${outboxId} completion rejected: stale lease.`,
-      );
+      const error = new OutboxStoreError(`Outbox entry ${outboxId} completion rejected: stale lease.`);
       error.code = 'STALE_LEASE';
       throw error;
     }
     if (generation !== undefined && generation !== null && entry.generation !== generation) {
-      const error = new OutboxStoreError(
-        `Outbox entry ${outboxId} completion rejected: generation mismatch.`,
-      );
+      const error = new OutboxStoreError(`Outbox entry ${outboxId} completion rejected: generation mismatch.`);
       error.code = 'STALE_LEASE';
       throw error;
     }
     // Lease expiry fence: an expired lease can never complete.
     if (isoMs(entry.lease_expires_at, NaN) <= isoMs(nowValue ?? clock(), Date.now())) {
-      const error = new OutboxStoreError(
-        `Outbox entry ${outboxId} completion rejected: lease expired.`,
-      );
+      const error = new OutboxStoreError(`Outbox entry ${outboxId} completion rejected: lease expired.`);
       error.code = 'STALE_LEASE';
       throw error;
     }
@@ -522,29 +522,20 @@ export function createOutboxStore({
       // CAS conflict: re-read and fail closed — never return a silent success.
       const fresh = highestRevision(outboxId);
       if (!fresh.entry) {
-        const error = new OutboxStoreError(
-          `Outbox entry ${outboxId} completion lost a CAS race.`,
-        );
+        const error = new OutboxStoreError(`Outbox entry ${outboxId} completion lost a CAS race.`);
         error.code = 'CAS_CONFLICT';
         throw error;
       }
       if (fresh.entry.state !== entry.state || fresh.entry.lease_id !== leaseId) {
-        const error = fresh.entry.state === 'in_flight' && fresh.entry.lease_id !== leaseId
-          ? new OutboxStoreError(
-              `Outbox entry ${outboxId} completion rejected: stale lease.`,
-            )
-          : new OutboxStoreError(
-              `Outbox entry ${outboxId} completion lost a CAS race.`,
-            );
-        error.code =
+        const error =
           fresh.entry.state === 'in_flight' && fresh.entry.lease_id !== leaseId
-            ? 'STALE_LEASE'
-            : 'CAS_CONFLICT';
+            ? new OutboxStoreError(`Outbox entry ${outboxId} completion rejected: stale lease.`)
+            : new OutboxStoreError(`Outbox entry ${outboxId} completion lost a CAS race.`);
+        error.code =
+          fresh.entry.state === 'in_flight' && fresh.entry.lease_id !== leaseId ? 'STALE_LEASE' : 'CAS_CONFLICT';
         throw error;
       }
-      const error = new OutboxStoreError(
-        `Outbox entry ${outboxId} completion lost a CAS race.`,
-      );
+      const error = new OutboxStoreError(`Outbox entry ${outboxId} completion lost a CAS race.`);
       error.code = 'CAS_CONFLICT';
       throw error;
     }
@@ -570,68 +561,61 @@ export function createOutboxStore({
   }
 
   function markDelivered(outboxId, leaseId, opts = {}) {
-    return fencedMark(
-      outboxId,
-      leaseId,
-      opts,
-      (entry, effectiveMaxAttempts) =>
-        buildEnvelope(outboxId, entry.kind, 'delivered', {
-          attempts: entry.attempts,
-          maxAttempts: effectiveMaxAttempts,
-          leaseId: null,
-          generation: entry.generation,
-          payload: entry.payload,
-          identity: entry.identity,
-          nowMs: isoMs(opts.now ?? entry.updated_at, Date.now()),
-          createdAt: entry.created_at,
-        }),
+    return fencedMark(outboxId, leaseId, opts, (entry, effectiveMaxAttempts) =>
+      buildEnvelope(outboxId, entry.kind, 'delivered', {
+        attempts: entry.attempts,
+        maxAttempts: effectiveMaxAttempts,
+        leaseId: null,
+        generation: entry.generation,
+        payload: entry.payload,
+        identity: entry.identity,
+        nowMs: isoMs(opts.now ?? entry.updated_at, Date.now()),
+        createdAt: entry.created_at,
+      }),
     );
   }
 
   function markFailed(outboxId, leaseId, error, opts = {}) {
-    return fencedMark(
-      outboxId,
-      leaseId,
-      opts,
-      (entry, effectiveMaxAttempts) => {
-        const errorText = error === undefined || error === null ? null : String(error);
-        const failNowMs = isoMs(opts.now ?? clock(), Date.now());
-        if (entry.attempts >= effectiveMaxAttempts) {
-          return buildEnvelope(outboxId, entry.kind, 'dead_letter', {
-            attempts: entry.attempts,
-            maxAttempts: effectiveMaxAttempts,
-            error: errorText,
-            payload: entry.payload,
-            identity: entry.identity,
-            nowMs: failNowMs,
-            createdAt: entry.created_at,
-          });
-        }
-        const rawBackoff =
-          opts.backoffMs !== undefined
-            ? (typeof opts.backoffMs === 'function' ? opts.backoffMs(entry.attempts) : opts.backoffMs)
-            : (opts.baseBackoffMs !== undefined || opts.maxBackoffMs !== undefined
-                ? Math.min(
-                    opts.maxBackoffMs ?? maxBackoffResolved,
-                    (opts.baseBackoffMs ?? baseBackoffResolved) * 2 ** Math.max(0, entry.attempts - 1),
-                  )
-                : backoffFn(entry.attempts));
-        if (!Number.isFinite(rawBackoff) || rawBackoff < 0) {
-          throw new TypeError('backoffMs must resolve to a non-negative number.');
-        }
-        const backoff = rawBackoff;
-        return buildEnvelope(outboxId, entry.kind, 'pending', {
+    return fencedMark(outboxId, leaseId, opts, (entry, effectiveMaxAttempts) => {
+      const errorText = error === undefined || error === null ? null : String(error);
+      const failNowMs = isoMs(opts.now ?? clock(), Date.now());
+      if (entry.attempts >= effectiveMaxAttempts) {
+        return buildEnvelope(outboxId, entry.kind, 'dead_letter', {
           attempts: entry.attempts,
-          maxAttempts: entry.max_attempts,
-          nextAttemptAt: new Date(failNowMs + backoff).toISOString(),
+          maxAttempts: effectiveMaxAttempts,
           error: errorText,
           payload: entry.payload,
           identity: entry.identity,
           nowMs: failNowMs,
           createdAt: entry.created_at,
         });
-      },
-    );
+      }
+      const rawBackoff =
+        opts.backoffMs !== undefined
+          ? typeof opts.backoffMs === 'function'
+            ? opts.backoffMs(entry.attempts)
+            : opts.backoffMs
+          : opts.baseBackoffMs !== undefined || opts.maxBackoffMs !== undefined
+            ? Math.min(
+                opts.maxBackoffMs ?? maxBackoffResolved,
+                (opts.baseBackoffMs ?? baseBackoffResolved) * 2 ** Math.max(0, entry.attempts - 1),
+              )
+            : backoffFn(entry.attempts);
+      if (!Number.isFinite(rawBackoff) || rawBackoff < 0) {
+        throw new TypeError('backoffMs must resolve to a non-negative number.');
+      }
+      const backoff = rawBackoff;
+      return buildEnvelope(outboxId, entry.kind, 'pending', {
+        attempts: entry.attempts,
+        maxAttempts: entry.max_attempts,
+        nextAttemptAt: new Date(failNowMs + backoff).toISOString(),
+        error: errorText,
+        payload: entry.payload,
+        identity: entry.identity,
+        nowMs: failNowMs,
+        createdAt: entry.created_at,
+      });
+    });
   }
 
   function reclaimExpiredLease(outboxId, nowValue) {
@@ -690,7 +674,12 @@ export function createOutboxStore({
           });
           dead.revision = entry.revision + 1;
           publish(dead.revision, dead);
-          auditEvent('outbox_dead_letter', { outbox_id: outboxId, kind: entry.kind, state: 'dead_letter', request_id: entry.identity?.request_id ?? entry.payload?.request_id ?? null });
+          auditEvent('outbox_dead_letter', {
+            outbox_id: outboxId,
+            kind: entry.kind,
+            state: 'dead_letter',
+            request_id: entry.identity?.request_id ?? entry.payload?.request_id ?? null,
+          });
           deadLettered += 1;
         } else {
           const next = buildEnvelope(outboxId, entry.kind, 'pending', {

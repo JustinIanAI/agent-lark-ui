@@ -63,7 +63,10 @@ function createMinimalGenericRoot(version) {
     'src/adapters/webhook.mjs',
     'export function buildUserAgent({ packageRoot }) {\n  return `agent-lark-ui/${readPackageVersion({ packageRoot })}`;\n}\n',
   );
-  write('CHANGELOG.md', `# Changelog\n\n## Unreleased\n\n## [${version}] - 2026-01-02\n\nWhy: test fixture.\n\nWhat: test fixture.\n`);
+  write(
+    'CHANGELOG.md',
+    `# Changelog\n\n## Unreleased\n\n## [${version}] - 2026-01-02\n\nWhy: test fixture.\n\nWhat: test fixture.\n`,
+  );
   write(`docs/releases/v${version}.md`, `# agent-lark-ui v${version} Release Notes\n`);
   for (const rel of ['README.md', 'docs/QUICKSTART.md', 'docs/INTEGRATIONS.md', 'docs/AGENT-ONBOARDING.md']) {
     write(rel, `# Docs\n\nCurrent version v${version}.\n`);
@@ -151,42 +154,78 @@ test('static checks emit every stable VERSION_* finding', () => {
   } finally {
     fs.writeFileSync(packagePath, originalPackage);
   }
-  withText('package.json', (text) => {
-    const pkg = JSON.parse(text);
-    pkg.version = 'not-semver';
-    return JSON.stringify(pkg);
-  }, () => {
-    assert.ok(codesFor(runGuard({ root: fixtureRoot, runRuntime: false })).includes('VERSION_PACKAGE_INVALID'));
-  });
-  withText('package-lock.json', (text) => {
-    const lock = JSON.parse(text);
-    lock.version = '9.9.9';
-    lock.packages[''].version = '9.9.9';
-    return JSON.stringify(lock);
-  }, () => {
-    assert.ok(codesFor(runGuard({ root: fixtureRoot, runRuntime: false })).includes('VERSION_LOCKFILE_MISMATCH'));
-  });
-  withText('package-lock.json', () => '{', () => {
-    assert.ok(codesFor(runGuard({ root: fixtureRoot, runRuntime: false })).includes('VERSION_LOCKFILE_INVALID'));
-  });
-  withText('src/mcp-server.mjs', (text) => text.replace(`'${VERSION}'`, "'9.9.9'"), () => {
-    assert.ok(codesFor(runGuard({ root: fixtureRoot, runRuntime: false })).includes('VERSION_MCP_MISMATCH'));
-  });
-  withText('src/mcp-server.mjs', (text) => text.replace(/export const MCP_SERVER_VERSION = '[^']+';\n/, ''), () => {
-    assert.ok(codesFor(runGuard({ root: fixtureRoot, runRuntime: false })).includes('VERSION_MCP_LITERAL_MISSING'));
-  });
-  withText('src/adapters/webhook.mjs', (text) => text.replace('agent-lark-ui/${readPackageVersion({ packageRoot })}', 'static-agent'), () => {
-    assert.ok(codesFor(runGuard({ root: fixtureRoot, runRuntime: false })).includes('VERSION_UA_NOT_DYNAMIC'));
-  });
-  withText('src/hardcoded-ua.mjs', () => "export const ua = 'agent-lark-ui/1.2.3';\n", () => {
-    assert.ok(codesFor(runGuard({ root: fixtureRoot, runRuntime: false })).includes('VERSION_UA_NOT_DYNAMIC'));
-  });
-  withText('CHANGELOG.md', (text) => text.replace('## Unreleased', '## On Hold'), () => {
-    assert.ok(codesFor(runGuard({ root: fixtureRoot, runRuntime: false })).includes('VERSION_CHANGELOG_MISSING'));
-  });
-  withText('CHANGELOG.md', (text) => text.replace(/\bWhy\b/g, 'Reason'), () => {
-    assert.ok(codesFor(runGuard({ root: fixtureRoot, runRuntime: false })).includes('VERSION_CHANGELOG_MISSING'));
-  });
+  withText(
+    'package.json',
+    (text) => {
+      const pkg = JSON.parse(text);
+      pkg.version = 'not-semver';
+      return JSON.stringify(pkg);
+    },
+    () => {
+      assert.ok(codesFor(runGuard({ root: fixtureRoot, runRuntime: false })).includes('VERSION_PACKAGE_INVALID'));
+    },
+  );
+  withText(
+    'package-lock.json',
+    (text) => {
+      const lock = JSON.parse(text);
+      lock.version = '9.9.9';
+      lock.packages[''].version = '9.9.9';
+      return JSON.stringify(lock);
+    },
+    () => {
+      assert.ok(codesFor(runGuard({ root: fixtureRoot, runRuntime: false })).includes('VERSION_LOCKFILE_MISMATCH'));
+    },
+  );
+  withText(
+    'package-lock.json',
+    () => '{',
+    () => {
+      assert.ok(codesFor(runGuard({ root: fixtureRoot, runRuntime: false })).includes('VERSION_LOCKFILE_INVALID'));
+    },
+  );
+  withText(
+    'src/mcp-server.mjs',
+    (text) => text.replace(`'${VERSION}'`, "'9.9.9'"),
+    () => {
+      assert.ok(codesFor(runGuard({ root: fixtureRoot, runRuntime: false })).includes('VERSION_MCP_MISMATCH'));
+    },
+  );
+  withText(
+    'src/mcp-server.mjs',
+    (text) => text.replace(/export const MCP_SERVER_VERSION = '[^']+';\n/, ''),
+    () => {
+      assert.ok(codesFor(runGuard({ root: fixtureRoot, runRuntime: false })).includes('VERSION_MCP_LITERAL_MISSING'));
+    },
+  );
+  withText(
+    'src/adapters/webhook.mjs',
+    (text) => text.replace('agent-lark-ui/${readPackageVersion({ packageRoot })}', 'static-agent'),
+    () => {
+      assert.ok(codesFor(runGuard({ root: fixtureRoot, runRuntime: false })).includes('VERSION_UA_NOT_DYNAMIC'));
+    },
+  );
+  withText(
+    'src/hardcoded-ua.mjs',
+    () => "export const ua = 'agent-lark-ui/1.2.3';\n",
+    () => {
+      assert.ok(codesFor(runGuard({ root: fixtureRoot, runRuntime: false })).includes('VERSION_UA_NOT_DYNAMIC'));
+    },
+  );
+  withText(
+    'CHANGELOG.md',
+    (text) => text.replace('## Unreleased', '## On Hold'),
+    () => {
+      assert.ok(codesFor(runGuard({ root: fixtureRoot, runRuntime: false })).includes('VERSION_CHANGELOG_MISSING'));
+    },
+  );
+  withText(
+    'CHANGELOG.md',
+    (text) => text.replace(/\bWhy\b/g, 'Reason'),
+    () => {
+      assert.ok(codesFor(runGuard({ root: fixtureRoot, runRuntime: false })).includes('VERSION_CHANGELOG_MISSING'));
+    },
+  );
   const notesPath = path.join(fixtureRoot, 'docs', 'releases', `v${VERSION}.md`);
   const notesBackup = path.join(fixtureRoot, 'docs', 'releases', `v${VERSION}.md.bak`);
   fs.renameSync(notesPath, notesBackup);
@@ -195,59 +234,76 @@ test('static checks emit every stable VERSION_* finding', () => {
   } finally {
     fs.renameSync(notesBackup, notesPath);
   }
-  withText('README.md', (text) => text.split(`v${VERSION}`).join(OTHER_OLD_TOKEN), () => {
-    assert.ok(codesFor(runGuard({ root: fixtureRoot, runRuntime: false })).includes('VERSION_DOC_STALE'));
-  });
-  withText('test/zz-stale-literal.test.mjs', () => `export const fixture = '${STALE_LITERAL}';\n`, () => {
-    const result = runGuard({ root: fixtureRoot, runRuntime: false });
-    const stale = result.findings.filter((finding) => finding.code === 'VERSION_TEST_LITERAL_STALE');
-    assert.ok(stale.length >= 1);
-    assert.equal(stale[0].path, 'test/zz-stale-literal.test.mjs');
-    assert.equal(stale[0].line, 1);
-  });
+  withText(
+    'README.md',
+    (text) => text.split(`v${VERSION}`).join(OTHER_OLD_TOKEN),
+    () => {
+      assert.ok(codesFor(runGuard({ root: fixtureRoot, runRuntime: false })).includes('VERSION_DOC_STALE'));
+    },
+  );
+  withText(
+    'test/zz-stale-literal.test.mjs',
+    () => `export const fixture = '${STALE_LITERAL}';\n`,
+    () => {
+      const result = runGuard({ root: fixtureRoot, runRuntime: false });
+      const stale = result.findings.filter((finding) => finding.code === 'VERSION_TEST_LITERAL_STALE');
+      assert.ok(stale.length >= 1);
+      assert.equal(stale[0].path, 'test/zz-stale-literal.test.mjs');
+      assert.equal(stale[0].line, 1);
+    },
+  );
 });
 
 test(`release notes current v${VERSION} provenance and sections fail closed`, () => {
   const notesRel = `docs/releases/v${VERSION}.md`;
-  const tokens = VERSION === '1.1.0'
-    ? [
-        'ca42b10c2477cd6148187adc920639ce1b512915',
-        'v1.0.0',
-        'PR #54',
-      ]
-    : [
-        '478f21394078b4e7cf856a59b7ea1777e9f811ef',
-        'ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead',
-        '2453be2e38435d1611daec7ff0c84590404a71ae',
-        `v${STALE_LITERAL}`,
-      ];
+  const tokens =
+    VERSION === '1.1.0'
+      ? ['ca42b10c2477cd6148187adc920639ce1b512915', 'v1.0.0', 'PR #54']
+      : [
+          '478f21394078b4e7cf856a59b7ea1777e9f811ef',
+          'ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead',
+          '2453be2e38435d1611daec7ff0c84590404a71ae',
+          `v${STALE_LITERAL}`,
+        ];
   for (const token of tokens) {
-    withText(notesRel, (text) => text.split(token).join('x'.repeat(token.length)), () => {
-      const result = runGuard({ root: fixtureRoot, runRuntime: false });
-      const findings = result.findings.filter(
-        (finding) => finding.code === 'VERSION_RELEASE_NOTES_MISSING' && finding.path === notesRel,
-      );
-      assert.ok(findings.length >= 1, `missing current-release provenance token not rejected: ${token}`);
-    });
+    withText(
+      notesRel,
+      (text) => text.split(token).join('x'.repeat(token.length)),
+      () => {
+        const result = runGuard({ root: fixtureRoot, runRuntime: false });
+        const findings = result.findings.filter(
+          (finding) => finding.code === 'VERSION_RELEASE_NOTES_MISSING' && finding.path === notesRel,
+        );
+        assert.ok(findings.length >= 1, `missing current-release provenance token not rejected: ${token}`);
+      },
+    );
   }
-  withText(notesRel, (text) => text.replace(`# agent-lark-ui v${VERSION}`, `# agent-lark-ui v${VERSION}-rc.1`), () => {
-    const result = runGuard({ root: fixtureRoot, runRuntime: false });
-    assert.ok(
-      result.findings.some(
-        (finding) => finding.code === 'VERSION_RELEASE_NOTES_MISSING' && finding.path === notesRel,
-      ),
-      'semver-suffixed release-note title must be rejected',
-    );
-  });
+  withText(
+    notesRel,
+    (text) => text.replace(`# agent-lark-ui v${VERSION}`, `# agent-lark-ui v${VERSION}-rc.1`),
+    () => {
+      const result = runGuard({ root: fixtureRoot, runRuntime: false });
+      assert.ok(
+        result.findings.some(
+          (finding) => finding.code === 'VERSION_RELEASE_NOTES_MISSING' && finding.path === notesRel,
+        ),
+        'semver-suffixed release-note title must be rejected',
+      );
+    },
+  );
   const heading = VERSION === '1.1.0' ? '## Evidence matrix' : '## C1–C10 evidence matrix';
-  withText(notesRel, (text) => text.replace(heading, '## Replaced heading'), () => {
-    const result = runGuard({ root: fixtureRoot, runRuntime: false });
-    assert.ok(
-      result.findings.some(
-        (finding) => finding.code === 'VERSION_RELEASE_NOTES_MISSING' && finding.path === notesRel,
-      ),
-    );
-  });
+  withText(
+    notesRel,
+    (text) => text.replace(heading, '## Replaced heading'),
+    () => {
+      const result = runGuard({ root: fixtureRoot, runRuntime: false });
+      assert.ok(
+        result.findings.some(
+          (finding) => finding.code === 'VERSION_RELEASE_NOTES_MISSING' && finding.path === notesRel,
+        ),
+      );
+    },
+  );
 });
 
 test('release notes historical 1.0.0 provenance contract remains enforced', () => {
@@ -259,13 +315,17 @@ test('release notes historical 1.0.0 provenance contract remains enforced', () =
     `v${STALE_LITERAL}`,
   ];
   for (const token of tokens) {
-    withText(notesRel, (text) => text.split(token).join('x'.repeat(token.length)), () => {
-      const result = runGuard({ root: fixtureRoot, runRuntime: false, expectedVersion: '1.0.0' });
-      const findings = result.findings.filter(
-        (finding) => finding.code === 'VERSION_RELEASE_NOTES_MISSING' && finding.path === notesRel,
-      );
-      assert.ok(findings.length >= 1, `missing historical provenance token not rejected: ${token}`);
-    });
+    withText(
+      notesRel,
+      (text) => text.split(token).join('x'.repeat(token.length)),
+      () => {
+        const result = runGuard({ root: fixtureRoot, runRuntime: false, expectedVersion: '1.0.0' });
+        const findings = result.findings.filter(
+          (finding) => finding.code === 'VERSION_RELEASE_NOTES_MISSING' && finding.path === notesRel,
+        );
+        assert.ok(findings.length >= 1, `missing historical provenance token not rejected: ${token}`);
+      },
+    );
   }
 });
 
@@ -289,7 +349,9 @@ test('CLI supports --json, --help and exit codes 0/1/2', () => {
   const help = spawnSync(process.execPath, [GUARD_PATH, '--help'], { encoding: 'utf8' });
   assert.equal(help.status, 0);
   assert.match(help.stdout, /Usage:/);
-  const ok = spawnSync(process.execPath, [GUARD_PATH, '--root', fixtureRoot, '--skip-runtime', '--json'], { encoding: 'utf8' });
+  const ok = spawnSync(process.execPath, [GUARD_PATH, '--root', fixtureRoot, '--skip-runtime', '--json'], {
+    encoding: 'utf8',
+  });
   assert.equal(ok.status, 0, ok.stderr);
   const payload = JSON.parse(ok.stdout);
   assert.equal(payload.ok, true);
@@ -297,7 +359,9 @@ test('CLI supports --json, --help and exit codes 0/1/2', () => {
   const badRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-ui-version-bad-'));
   try {
     fs.writeFileSync(path.join(badRoot, 'package.json'), '{}');
-    const failed = spawnSync(process.execPath, [GUARD_PATH, '--root', badRoot, '--skip-runtime', '--json'], { encoding: 'utf8' });
+    const failed = spawnSync(process.execPath, [GUARD_PATH, '--root', badRoot, '--skip-runtime', '--json'], {
+      encoding: 'utf8',
+    });
     assert.equal(failed.status, 1);
     const failedPayload = JSON.parse(failed.stdout);
     assert.equal(failedPayload.ok, false);

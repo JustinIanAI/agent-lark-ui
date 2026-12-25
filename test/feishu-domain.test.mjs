@@ -5,11 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
-import {
-  ConfigError,
-  describeConfig,
-  loadConfig,
-} from '../src/config.mjs';
+import { ConfigError, describeConfig, loadConfig } from '../src/config.mjs';
 import { createFeishuClient, resolveSdkDomain } from '../src/sdk.mjs';
 import { startBridge } from '../src/bridge.mjs';
 import { createOutboxStore } from '../src/outbox-store.mjs';
@@ -168,9 +164,7 @@ test('FEISHU_DOMAIN process env overrides env file and invalid values fail close
   const invalid = writeEnv(tempDir(t), `${BASE_ENV}FEISHU_DOMAIN=international\n`);
   assert.throws(
     () => loadConfig({ env: {}, envFile: invalid }),
-    (error) =>
-      error instanceof ConfigError &&
-      /FEISHU_DOMAIN must be one of: feishu, lark\./.test(error.message),
+    (error) => error instanceof ConfigError && /FEISHU_DOMAIN must be one of: feishu, lark\./.test(error.message),
   );
   assert.throws(
     () =>
@@ -178,9 +172,7 @@ test('FEISHU_DOMAIN process env overrides env file and invalid values fail close
         env: { ...envObject(BASE_ENV), FEISHU_DOMAIN: 'bogus' },
         envFile,
       }),
-    (error) =>
-      error instanceof ConfigError &&
-      /FEISHU_DOMAIN must be one of: feishu, lark\./.test(error.message),
+    (error) => error instanceof ConfigError && /FEISHU_DOMAIN must be one of: feishu, lark\./.test(error.message),
   );
   const serialized = JSON.stringify(describeConfig(loadConfig({ env: {}, envFile })));
   assert.equal(serialized.includes('super-secret-value'), false);
@@ -192,10 +184,7 @@ test('resolveSdkDomain maps feishu/lark and only requires Domain.Lark for lark',
   assert.equal(resolveSdkDomain(feishuOnly, {}), 0);
   assert.equal(resolveSdkDomain(feishuOnly, { feishuDomain: 'feishu' }), 0);
   assert.equal(resolveSdkDomain(feishuOnly, { feishuDomain: 'unknown' }), 0);
-  assert.throws(
-    () => resolveSdkDomain(feishuOnly, { feishuDomain: 'lark' }),
-    /SDK Domain\.Lark is unavailable/,
-  );
+  assert.throws(() => resolveSdkDomain(feishuOnly, { feishuDomain: 'lark' }), /SDK Domain\.Lark is unavailable/);
 
   const both = { Domain: { Feishu: 0, Lark: 1 } };
   assert.equal(resolveSdkDomain(both, { feishuDomain: 'lark' }), 1);
@@ -348,21 +337,18 @@ test('--outbox-drain fails closed on invalid FEISHU_DOMAIN before claiming card_
   const stderr = [];
 
   const { main } = await import('../src/decision-send-cli.mjs');
-  const code = await main(
-    ['--outbox-drain', '--store', storePath, '--json'],
-    {
-      stdout: { write: (value) => stdout.push(value) },
-      stderr: { write: (value) => stderr.push(value) },
-      env: {
-        LARK_APP_ID: 'cli_test',
-        LARK_APP_SECRET: 'super-secret-value',
-        FEISHU_DOMAIN: 'not-a-domain',
-        AGENT_OUTBOX_PATH: outboxPath,
-        AGENT_WEBHOOK_URL: '',
-      },
-      sdk,
+  const code = await main(['--outbox-drain', '--store', storePath, '--json'], {
+    stdout: { write: (value) => stdout.push(value) },
+    stderr: { write: (value) => stderr.push(value) },
+    env: {
+      LARK_APP_ID: 'cli_test',
+      LARK_APP_SECRET: 'super-secret-value',
+      FEISHU_DOMAIN: 'not-a-domain',
+      AGENT_OUTBOX_PATH: outboxPath,
+      AGENT_WEBHOOK_URL: '',
     },
-  );
+    sdk,
+  });
 
   assert.equal(code, 2);
   assert.match(stderr.join(''), /FEISHU_DOMAIN must be one of: feishu, lark\./);
@@ -392,15 +378,12 @@ FEISHU_DOMAIN=not-a-domain
   const stderr = [];
 
   const { main } = await import('../src/decision-send-cli.mjs');
-  const code = await main(
-    ['--outbox-drain', '--store', storePath, '--env-file', envFile, '--json'],
-    {
-      stdout: { write: (value) => stdout.push(value) },
-      stderr: { write: (value) => stderr.push(value) },
-      env: { AGENT_OUTBOX_PATH: outboxPath, AGENT_WEBHOOK_URL: '' },
-      sdk,
-    },
-  );
+  const code = await main(['--outbox-drain', '--store', storePath, '--env-file', envFile, '--json'], {
+    stdout: { write: (value) => stdout.push(value) },
+    stderr: { write: (value) => stderr.push(value) },
+    env: { AGENT_OUTBOX_PATH: outboxPath, AGENT_WEBHOOK_URL: '' },
+    sdk,
+  });
 
   assert.equal(code, 2);
   assert.match(stderr.join(''), /FEISHU_DOMAIN must be one of: feishu, lark\./);
@@ -423,21 +406,18 @@ test('--outbox-drain passes resolved lark domain to the card_patch client', asyn
   const stderr = [];
 
   const { main } = await import('../src/decision-send-cli.mjs');
-  const code = await main(
-    ['--outbox-drain', '--store', storePath, '--json'],
-    {
-      stdout: { write: (value) => stdout.push(value) },
-      stderr: { write: (value) => stderr.push(value) },
-      env: {
-        LARK_APP_ID: 'cli_test',
-        LARK_APP_SECRET: 'super-secret-value',
-        FEISHU_DOMAIN: 'lark',
-        AGENT_OUTBOX_PATH: outboxPath,
-        AGENT_WEBHOOK_URL: '',
-      },
-      sdk,
+  const code = await main(['--outbox-drain', '--store', storePath, '--json'], {
+    stdout: { write: (value) => stdout.push(value) },
+    stderr: { write: (value) => stderr.push(value) },
+    env: {
+      LARK_APP_ID: 'cli_test',
+      LARK_APP_SECRET: 'super-secret-value',
+      FEISHU_DOMAIN: 'lark',
+      AGENT_OUTBOX_PATH: outboxPath,
+      AGENT_WEBHOOK_URL: '',
     },
-  );
+    sdk,
+  });
 
   assert.equal(code, 0, stderr.join(''));
   assert.equal(instances.clients.length, 1);
@@ -467,26 +447,23 @@ test('--outbox-drain keeps credential-less webhook-only drain working without FE
       res.end(JSON.stringify({ ok: true }));
     });
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const port = server.address().port;
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+  const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port;
   const { sdk, instances } = makeCountingSdk();
   const stdout = [];
   const stderr = [];
 
   try {
     const { main } = await import('../src/decision-send-cli.mjs');
-    const code = await main(
-      ['--outbox-drain', '--store', storePath, '--json'],
-      {
-        stdout: { write: (value) => stdout.push(value) },
-        stderr: { write: (value) => stderr.push(value) },
-        env: {
-          AGENT_OUTBOX_PATH: outboxPath,
-          AGENT_WEBHOOK_URL: `http://127.0.0.1:${port}/hook`,
-        },
-        sdk,
+    const code = await main(['--outbox-drain', '--store', storePath, '--json'], {
+      stdout: { write: (value) => stdout.push(value) },
+      stderr: { write: (value) => stderr.push(value) },
+      env: {
+        AGENT_OUTBOX_PATH: outboxPath,
+        AGENT_WEBHOOK_URL: `http://127.0.0.1:${port}/hook`,
       },
-    );
+      sdk,
+    });
     assert.equal(code, 0, stderr.join(''));
     assert.ok(hits >= 1, 'expected webhook delivery');
     assert.equal(instances.clients.length, 0);

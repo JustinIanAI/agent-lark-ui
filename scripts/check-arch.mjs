@@ -23,11 +23,10 @@ const FORBIDDEN_EDGES = [
   },
   {
     from: (rel) =>
-      rel.startsWith('src/templates/') &&
-      rel !== 'src/templates/pr-review.mjs' &&
-      rel !== 'src/templates/index.mjs',
+      rel.startsWith('src/templates/') && rel !== 'src/templates/pr-review.mjs' && rel !== 'src/templates/index.mjs',
     to: (rel) => rel === 'src/templates/pr-review.mjs',
-    reason: 'Non-PR templates must import TemplateValidationError from src/templates/shared.mjs, not src/templates/pr-review.mjs',
+    reason:
+      'Non-PR templates must import TemplateValidationError from src/templates/shared.mjs, not src/templates/pr-review.mjs',
   },
   {
     from: (rel) => rel.startsWith('src/security/'),
@@ -66,10 +65,7 @@ const FORBIDDEN_EDGES = [
   },
   {
     from: (rel) => rel === 'src/card-primitives.mjs',
-    to: (rel) =>
-      rel === 'src/hitl-protocol.mjs' ||
-      rel === 'src/hitl-card.mjs' ||
-      rel === 'src/table-card.mjs',
+    to: (rel) => rel === 'src/hitl-protocol.mjs' || rel === 'src/hitl-card.mjs' || rel === 'src/table-card.mjs',
     reason: 'src/card-primitives.mjs must remain a stateless leaf',
   },
   {
@@ -79,12 +75,14 @@ const FORBIDDEN_EDGES = [
       rel === 'src/reply-cli.mjs' ||
       rel === 'src/decision-send.mjs' ||
       rel === 'src/decision-send-cli.mjs',
-    reason: 'Channel adapters must import extracted delivery modules, not CLI modules src/reply*.mjs or src/decision-send*.mjs',
+    reason:
+      'Channel adapters must import extracted delivery modules, not CLI modules src/reply*.mjs or src/decision-send*.mjs',
   },
   {
     from: (rel) => rel.startsWith('src/mcp/handlers/'),
     to: (rel) => rel === 'src/sdk.mjs' || rel === 'src/channels/feishu.mjs',
-    reason: 'MCP handlers must resolve channels via ctx / createChannelRegistry, not import src/sdk.mjs or src/channels/feishu.mjs directly',
+    reason:
+      'MCP handlers must resolve channels via ctx / createChannelRegistry, not import src/sdk.mjs or src/channels/feishu.mjs directly',
   },
   {
     from: (rel) => rel.startsWith('src/internal/'),
@@ -106,9 +104,7 @@ function walkMjs(dir) {
 function collectRelativeImports(filePath) {
   const text = fs.readFileSync(filePath, 'utf8');
   // Strip block and line comments to avoid matching regex/string snippets in comments.
-  const stripped = text
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/^\s*\/\/.*$/gm, '');
+  const stripped = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
   const targets = new Set();
   const staticRe = /(?:^|\n)\s*(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?['"](\.[^'"]+)['"]/g;
   const dynamicRe = /\bimport\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g;

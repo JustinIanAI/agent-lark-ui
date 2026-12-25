@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -16,18 +15,11 @@ import {
   deliverReply,
   parseMarkdownSegments,
 } from '../src/reply.mjs';
-import {
-  UsageError,
-  main,
-  parseReplyArgs,
-} from '../src/reply-cli.mjs';
+import { UsageError, main, parseReplyArgs } from '../src/reply-cli.mjs';
 import { resolveTableLayoutMode } from '../src/table-card.mjs';
 import * as publicSurface from '../src/index.mjs';
 
-const ROOT = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '..',
-);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function mockClient() {
   const calls = [];
@@ -51,7 +43,11 @@ function mockClient() {
 function capture() {
   let text = '';
   return {
-    stream: { write: (chunk) => { text += chunk; } },
+    stream: {
+      write: (chunk) => {
+        text += chunk;
+      },
+    },
     read: () => text,
   };
 }
@@ -75,9 +71,7 @@ test('buildCardContent emits a Card 2.0 schema with a body elements array', () =
   const card = JSON.parse(buildCardContent('# Release\n\n- item'));
   assert.equal(card.schema, '2.0');
   assert.deepEqual(card.config, { width_mode: 'fill', update_multi: true });
-  assert.deepEqual(card.body.elements, [
-    { tag: 'markdown', content: '# Release\n\n- item' },
-  ]);
+  assert.deepEqual(card.body.elements, [{ tag: 'markdown', content: '# Release\n\n- item' }]);
   assert.equal('elements' in card, false);
   assert.equal('header' in card, false);
 });
@@ -89,9 +83,7 @@ test('buildCardContent includes header only for a non-empty title and validates 
     title: { tag: 'plain_text', content: 'Demo' },
   });
 
-  const trimmed = JSON.parse(
-    buildCardContent('hello', { title: '  Demo  ', headerTemplate: 'green' }),
-  );
+  const trimmed = JSON.parse(buildCardContent('hello', { title: '  Demo  ', headerTemplate: 'green' }));
   assert.deepEqual(trimmed.header, {
     template: 'green',
     title: { tag: 'plain_text', content: 'Demo' },
@@ -117,31 +109,17 @@ test('buildCardContent includes header only for a non-empty title and validates 
   ]);
   assert.equal(MAX_REPLY_TITLE_LENGTH, 200);
 
-  assert.throws(() => buildCardContent('x', { title: 42 }), /title/i);
+  assert.throws(() => buildCardContent('x', { title: /** @type {any} */ (42) }), /title/i);
   assert.throws(() => buildCardContent('x', { title: 'bad\nline' }), /title/i);
   assert.throws(() => buildCardContent('x', { title: 'bad\u0007bell' }), /title/i);
-  assert.throws(
-    () => buildCardContent('x', { title: 'a'.repeat(MAX_REPLY_TITLE_LENGTH + 1) }),
-    /title/i,
-  );
-  assert.throws(
-    () => buildCardContent('x', { title: 'Demo', headerTemplate: 'pink' }),
-    /template/i,
-  );
-  assert.throws(
-    () => buildCardContent('x', { title: 'Demo', headerTemplate: 7 }),
-    /template/i,
-  );
-  assert.throws(
-    () => buildCardContent('x', { header_template: 'pink' }),
-    /template/i,
-  );
+  assert.throws(() => buildCardContent('x', { title: 'a'.repeat(MAX_REPLY_TITLE_LENGTH + 1) }), /title/i);
+  assert.throws(() => buildCardContent('x', { title: 'Demo', headerTemplate: 'pink' }), /template/i);
+  assert.throws(() => buildCardContent('x', { title: 'Demo', headerTemplate: /** @type {any} */ (7) }), /template/i);
+  assert.throws(() => buildCardContent('x', { header_template: 'pink' }), /template/i);
 });
 
 test('parseMarkdownSegments converts standalone horizontal rules outside code fences', () => {
-  const segments = parseMarkdownSegments(
-    'before\n---\nafter\n***\nmore\n___\n  ---  \nend',
-  );
+  const segments = parseMarkdownSegments('before\n---\nafter\n***\nmore\n___\n  ---  \nend');
   assert.deepEqual(segments, [
     { type: 'markdown', content: 'before' },
     { type: 'hr' },
@@ -162,18 +140,12 @@ test('parseMarkdownSegments converts standalone horizontal rules outside code fe
 });
 
 test('parseMarkdownSegments keeps hr-like lines and tables literal inside fenced code blocks', () => {
-  const backtickDoc = [
-    'before',
-    '```md',
-    '| a | b |',
-    '| --- | --- |',
-    '| 1 | 2 |',
-    '---',
-    '```',
-    'after',
-  ].join('\n');
+  const backtickDoc = ['before', '```md', '| a | b |', '| --- | --- |', '| 1 | 2 |', '---', '```', 'after'].join('\n');
   const segments = parseMarkdownSegments(backtickDoc);
-  assert.equal(segments.every((segment) => segment.type === 'markdown'), true);
+  assert.equal(
+    segments.every((segment) => segment.type === 'markdown'),
+    true,
+  );
   const joined = segments.map((segment) => segment.content).join('\n');
   assert.match(joined, /\| a \| b \|/);
   assert.match(joined, /---/);
@@ -182,14 +154,7 @@ test('parseMarkdownSegments keeps hr-like lines and tables literal inside fenced
   assert.equal(findTags(card.body.elements).includes('table'), false);
   assert.equal(findTags(card.body.elements).includes('hr'), false);
 
-  const tildeDoc = [
-    '~~~',
-    '| h1 | h2 |',
-    '| --- | --- |',
-    '| v1 | v2 |',
-    '***',
-    '~~~',
-  ].join('\n');
+  const tildeDoc = ['~~~', '| h1 | h2 |', '| --- | --- |', '| v1 | v2 |', '***', '~~~'].join('\n');
   const tildeSegments = parseMarkdownSegments(tildeDoc);
   assert.equal(tildeSegments.length, 1);
   assert.equal(tildeSegments[0].type, 'markdown');
@@ -269,13 +234,8 @@ test('parseMarkdownSegments handles escaped pipes, alignment, duplicate/CJK head
 });
 
 test('parseMarkdownSegments keeps long-cell and multi-column tables native by default (UX-009)', () => {
-  const longCell =
-    '这是一段远远超过一百二十个视觉宽度的中文说明文字用于测试自适应降级渲染效果'.repeat(4);
-  const longMd = [
-    '| 项目 | 说明 |',
-    '| --- | --- |',
-    `| 发布 | ${longCell} |`,
-  ].join('\n');
+  const longCell = '这是一段远远超过一百二十个视觉宽度的中文说明文字用于测试自适应降级渲染效果'.repeat(4);
+  const longMd = ['| 项目 | 说明 |', '| --- | --- |', `| 发布 | ${longCell} |`].join('\n');
   const longSegments = parseMarkdownSegments(longMd);
   assert.equal(longSegments.length, 1);
   assert.equal(resolveTableLayoutMode(longSegments[0].spec), 'native_table');
@@ -306,14 +266,14 @@ test('parseMarkdownSegments keeps long-cell and multi-column tables native by de
 });
 
 test('parseMarkdownSegments leaves malformed pipe blocks as markdown and never crashes', () => {
-  const cases = [
+  const cases = /** @type {any[]} */ ([
     'a | b\nnot a delimiter\nc | d',
     '| a | b |\n| --- | --- |\n\nparagraph after',
     '| a | b |',
     '| a | b |\n| --- | --- | --- |\n| 1 | 2 |',
     '|',
     'plain paragraph only',
-  ];
+  ]);
   for (const md of cases) {
     const segments = parseMarkdownSegments(md);
     assert.equal(
@@ -335,10 +295,7 @@ test('parseMarkdownSegments leaves malformed pipe blocks as markdown and never c
   for (const element of blankCard.body.elements) {
     if (element.tag === 'markdown') assert.ok(element.content.length > 0);
   }
-  assert.equal(
-    JSON.parse(buildCardContent('')).schema,
-    '2.0',
-  );
+  assert.equal(JSON.parse(buildCardContent('')).schema, '2.0');
 });
 
 test('parseReplyArgs supports --title, --template and --dry-run with fail-closed validation', () => {
@@ -358,48 +315,25 @@ test('parseReplyArgs supports --title, --template and --dry-run with fail-closed
   assert.equal(card.template, 'turquoise');
   assert.equal(card.dryRun, false);
 
-  const dry = parseReplyArgs([
-    '--format=card',
-    '--text=hi',
-    '--title=Demo',
-    '--dry-run',
-  ]);
+  const dry = parseReplyArgs(['--format=card', '--text=hi', '--title=Demo', '--dry-run']);
   assert.equal(dry.dryRun, true);
   assert.equal(dry.chatId, '');
   assert.equal(dry.messageId, '');
 
-  const defaults = parseReplyArgs([
-    '--message-id',
-    'om_example',
-    '--text',
-    'hi',
-    '--dry-run',
-  ]);
+  const defaults = parseReplyArgs(['--message-id', 'om_example', '--text', 'hi', '--dry-run']);
   assert.equal(defaults.title, undefined);
   assert.equal(defaults.template, undefined);
   assert.equal(defaults.format, 'text');
 
-  const cases = [
-    [
-      ['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--template', 'pink'],
-      /--template must be one of/,
-    ],
-    [
-      ['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--no-header', '--title', 'Demo'],
-      /--no-header/,
-    ],
-    [
-      ['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--no-header', '--template', 'green'],
-      /--no-header/,
-    ],
+  const cases = /** @type {any[]} */ ([
+    [['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--template', 'pink'], /--template must be one of/],
+    [['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--no-header', '--title', 'Demo'], /--no-header/],
+    [['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--no-header', '--template', 'green'], /--no-header/],
     [
       ['--chat-id', 'oc_x', '--text', 'x', '--format', 'text', '--no-header'],
       /--no-header is only supported with --format card/,
     ],
-    [
-      ['--chat-id', 'oc_x', '--text', 'x', '--title', 'Demo'],
-      /--title is only supported with --format card/,
-    ],
+    [['--chat-id', 'oc_x', '--text', 'x', '--title', 'Demo'], /--title is only supported with --format card/],
     [
       ['--chat-id', 'oc_x', '--text', 'x', '--format', 'text', '--title', 'Demo'],
       /--title is only supported with --format card/,
@@ -408,31 +342,16 @@ test('parseReplyArgs supports --title, --template and --dry-run with fail-closed
       ['--chat-id', 'oc_x', '--text', 'x', '--format', 'text', '--template', 'green'],
       /--template is only supported with --format card/,
     ],
-    [
-      ['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--title', 'bad\nline'],
-      /--title/i,
-    ],
-    [
-      ['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--title', 'a'.repeat(201)],
-      /--title/i,
-    ],
-    [
-      ['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--title', '   '],
-      /--title/i,
-    ],
-    [
-      ['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--title'],
-      /Missing value for --title/,
-    ],
-    [
-      ['--chat-id', 'oc_x', '--text', 'x', '--dry-run=yes'],
-      /does not take a value/,
-    ],
+    [['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--title', 'bad\nline'], /--title/i],
+    [['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--title', 'a'.repeat(201)], /--title/i],
+    [['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--title', '   '], /--title/i],
+    [['--chat-id', 'oc_x', '--text', 'x', '--format', 'card', '--title'], /Missing value for --title/],
+    [['--chat-id', 'oc_x', '--text', 'x', '--dry-run=yes'], /does not take a value/],
     [
       ['--chat-id', 'oc_x', '--message-id', 'om_y', '--text', 'x', '--dry-run'],
       /exactly one of --message-id or --chat-id/,
     ],
-  ];
+  ]);
   for (const [argv, pattern] of cases) {
     assert.throws(
       () => parseReplyArgs(argv),
@@ -443,7 +362,14 @@ test('parseReplyArgs supports --title, --template and --dry-run with fail-closed
 
   // --template without --title is allowed: a leading heading may be auto-promoted.
   const promotedTemplate = parseReplyArgs([
-    '--chat-id', 'oc_x', '--text', '# Heading', '--format', 'card', '--template', 'green',
+    '--chat-id',
+    'oc_x',
+    '--text',
+    '# Heading',
+    '--format',
+    'card',
+    '--template',
+    'green',
   ]);
   assert.equal(promotedTemplate.template, 'green');
   assert.equal(promotedTemplate.title, undefined);
@@ -496,9 +422,10 @@ test('deliverReply sends Card 2.0 with header and multi-chunk title suffix', asy
     format: 'card',
     maxChars: 4,
   });
-  assert.deepEqual(untitledResult.warnings.map((w) => w.code), [
-    'IMPLICIT_TITLE_FALLBACK',
-  ]);
+  assert.deepEqual(
+    untitledResult.warnings.map((w) => w.code),
+    ['IMPLICIT_TITLE_FALLBACK'],
+  );
   assert.equal(untitled.calls.length, 2);
   // Strategy B never blocks: each chunk derives its own fallback title,
   // and multi-chunk titles keep the existing (i/N) suffix behavior.
@@ -588,10 +515,11 @@ test('main --dry-run prints Card 2.0 payload JSON without env or network', async
 
 test('main --dry-run works without a target for text and card formats', async () => {
   const textOut = capture();
-  const textCode = await main(
-    ['--format', 'text', '--text', 'hello dry run', '--dry-run', '--json'],
-    { env: {}, stdout: textOut.stream, stderr: capture().stream },
-  );
+  const textCode = await main(['--format', 'text', '--text', 'hello dry run', '--dry-run', '--json'], {
+    env: {},
+    stdout: textOut.stream,
+    stderr: capture().stream,
+  });
   assert.equal(textCode, 0);
   const textResult = JSON.parse(textOut.read());
   assert.equal(textResult.dry_run, true);
@@ -601,10 +529,11 @@ test('main --dry-run works without a target for text and card formats', async ()
   assert.deepEqual(JSON.parse(textResult.payloads[0].content), { text: 'hello dry run' });
 
   const cardOut = capture();
-  const cardCode = await main(
-    ['--format', 'card', '--title', 'Demo', '--text', 'hello', '--dry-run', '--json'],
-    { env: {}, stdout: cardOut.stream, stderr: capture().stream },
-  );
+  const cardCode = await main(['--format', 'card', '--title', 'Demo', '--text', 'hello', '--dry-run', '--json'], {
+    env: {},
+    stdout: cardOut.stream,
+    stderr: capture().stream,
+  });
   assert.equal(cardCode, 0);
   const cardResult = JSON.parse(cardOut.read());
   assert.equal(cardResult.target, null);
@@ -613,37 +542,25 @@ test('main --dry-run works without a target for text and card formats', async ()
 
   const multiOut = capture();
   const multiCode = await main(
-    [
-      '--chat-id',
-      'oc_example',
-      '--format',
-      'card',
-      '--title',
-      'Demo',
-      '--text',
-      'aaaa\nbbbb',
-      '--dry-run',
-      '--json',
-    ],
+    ['--chat-id', 'oc_example', '--format', 'card', '--title', 'Demo', '--text', 'aaaa\nbbbb', '--dry-run', '--json'],
     { env: {}, maxChars: 4, stdout: multiOut.stream, stderr: capture().stream },
   );
   assert.equal(multiCode, 0);
   const multiResult = JSON.parse(multiOut.read());
   assert.equal(multiResult.chunks, 2);
   assert.deepEqual(
-    multiResult.payloads.map(
-      (payload) => JSON.parse(payload.content).header.title.content,
-    ),
+    multiResult.payloads.map((payload) => JSON.parse(payload.content).header.title.content),
     ['Demo (1/2)', 'Demo (2/2)'],
   );
 });
 
 test('main --dry-run returns 2 for invalid header options', async () => {
   const stderr = capture();
-  const code = await main(
-    ['--format', 'text', '--title', 'Demo', '--text', 'hi', '--dry-run'],
-    { env: {}, stdout: capture().stream, stderr: stderr.stream },
-  );
+  const code = await main(['--format', 'text', '--title', 'Demo', '--text', 'hi', '--dry-run'], {
+    env: {},
+    stdout: capture().stream,
+    stderr: stderr.stream,
+  });
   assert.equal(code, 2);
   assert.match(stderr.read(), /--title is only supported with --format card/);
 });
@@ -694,7 +611,10 @@ test('src/index.mjs re-exports Card 2.0 reply helpers', () => {
 });
 
 test('card replies normalize UX-005 constructs before segment parsing (Slice 1)', () => {
-  const payloads = buildReplyPayloads({ text: 'See [`https://example.com/x`](https://example.com/x) and a bad table:\n\n| A | B |\n| --- |\n| a |\n\n<br/> line and - [x] done', format: 'card' });
+  const payloads = buildReplyPayloads({
+    text: 'See [`https://example.com/x`](https://example.com/x) and a bad table:\n\n| A | B |\n| --- |\n| a |\n\n<br/> line and - [x] done',
+    format: 'card',
+  });
   const card = JSON.parse(payloads[0].content);
   const markdownEl = card.body.elements.find((el) => el.tag === 'markdown');
   assert.equal(markdownEl.content.includes('`https://example.com/x`'), false);
@@ -760,9 +680,7 @@ test('P1-4: reply substitutes ALL folded placeholders across segments', () => {
   let hasA = false;
   let hasB = false;
   for (const payload of payloads) {
-    assert.ok(
-      Buffer.byteLength(payload.content, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT,
-    );
+    assert.ok(Buffer.byteLength(payload.content, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT);
     const card = JSON.parse(payload.content);
     panels += card.body.elements.filter((el) => el.tag === 'collapsible_panel').length;
     const cardStr = JSON.stringify(card);
@@ -839,9 +757,7 @@ test('card replies keep 9000 ASCII characters in one card by default while text 
   const text = 'a'.repeat(9000);
   const cardPayloads = buildReplyPayloads({ text, format: 'card', title: 'Long' });
   assert.equal(cardPayloads.length, 1);
-  assert.ok(
-    Buffer.byteLength(cardPayloads[0].content, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT,
-  );
+  assert.ok(Buffer.byteLength(cardPayloads[0].content, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT);
   const textPayloads = buildReplyPayloads({ text, format: 'text' });
   assert.equal(textPayloads.length, 2);
 });
@@ -922,9 +838,7 @@ test('card replies fold long code blocks and appendix sections with warnings', (
   assert.ok(codePanel);
   assert.equal(codePanel.expanded, false);
   assert.equal(codePanel.elements[0].content, codeBlock);
-  const codeWarning = codePayloads.warnings.find(
-    (w) => w.code === 'LONG_REPLY_BLOCK_FOLDED',
-  );
+  const codeWarning = codePayloads.warnings.find((w) => w.code === 'LONG_REPLY_BLOCK_FOLDED');
   assert.ok(codeWarning, JSON.stringify(codePayloads.warnings));
   assert.equal(codeWarning.kind, 'code');
   assert.equal(codeWarning.bytes, Buffer.byteLength(codeBlock, 'utf8'));
@@ -937,14 +851,10 @@ test('card replies fold long code blocks and appendix sections with warnings', (
     title: 'Appendix',
   });
   const appendixCard = JSON.parse(appendixPayloads[0].content);
-  const appendixPanel = appendixCard.body.elements.find(
-    (el) => el.tag === 'collapsible_panel',
-  );
+  const appendixPanel = appendixCard.body.elements.find((el) => el.tag === 'collapsible_panel');
   assert.ok(appendixPanel);
   assert.equal(appendixPanel.elements[0].content, appendix);
-  const appendixWarning = appendixPayloads.warnings.find(
-    (w) => w.code === 'LONG_REPLY_BLOCK_FOLDED',
-  );
+  const appendixWarning = appendixPayloads.warnings.find((w) => w.code === 'LONG_REPLY_BLOCK_FOLDED');
   assert.equal(appendixWarning.kind, 'appendix');
 });
 
@@ -957,13 +867,9 @@ test('pathological over-budget folded cards degrade with warning instead of thro
   });
   assert.ok(payloads.length >= 1);
   for (const payload of payloads) {
-    assert.ok(
-      Buffer.byteLength(payload.content, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT,
-    );
+    assert.ok(Buffer.byteLength(payload.content, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT);
   }
-  const warning = payloads.warnings.find(
-    (w) => w.code === 'CARD_PAYLOAD_OVER_BUDGET',
-  );
+  const warning = payloads.warnings.find((w) => w.code === 'CARD_PAYLOAD_OVER_BUDGET');
   assert.ok(warning, JSON.stringify(payloads.warnings));
   assert.equal(warning.limit, CARD_PAYLOAD_BYTE_LIMIT);
   assert.equal(warning.bytes > CARD_PAYLOAD_BYTE_LIMIT, true);
@@ -999,10 +905,7 @@ test('P1-1 regression: long appendix plus long code block yields no literal plac
   assert.ok(panels.length >= 1, 'expected at least one folded panel');
   assert.equal(
     panels.some((panel) =>
-      panel.elements?.some(
-        (element) =>
-          element.tag === 'markdown' && element.content === codeBlock,
-      ),
+      panel.elements?.some((element) => element.tag === 'markdown' && element.content === codeBlock),
     ),
     true,
     'code block must be present intact inside a collapsible_panel',
@@ -1031,10 +934,7 @@ function countCardSerializations(fn) {
 }
 
 function buildBenchmarkMarkdown(totalLines) {
-  const lines = [
-    '| Service | Region | Status | Latency |',
-    '| --- | --- | --- | ---: |',
-  ];
+  const lines = ['| Service | Region | Status | Latency |', '| --- | --- | --- | ---: |'];
   for (let i = 1; i <= 10; i += 1) {
     lines.push(`| svc-${i} | us-east | ok | ${i * 12}ms |`);
   }
@@ -1055,20 +955,16 @@ test('single-card fast path renders Card 2.0 JSON once and reuses it in buildRep
   );
   assert.equal(titled.result.length, 1);
   assert.equal(titled.cardSerializations, 1, 'titled single-card reply must call buildCardContent exactly once');
-  assert.equal(
-    titled.result[0].content,
-    buildCardContent(doc, { title: 'Status Report', headerTemplate: 'green' }),
-  );
+  assert.equal(titled.result[0].content, buildCardContent(doc, { title: 'Status Report', headerTemplate: 'green' }));
 
-  const headerless = countCardSerializations(() =>
-    buildReplyPayloads({ text: doc, format: 'card', noHeader: true }),
-  );
+  const headerless = countCardSerializations(() => buildReplyPayloads({ text: doc, format: 'card', noHeader: true }));
   assert.equal(headerless.result.length, 1);
-  assert.equal(headerless.cardSerializations, 1, 'headerless single-card reply must call buildCardContent exactly once');
   assert.equal(
-    headerless.result[0].content,
-    buildCardContent(doc, { noHeader: true }),
+    headerless.cardSerializations,
+    1,
+    'headerless single-card reply must call buildCardContent exactly once',
   );
+  assert.equal(headerless.result[0].content, buildCardContent(doc, { noHeader: true }));
 });
 
 test('single-card fast path benchmark stays well below the quadratic 35.66ms-68.83ms baseline', () => {
@@ -1186,9 +1082,7 @@ test('binary-search chunking expands oversized atomic tables and fenced code blo
       assert.ok(Buffer.byteLength(p.content, 'utf8') <= CARD_PAYLOAD_BYTE_LIMIT);
       const card = JSON.parse(p.content);
       assert.equal(p.content.includes('(9999/9999)'), false);
-      return card.body.elements
-        .map((el) => (el.tag === 'markdown' ? el.content : JSON.stringify(el)))
-        .join('\n');
+      return card.body.elements.map((el) => (el.tag === 'markdown' ? el.content : JSON.stringify(el))).join('\n');
     })
     .join('\n');
   assert.equal(tableRendered.includes('Intro line'), true);
@@ -1197,11 +1091,7 @@ test('binary-search chunking expands oversized atomic tables and fenced code blo
   assert.equal(tableRendered.includes('Outro line'), true);
 
   // Oversized atomic fenced code block (> maxChars) must expand into sub-lines cleanly.
-  const fenceLines = [
-    '```txt',
-    ...Array.from({ length: 15 }, (_, i) => `code_line_${i + 1} = ${i + 1};`),
-    '```',
-  ];
+  const fenceLines = ['```txt', ...Array.from({ length: 15 }, (_, i) => `code_line_${i + 1} = ${i + 1};`), '```'];
   const fenceDoc = `Before fence\n${fenceLines.join('\n')}\nAfter fence`;
   const fencePayloads = buildReplyPayloads({
     text: fenceDoc,
@@ -1231,10 +1121,5 @@ test('binary-search chunking expands oversized atomic tables and fenced code blo
     maxChars: 10,
   });
   assert.equal(emojiPayloads.length, 5);
-  assert.equal(
-    emojiPayloads
-      .map((p) => JSON.parse(p.content).body.elements[0].content)
-      .join(''),
-    emojiLine,
-  );
+  assert.equal(emojiPayloads.map((p) => JSON.parse(p.content).body.elements[0].content).join(''), emojiLine);
 });

@@ -33,7 +33,12 @@ function captureLogger() {
   const logger = createLogger({
     level: 'debug',
     now: () => '2026-01-01T00:00:00.000Z',
-    sink: { debug: (l) => lines.push(l), info: (l) => lines.push(l), warn: (l) => lines.push(l), error: (l) => lines.push(l) },
+    sink: {
+      debug: (l) => lines.push(l),
+      info: (l) => lines.push(l),
+      warn: (l) => lines.push(l),
+      error: (l) => lines.push(l),
+    },
   });
   return { lines, logger };
 }
@@ -326,7 +331,9 @@ test('S1-T7: sweepMs = 0 means zero im.message.list calls from startBridge', asy
     }
   }
   class FakeEventDispatcher {
-    register() { return this; }
+    register() {
+      return this;
+    }
   }
   class FakeWSClient {
     async start() {}
@@ -541,12 +548,18 @@ test('S1-T7: startBridge sweeps on startup and on WS reconnect; stopBackgroundTi
           patch: async () => ({ code: 0 }),
           get: async () => ({ code: 0, data: { items: [] } }),
         },
-        messageReaction: { create: async () => ({ code: 0 }), delete: async () => ({ code: 0 }), list: async () => ({ code: 0, data: { items: [] } }) },
+        messageReaction: {
+          create: async () => ({ code: 0 }),
+          delete: async () => ({ code: 0 }),
+          list: async () => ({ code: 0, data: { items: [] } }),
+        },
       };
     }
   }
   class FakeEventDispatcher {
-    register() { return this; }
+    register() {
+      return this;
+    }
   }
   class FakeWSClient {
     constructor(options) {
@@ -772,6 +785,7 @@ test('startBridge runSweep serializes interval ticks and coalesces reconnect swe
   let active = 0;
   let maxConcurrent = 0;
   const pendingLists = [];
+  /** @type {any} */
   let wsOptions = null;
 
   const sdk = {
@@ -865,9 +879,7 @@ test('startBridge runSweep serializes interval ticks and coalesces reconnect swe
 // ── V11-T3: Early Flush, append payload, adapter forwarding ──────────────
 
 const T3_T0 = 1_700_000_000_000;
-const T3_STEER_MENTIONS = [
-  { key: '@_bot', id: 'ou_bot', id_type: 'open_id', name: 'bot' },
-];
+const T3_STEER_MENTIONS = [{ key: '@_bot', id: 'ou_bot', id_type: 'open_id', name: 'bot' }];
 
 function makeCustomInbox(t, options = {}) {
   const dir = tempDir(t);
@@ -884,7 +896,7 @@ function bridgeInboundEvent({
   messageId = 'om_1',
   chatId = 'oc_1',
   chatType = 'p2p',
-  content,
+  content = undefined,
   mentions = [],
   rootId = '',
   parentId = '',
@@ -918,6 +930,7 @@ async function waitForCondition(predicate, attempts = 1000) {
 test('V11-T3 Early Flush: a steer message dispatches without waiting for the coalesce window (default on)', async (t) => {
   const inbox = makeInbox(t);
   const { logger } = captureLogger();
+  /** @type {any} */
   let releaseSleep;
   const gate = new Promise((resolve) => {
     releaseSleep = resolve;
@@ -951,6 +964,7 @@ test('V11-T3 Early Flush: a steer message dispatches without waiting for the coa
 test('V11-T3 Early Flush: queue intent still waits for the coalesce window', async (t) => {
   const inbox = makeInbox(t);
   const { logger } = captureLogger();
+  /** @type {any} */
   let releaseSleep;
   const gate = new Promise((resolve) => {
     releaseSleep = resolve;
@@ -981,6 +995,7 @@ test('V11-T3 Early Flush: queue intent still waits for the coalesce window', asy
 test('V11-T3 Early Flush: a legacy record missing context_hint.delivery_intent is treated as queue and coalesces', async (t) => {
   const realInbox = makeInbox(t);
   const { logger } = captureLogger();
+  /** @type {any} */
   let releaseSleep;
   const gate = new Promise((resolve) => {
     releaseSleep = resolve;
@@ -1025,6 +1040,7 @@ test('V11-T3 Early Flush: a legacy record missing context_hint.delivery_intent i
 test('V11-T3 Early Flush: inboundEarlyFlush:false makes steer coalesce like queue', async (t) => {
   const inbox = makeInbox(t);
   const { logger } = captureLogger();
+  /** @type {any} */
   let releaseSleep;
   const gate = new Promise((resolve) => {
     releaseSleep = resolve;
@@ -1047,9 +1063,7 @@ test('V11-T3 Early Flush: inboundEarlyFlush:false makes steer coalesce like queu
       mentions: T3_STEER_MENTIONS,
     }),
   );
-  await waitForCondition(
-    () => inbox.recordFor('om_steer_off').enrichment === 'done',
-  );
+  await waitForCondition(() => inbox.recordFor('om_steer_off').enrichment === 'done');
   assert.equal(calls.length, 0);
   assert.equal(inbox.recordFor('om_steer_off').state, 'received');
   releaseSleep();
@@ -1062,6 +1076,7 @@ test('V11-T3 Early Flush: inboundEarlyFlush:false makes steer coalesce like queu
 test('V11-T3 Early Flush: steer arriving while a dispatch is in flight chains behind single-flight without concurrency', async (t) => {
   const inbox = makeInbox(t);
   const { logger } = captureLogger();
+  /** @type {any} */
   let releaseFirstPost;
   const firstPostGate = new Promise((resolve) => {
     releaseFirstPost = resolve;
@@ -1085,6 +1100,7 @@ test('V11-T3 Early Flush: steer arriving while a dispatch is in flight chains be
     active -= 1;
     return { ok: true, status: 202, text: async () => '' };
   };
+  /** @type {any} */
   let releaseSleep;
   const sleepGate = new Promise((resolve) => {
     releaseSleep = resolve;
@@ -1134,11 +1150,13 @@ test('V11-T3 Early Flush: steer arriving while a dispatch is in flight chains be
 test('V11-T3 Early Flush: background enrichment is awaited before early-flush notify', async (t) => {
   const inbox = makeInbox(t);
   const { logger } = captureLogger();
+  /** @type {any} */
   let releaseImage;
   const imageGate = new Promise((resolve) => {
     releaseImage = resolve;
   });
   const calls = [];
+  /** @type {any} */
   let releaseSleep;
   const sleepGate = new Promise((resolve) => {
     releaseSleep = resolve;
@@ -1184,6 +1202,7 @@ test('V11-T3 Early Flush: background enrichment is awaited before early-flush no
 test('V11-T3 Early Flush: batchByRoot=true leaves an open-window queue-only group received while draining the fresh steer group', async (t) => {
   const inbox = makeCustomInbox(t, { batchByRoot: true, coalesceMs: 1500 });
   const { logger } = captureLogger();
+  /** @type {any} */
   let releaseWindow;
   const windowGate = new Promise((resolve) => {
     releaseWindow = resolve;
@@ -1208,9 +1227,7 @@ test('V11-T3 Early Flush: batchByRoot=true leaves an open-window queue-only grou
       content: JSON.stringify({ text: 'plain queue' }),
     }),
   );
-  await waitForCondition(
-    () => inbox.recordFor('om_queue_root').enrichment === 'done',
-  );
+  await waitForCondition(() => inbox.recordFor('om_queue_root').enrichment === 'done');
   await handler(
     bridgeInboundEvent({
       eventId: 'evt_s',
@@ -1219,9 +1236,7 @@ test('V11-T3 Early Flush: batchByRoot=true leaves an open-window queue-only grou
       mentions: T3_STEER_MENTIONS,
     }),
   );
-  await waitForCondition(
-    () => inbox.recordFor('om_steer_root').state === 'dispatched',
-  );
+  await waitForCondition(() => inbox.recordFor('om_steer_root').state === 'dispatched');
   assert.equal(calls.length, 1);
   assert.deepEqual(
     calls[0].messages.map((message) => message.message_id),
@@ -1242,6 +1257,7 @@ test('V11-T3 Early Flush: batchByRoot=true leaves an open-window queue-only grou
 test('V11-T3 Early Flush ride-along: batchByRoot=false shares the fresh chat-wide group with steer', async (t) => {
   const inbox = makeCustomInbox(t, { coalesceMs: 1500 });
   const { logger } = captureLogger();
+  /** @type {any} */
   let releaseWindow;
   const windowGate = new Promise((resolve) => {
     releaseWindow = resolve;
@@ -1275,14 +1291,9 @@ test('V11-T3 Early Flush ride-along: batchByRoot=false shares the fresh chat-wid
       mentions: T3_STEER_MENTIONS,
     }),
   );
-  await waitForCondition(
-    () => inbox.recordFor('om_s_root').state === 'dispatched',
-  );
+  await waitForCondition(() => inbox.recordFor('om_s_root').state === 'dispatched');
   assert.equal(calls.length, 1);
-  assert.deepEqual(
-    calls[0].messages.map((message) => message.message_id).sort(),
-    ['om_q_root', 'om_s_root'],
-  );
+  assert.deepEqual(calls[0].messages.map((message) => message.message_id).sort(), ['om_q_root', 'om_s_root']);
   assert.equal(inbox.recordFor('om_q_root').state, 'dispatched');
   assert.equal(inbox.recordFor('om_s_root').state, 'dispatched');
   releaseWindow();
@@ -1293,6 +1304,7 @@ test('V11-T3 Early Flush ride-along: batchByRoot=false shares the fresh chat-wid
 test('V11-T3 Early Flush ride-along: batchByRoot=true shares the same trimmed non-empty root with steer', async (t) => {
   const inbox = makeCustomInbox(t, { batchByRoot: true, coalesceMs: 1500 });
   const { logger } = captureLogger();
+  /** @type {any} */
   let releaseWindow;
   const windowGate = new Promise((resolve) => {
     releaseWindow = resolve;
@@ -1317,9 +1329,7 @@ test('V11-T3 Early Flush ride-along: batchByRoot=true shares the same trimmed no
       content: JSON.stringify({ text: 'plain queue' }),
     }),
   );
-  await waitForCondition(
-    () => inbox.recordFor('om_ride_q').enrichment === 'done',
-  );
+  await waitForCondition(() => inbox.recordFor('om_ride_q').enrichment === 'done');
   await handler(
     bridgeInboundEvent({
       eventId: 'evt_s',
@@ -1328,14 +1338,9 @@ test('V11-T3 Early Flush ride-along: batchByRoot=true shares the same trimmed no
       mentions: T3_STEER_MENTIONS,
     }),
   );
-  await waitForCondition(
-    () => inbox.recordFor('om_ride_s').state === 'dispatched',
-  );
+  await waitForCondition(() => inbox.recordFor('om_ride_s').state === 'dispatched');
   assert.equal(calls.length, 1);
-  assert.deepEqual(
-    calls[0].messages.map((message) => message.message_id).sort(),
-    ['om_ride_q', 'om_ride_s'],
-  );
+  assert.deepEqual(calls[0].messages.map((message) => message.message_id).sort(), ['om_ride_q', 'om_ride_s']);
   assert.equal(inbox.recordFor('om_ride_q').state, 'dispatched');
   releaseWindow();
   await handler.flush();
@@ -1345,6 +1350,7 @@ test('V11-T3 Early Flush ride-along: batchByRoot=true shares the same trimmed no
 test('V11-T3 Early Flush ride-along: batchByRoot=true shares the empty-root group with steer', async (t) => {
   const inbox = makeCustomInbox(t, { batchByRoot: true, coalesceMs: 1500 });
   const { logger } = captureLogger();
+  /** @type {any} */
   let releaseWindow;
   const windowGate = new Promise((resolve) => {
     releaseWindow = resolve;
@@ -1369,9 +1375,7 @@ test('V11-T3 Early Flush ride-along: batchByRoot=true shares the empty-root grou
       content: JSON.stringify({ text: 'plain queue' }),
     }),
   );
-  await waitForCondition(
-    () => inbox.recordFor('om_empty_q').enrichment === 'done',
-  );
+  await waitForCondition(() => inbox.recordFor('om_empty_q').enrichment === 'done');
   await handler(
     bridgeInboundEvent({
       eventId: 'evt_s',
@@ -1380,14 +1384,9 @@ test('V11-T3 Early Flush ride-along: batchByRoot=true shares the empty-root grou
       mentions: T3_STEER_MENTIONS,
     }),
   );
-  await waitForCondition(
-    () => inbox.recordFor('om_empty_s').state === 'dispatched',
-  );
+  await waitForCondition(() => inbox.recordFor('om_empty_s').state === 'dispatched');
   assert.equal(calls.length, 1);
-  assert.deepEqual(
-    calls[0].messages.map((message) => message.message_id).sort(),
-    ['om_empty_q', 'om_empty_s'],
-  );
+  assert.deepEqual(calls[0].messages.map((message) => message.message_id).sort(), ['om_empty_q', 'om_empty_s']);
   assert.equal(inbox.recordFor('om_empty_q').state, 'dispatched');
   releaseWindow();
   await handler.flush();
@@ -1534,6 +1533,7 @@ test('V11-T3 append wiring: startBridge passes AGENT_LARK_INBOUND_APPEND_MERGE t
   for (const entry of cases) {
     const dir = tempDir(t);
     const { logger } = captureLogger();
+    /** @type {any} */
     let registered = null;
     const fetchBodies = [];
     class FakeClient {
@@ -1943,11 +1943,7 @@ test('runInboundSweep isolates page-read and handler errors to failing chats whi
             throw new Error('simulated Feishu list failure');
           }
           const ts =
-            chatId === 'oc_ok_1'
-              ? 1_700_000_001_000
-              : chatId === 'oc_ok_2'
-                ? 1_700_000_002_000
-                : 1_700_000_003_000;
+            chatId === 'oc_ok_1' ? 1_700_000_001_000 : chatId === 'oc_ok_2' ? 1_700_000_002_000 : 1_700_000_003_000;
           return {
             data: {
               has_more: false,
@@ -1987,7 +1983,9 @@ test('runInboundSweep isolates page-read and handler errors to failing chats whi
   assert.equal(inbox.sweepCursor('oc_read_fail'), 0, 'page-read failure must not advance cursor');
   assert.equal(inbox.sweepCursor('oc_handler_fail'), 0, 'handler failure must not advance cursor');
   assert.ok(lines.some((line) => line.includes('inbound sweep page read failed; aborting chat')));
-  assert.ok(lines.some((line) => line.includes('inbound sweep enqueue failed; aborting chat without advancing cursor')));
+  assert.ok(
+    lines.some((line) => line.includes('inbound sweep enqueue failed; aborting chat without advancing cursor')),
+  );
 });
 
 test('runInboundSweep sweeps 8 chats significantly faster with concurrency 4 than concurrency 1', async (t) => {
@@ -2069,5 +2067,3 @@ test('runInboundSweep sweeps 8 chats significantly faster with concurrency 4 tha
     `expected K=4 (${pooled.elapsedMs.toFixed(1)}ms) to be significantly faster than K=1 (${serial.elapsedMs.toFixed(1)}ms)`,
   );
 });
-
-

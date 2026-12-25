@@ -45,6 +45,7 @@ const MAX_REASON_CHARS = 120;
 export function sanitizeControlChars(value) {
   if (typeof value !== 'string') return '';
   // eslint-disable-next-line no-control-regex
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   return value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, '');
 }
 
@@ -61,7 +62,7 @@ export function safeSlice(value, maxChars) {
  * secrets first, scrub control characters, collapse whitespace, then
  * surrogate-safely truncate.
  *
- * @param {unknown} error
+ * @param {any} error
  * @param {(text: string) => string} [redact]
  */
 export function safeReason(error, redact) {
@@ -83,28 +84,20 @@ export function safeReason(error, redact) {
  * event-shaped fields (message_type / content / sender.sender_id) are
  * still tolerated so older payloads keep working.
  *
- * @param {unknown} raw
- * @returns {object|null}
+ * @param {any} raw
+ * @returns {Record<string, any> | null}
  */
 export function normalizeMessageItem(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const id = String(raw.id ?? raw.message_id ?? '');
   if (!id) return null;
   const msgType = String(raw.msg_type ?? raw.message_type ?? '');
-  const content =
-    raw.body && typeof raw.body === 'object'
-      ? raw.body.content
-      : raw.content;
+  const content = raw.body && typeof raw.body === 'object' ? raw.body.content : raw.content;
   const sender =
     raw.sender && typeof raw.sender === 'object'
       ? {
-          open_id:
-            senderIdOf(raw.sender) ??
-            raw.sender.sender_id?.open_id ??
-            raw.sender.sender_id?.user_id ??
-            '',
-          sender_type:
-            raw.sender_type ?? raw.sender?.sender_type ?? '',
+          open_id: senderIdOf(raw.sender) ?? raw.sender.sender_id?.open_id ?? raw.sender.sender_id?.user_id ?? '',
+          sender_type: raw.sender_type ?? raw.sender?.sender_type ?? '',
         }
       : raw.sender;
   return {
@@ -114,7 +107,7 @@ export function normalizeMessageItem(raw) {
     sender,
     upper_message_id:
       raw.upper_message_id === undefined || raw.upper_message_id === null || raw.upper_message_id === ''
-        ? raw.parent_id ?? null
+        ? (raw.parent_id ?? null)
         : String(raw.upper_message_id),
     create_time: raw.create_time ?? 0,
   };
@@ -228,16 +221,12 @@ export async function expandMergeForward({
     const code = response?.code;
     return {
       ok: false,
-      text: fallbackText(
-        code === undefined || code === null ? 'unknown error' : `Feishu API error code ${code}`,
-      ),
+      text: fallbackText(code === undefined || code === null ? 'unknown error' : `Feishu API error code ${code}`),
       messageIds: [],
     };
   }
 
-  const rootItems = (extractItems(response) ?? [])
-    .map(normalizeMessageItem)
-    .filter(Boolean);
+  const rootItems = (extractItems(response) ?? []).map(normalizeMessageItem).filter(Boolean);
   if (rootItems.length === 0) {
     return { ok: false, text: fallbackText('no expandable children'), messageIds: [] };
   }
@@ -281,9 +270,7 @@ export async function expandMergeForward({
 
   const mergeChildResponse = (nodeId, childResponse) => {
     if (!isApiSuccess(childResponse)) return;
-    for (const item of (extractItems(childResponse) ?? [])
-      .map(normalizeMessageItem)
-      .filter(Boolean)) {
+    for (const item of (extractItems(childResponse) ?? []).map(normalizeMessageItem).filter(Boolean)) {
       if (byId.has(item.message_id)) continue;
       byId.set(item.message_id, item);
       const parentId = item.upper_message_id || nodeId;
@@ -312,10 +299,7 @@ export async function expandMergeForward({
         childAncestors.add(child.message_id);
         nextLevel.push({ id: child.message_id, ancestors: childAncestors });
 
-        if (
-          (childrenOf.get(child.message_id) ?? []).length === 0 &&
-          !fetched.has(child.message_id)
-        ) {
+        if ((childrenOf.get(child.message_id) ?? []).length === 0 && !fetched.has(child.message_id)) {
           fetched.add(child.message_id);
           toFetch.push(child.message_id);
         }
@@ -332,10 +316,7 @@ export async function expandMergeForward({
           nextIndex += 1;
           let childResponse;
           try {
-            childResponse = await withDeadline(
-              Promise.resolve(getMessage(nodeId)),
-              remainingMs(),
-            );
+            childResponse = await withDeadline(Promise.resolve(getMessage(nodeId)), remainingMs());
           } catch {
             continue; // a failing nested container is skipped, never fatal
           }
@@ -424,8 +405,7 @@ function childTypeLabel(messageType) {
 }
 
 function senderLabel(sender) {
-  const openId =
-    sender?.open_id ?? sender?.id ?? sender?.sender_id?.open_id ?? sender?.sender_id?.user_id ?? '';
+  const openId = sender?.open_id ?? sender?.id ?? sender?.sender_id?.open_id ?? sender?.sender_id?.user_id ?? '';
   return openId || '(unknown sender)';
 }
 
@@ -452,7 +432,10 @@ export function formatMergeForwardTranscript(leaves, options = {}) {
   return buildTranscript(leaves, { maxItemChars, maxTotalChars, maxMessages });
 }
 
-function buildTranscript(leaves, { maxItemChars, maxTotalChars, maxMessages, total = leaves.length, truncated = false }) {
+function buildTranscript(
+  leaves,
+  { maxItemChars, maxTotalChars, maxMessages, total = leaves.length, truncated = false },
+) {
   const shown = Math.min(leaves.length, maxMessages);
   // The truncation footer is shown whenever leaves were actually dropped —
   // by the message cap (truncated) or by the total budget (shown < total).
@@ -485,18 +468,14 @@ function buildTranscript(leaves, { maxItemChars, maxTotalChars, maxMessages, tot
   let text = parts.join('\n');
   if (text.length > maxTotalChars) {
     const body = safeSlice(text, Math.max(0, maxTotalChars - TRUNCATION_FOOTER.length));
-    text = body.length + TRUNCATION_FOOTER.length <= maxTotalChars
-      ? `${body}${TRUNCATION_FOOTER}`
-      : body;
+    text = body.length + TRUNCATION_FOOTER.length <= maxTotalChars ? `${body}${TRUNCATION_FOOTER}` : body;
   } else if (footerShown) {
     const footer = `\n…（已截断：共 ${total} 条，仅展示前 ${shown} 条）`;
     if (text.length + footer.length <= maxTotalChars) {
       text = `${text}${footer}`;
     } else {
       const body = safeSlice(text, Math.max(0, maxTotalChars - TRUNCATION_FOOTER.length));
-      text = body.length + TRUNCATION_FOOTER.length <= maxTotalChars
-        ? `${body}${TRUNCATION_FOOTER}`
-        : body;
+      text = body.length + TRUNCATION_FOOTER.length <= maxTotalChars ? `${body}${TRUNCATION_FOOTER}` : body;
     }
   }
   return text;

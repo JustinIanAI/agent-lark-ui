@@ -9,22 +9,22 @@
  */
 
 export class OutboxWorkerError extends Error {
-  constructor(message, { cause } = {}) {
+  constructor(message, { cause = undefined } = {}) {
     super(message, cause !== undefined ? { cause } : undefined);
     this.name = 'OutboxWorkerError';
   }
 }
 
 export function createOutboxWorker({
-  store,
-  deliver,
+  store = undefined,
+  deliver = undefined,
   now = () => new Date().toISOString(),
-  nowMs,
+  nowMs = undefined,
   maxAttempts = 8,
   baseBackoffMs = 1000,
   maxBackoffMs = 60_000,
-  leaseMs,
-  backoffMs: backoffOverride,
+  leaseMs = undefined,
+  backoffMs: backoffOverride = undefined,
   auditLog = null,
 } = {}) {
   if (!store || typeof store.claimNext !== 'function') {
@@ -71,7 +71,7 @@ export function createOutboxWorker({
       ? backoffOverride
       : typeof backoffOverride === 'number'
         ? () => backoffOverride
-        : ((attempts) => Math.min(maxBackoffMs, baseBackoffMs * 2 ** Math.max(0, attempts - 1)));
+        : (attempts) => Math.min(maxBackoffMs, baseBackoffMs * 2 ** Math.max(0, attempts - 1));
 
   function backoffMs(attempts) {
     return backoffFn(attempts);
@@ -107,24 +107,18 @@ export function createOutboxWorker({
       }
     }
 
-    const resolvedBackoffMs =
-      backoffOverride !== undefined ? backoffMs(entry.attempts) : undefined;
+    const resolvedBackoffMs = backoffOverride !== undefined ? backoffMs(entry.attempts) : undefined;
     try {
-      store.markFailed(
-        entry.outbox_id,
-        entry.lease_id,
-        failureError,
-        {
-          generation: entry.generation,
-          now: nowFn(),
-          baseBackoffMs,
-          maxBackoffMs,
-          ...(resolvedBackoffMs !== undefined ? { backoffMs: resolvedBackoffMs } : {}),
-          // R2-B1: worker maxAttempts tightens the effective bound —
-          // min(entry.max_attempts, workerMaxAttempts).
-          maxAttempts: maxAttempts === undefined ? undefined : maxAttempts,
-        },
-      );
+      store.markFailed(entry.outbox_id, entry.lease_id, failureError, {
+        generation: entry.generation,
+        now: nowFn(),
+        baseBackoffMs,
+        maxBackoffMs,
+        ...(resolvedBackoffMs !== undefined ? { backoffMs: resolvedBackoffMs } : {}),
+        // R2-B1: worker maxAttempts tightens the effective bound —
+        // min(entry.max_attempts, workerMaxAttempts).
+        maxAttempts: maxAttempts === undefined ? undefined : maxAttempts,
+      });
       return 'failed';
     } catch (error) {
       if (isFencedError(error)) return 'fenced';
@@ -133,10 +127,7 @@ export function createOutboxWorker({
   }
 
   async function drainOnce() {
-    const claimed =
-      leaseMs !== undefined
-        ? store.claimNext(nowFn(), { leaseMs })
-        : store.claimNext(nowFn());
+    const claimed = leaseMs !== undefined ? store.claimNext(nowFn(), { leaseMs }) : store.claimNext(nowFn());
     // B1 guard: never deliver a terminal (dead_letter) entry.
     if (!claimed || claimed.state !== 'in_flight') {
       return { claimed: 0, delivered: 0, failed: 0, fenced: 0 };
@@ -151,7 +142,7 @@ export function createOutboxWorker({
     };
   }
 
-  async function drainAll({ signal } = {}) {
+  async function drainAll({ signal = undefined } = {}) {
     const summary = { claimed: 0, delivered: 0, failed: 0, dead_lettered: 0, skipped_future: 0, cancelled: false };
     for (;;) {
       if (signal?.aborted) {

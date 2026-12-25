@@ -115,24 +115,13 @@ test('S2-T8.5 end-to-end temp store: send -> click -> webhook 2xx -> resolved ->
       'utf8',
     );
     const sendIo = captureIo();
-    const code = await main(
-      [
-        '--request',
-        file,
-        '--chat-id',
-        'oc_e2e_chat',
-        '--store',
-        storePath,
-        '--json',
-      ],
-      {
-        env,
-        client,
-        stdout: sendIo.stdout,
-        stderr: sendIo.stderr,
-        now: () => NOW,
-      },
-    );
+    const code = await main(['--request', file, '--chat-id', 'oc_e2e_chat', '--store', storePath, '--json'], {
+      env,
+      client,
+      stdout: sendIo.stdout,
+      stderr: sendIo.stderr,
+      now: () => NOW,
+    });
     assert.equal(code, 0, sendIo.err);
     const sent = JSON.parse(sendIo.out);
     assert.equal(sent.ok, true);
@@ -198,14 +187,11 @@ test('S2-T8.5 end-to-end temp store: send -> click -> webhook 2xx -> resolved ->
   // Pure-read --status before receipt transitions: zero disk writes.
   const beforeStatus = snapshotTree(dir);
   const statusIoBefore = captureIo();
-  const statusCodeBefore = await main(
-    ['--status', 'req_e2e_apply', '--store', storePath, '--json'],
-    {
-      stdout: statusIoBefore.stdout,
-      stderr: statusIoBefore.stderr,
-      now: () => NOW,
-    },
-  );
+  const statusCodeBefore = await main(['--status', 'req_e2e_apply', '--store', storePath, '--json'], {
+    stdout: statusIoBefore.stdout,
+    stderr: statusIoBefore.stderr,
+    now: () => NOW,
+  });
   assert.equal(statusCodeBefore, 0, statusIoBefore.err);
   const statusBefore = JSON.parse(statusIoBefore.out);
   assert.equal(statusBefore.ok, true);
@@ -285,14 +271,11 @@ test('S2-T8.5 end-to-end temp store: send -> click -> webhook 2xx -> resolved ->
   // Pure-read --status after receipts: zero disk writes and correct projection.
   const beforeAfterStatus = snapshotTree(dir);
   const statusIoAfter = captureIo();
-  const statusCodeAfter = await main(
-    ['--status', 'req_e2e_fail', '--store', storePath, '--json'],
-    {
-      stdout: statusIoAfter.stdout,
-      stderr: statusIoAfter.stderr,
-      now: () => NOW,
-    },
-  );
+  const statusCodeAfter = await main(['--status', 'req_e2e_fail', '--store', storePath, '--json'], {
+    stdout: statusIoAfter.stdout,
+    stderr: statusIoAfter.stderr,
+    now: () => NOW,
+  });
   assert.equal(statusCodeAfter, 0, statusIoAfter.err);
   const statusAfter = JSON.parse(statusIoAfter.out);
   assert.equal(statusAfter.ok, true);

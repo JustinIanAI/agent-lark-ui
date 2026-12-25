@@ -1,9 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  FEISHU_CARD_V2_PROFILE,
-} from '../src/im-capability.mjs';
+import { FEISHU_CARD_V2_PROFILE } from '../src/im-capability.mjs';
 import {
   REPLY_FOLD_MIN_BYTES,
   foldLongReplyBlocks,
@@ -21,10 +19,10 @@ function codes(warnings) {
 
 test('BACKTICKED_URL unwraps backticked http(s) URLs and warns', () => {
   const sink = [];
-  const { text, warnings } = normalizeMarkdownForCard(
-    'See `https://example.com/a` for details.',
-    { profile: FEISHU_CARD_V2_PROFILE, warnings: sink },
-  );
+  const { text, warnings } = normalizeMarkdownForCard('See `https://example.com/a` for details.', {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings: sink,
+  });
   assert.equal(text, 'See https://example.com/a for details.');
   assert.deepEqual(codes(warnings), ['BACKTICKED_URL']);
   assert.equal(warnings[0].code, 'BACKTICKED_URL');
@@ -43,16 +41,13 @@ test('BACKTICKED_URL unwraps backticked http(s) URLs and warns', () => {
 });
 
 test('MALFORMED_TABLE pads short rows and merges surplus cells', () => {
-  const { text, warnings } = normalizeMarkdownForCard(
-    '| a | b |\n| - | - |\n| 1 |',
-    { profile: FEISHU_CARD_V2_PROFILE },
-  );
+  const { text, warnings } = normalizeMarkdownForCard('| a | b |\n| - | - |\n| 1 |', {
+    profile: FEISHU_CARD_V2_PROFILE,
+  });
   assert.equal(text, '| a | b |\n| - | - |\n| 1 |  |');
   assert.deepEqual(codes(warnings), ['MALFORMED_TABLE']);
 
-  const merged = normalizeMarkdownForCard(
-    '| a | b |\n| - | - |\n| 1 | 2 | 3 |',
-  );
+  const merged = normalizeMarkdownForCard('| a | b |\n| - | - |\n| 1 | 2 | 3 |');
   assert.equal(merged.text, '| a | b |\n| - | - |\n| 1 | 2 | 3 |');
   assert.deepEqual(codes(merged.warnings), ['MALFORMED_TABLE']);
   assert.equal(merged.warnings[0].count, 1);
@@ -87,10 +82,7 @@ test('EXTERNAL_IMAGE_UNSUPPORTED drops any <img> tag regardless of scheme', () =
     '<img src="/local/p.png">',
   ];
   for (const tag of cases) {
-    const { text, warnings } = normalizeMarkdownForCard(
-      `before ${tag} after`,
-      { profile: FEISHU_CARD_V2_PROFILE },
-    );
+    const { text, warnings } = normalizeMarkdownForCard(`before ${tag} after`, { profile: FEISHU_CARD_V2_PROFILE });
     assert.equal(text.includes('<img'), false, `tag survived: ${tag}`);
     assert.equal(text.includes('img_key') && tag.includes('img_key'), false);
     assert.deepEqual(codes(warnings), ['EXTERNAL_IMAGE_UNSUPPORTED']);
@@ -98,10 +90,9 @@ test('EXTERNAL_IMAGE_UNSUPPORTED drops any <img> tag regardless of scheme', () =
 });
 
 test('GFM_NORMALIZED converts <br> and task-list markers', () => {
-  const { text, warnings } = normalizeMarkdownForCard(
-    'a<br>b<br/>c\n- [x] done\n- [ ] todo\n- plain item',
-    { profile: FEISHU_CARD_V2_PROFILE },
-  );
+  const { text, warnings } = normalizeMarkdownForCard('a<br>b<br/>c\n- [x] done\n- [ ] todo\n- plain item', {
+    profile: FEISHU_CARD_V2_PROFILE,
+  });
   assert.equal(text, 'a\nb\nc\n- ✅ done\n- ⬜ todo\n- plain item');
   assert.deepEqual(codes(warnings), ['GFM_NORMALIZED']);
   assert.equal(warnings[0].count, 4);
@@ -109,10 +100,9 @@ test('GFM_NORMALIZED converts <br> and task-list markers', () => {
 
 test('OVERSIZED_BLOCK_FOLDED folds blocks over max_block_markdown', () => {
   const huge = 'x'.repeat(FEISHU_CARD_V2_PROFILE.max_block_markdown + 10);
-  const { text, folded, warnings } = normalizeMarkdownForCard(
-    `intro\n\n${huge}\n\noutro`,
-    { profile: FEISHU_CARD_V2_PROFILE },
-  );
+  const { text, folded, warnings } = normalizeMarkdownForCard(`intro\n\n${huge}\n\noutro`, {
+    profile: FEISHU_CARD_V2_PROFILE,
+  });
   assert.deepEqual(codes(warnings), ['OVERSIZED_BLOCK_FOLDED']);
   assert.equal(folded.length, 1);
   assert.equal(folded[0].placeholder, `<!-- folded: ${huge.length} chars -->`);
@@ -123,18 +113,15 @@ test('OVERSIZED_BLOCK_FOLDED folds blocks over max_block_markdown', () => {
 });
 
 test('foldedEntriesToPanelElements builds one collapsed panel per entry', () => {
-  const { folded } = normalizeMarkdownForCard(
-    'x'.repeat(FEISHU_CARD_V2_PROFILE.max_block_markdown + 5),
-    { profile: FEISHU_CARD_V2_PROFILE },
-  );
+  const { folded } = normalizeMarkdownForCard('x'.repeat(FEISHU_CARD_V2_PROFILE.max_block_markdown + 5), {
+    profile: FEISHU_CARD_V2_PROFILE,
+  });
   const panels = foldedEntriesToPanelElements(folded);
   assert.equal(panels.length, 1);
   assert.equal(panels[0].tag, 'collapsible_panel');
   assert.equal(panels[0].expanded, false);
   assert.equal(panels[0].header.title.content.includes(String(folded[0].chars)), true);
-  assert.deepEqual(panels[0].elements, [
-    { tag: 'markdown', content: folded[0].content },
-  ]);
+  assert.deepEqual(panels[0].elements, [{ tag: 'markdown', content: folded[0].content }]);
 });
 
 test('never blocks: malformed markdown returns text + warnings without throwing', () => {
@@ -158,9 +145,7 @@ test('never blocks: malformed markdown returns text + warnings without throwing'
 });
 
 test('warnings are deduped per code with bounded counts', () => {
-  const many = Array.from({ length: 50 }, (_, i) =>
-    '`https://example.com/' + i + '`',
-  ).join('\n');
+  const many = Array.from({ length: 50 }, (_, i) => '`https://example.com/' + i + '`').join('\n');
   const { warnings } = normalizeMarkdownForCard(many, {
     profile: FEISHU_CARD_V2_PROFILE,
   });
@@ -182,9 +167,7 @@ test('empty input yields empty text and zero warnings', () => {
 
 test('P2-2: interleaved WIDE/MALFORMED counts are attributed correctly', () => {
   const header = Array.from({ length: 51 }, (_, i) => `c${i}`).join(' | ');
-  const text =
-    `| ${header} |\n| --- |\n| x |\n\n` +
-    `| ${header} |\n| --- |\n| x |\n`;
+  const text = `| ${header} |\n| --- |\n| x |\n\n` + `| ${header} |\n| --- |\n| x |\n`;
   const { warnings } = normalizeMarkdownForCard(text, {
     profile: FEISHU_CARD_V2_PROFILE,
   });
@@ -233,15 +216,16 @@ test('foldLongReplyBlocks leaves small code blocks untouched and folds unclosed 
   const folded = foldLongReplyBlocks(unclosed);
   assert.equal(folded.folded.length, 1);
   assert.equal(folded.folded[0].kind, 'code');
-  assert.equal(folded.warnings.some((w) => w.code === 'LONG_REPLY_BLOCK_FOLDED'), true);
+  assert.equal(
+    folded.warnings.some((w) => w.code === 'LONG_REPLY_BLOCK_FOLDED'),
+    true,
+  );
 });
 
 test('foldLongReplyBlocks folds long appendix sections until the next same-or-higher heading', () => {
   const section = '## 附录 详细记录\n\n' + '长'.repeat(700);
   const small = '## Appendix\n\nshort';
-  const result = foldLongReplyBlocks(
-    `intro\n\n${section}\n\n## 下一步\n\nkeep\n\n${small}`,
-  );
+  const result = foldLongReplyBlocks(`intro\n\n${section}\n\n## 下一步\n\nkeep\n\n${small}`);
   assert.equal(result.folded.length, 1);
   assert.equal(result.folded[0].kind, 'appendix');
   assert.equal(result.folded[0].content, section);
@@ -261,7 +245,10 @@ test('normalizeMarkdownForCard surfaces LONG_REPLY_BLOCK_FOLDED for long code bl
     profile: FEISHU_CARD_V2_PROFILE,
   });
   assert.equal(result.folded.length, 1);
-  assert.equal(result.warnings.some((w) => w.code === 'LONG_REPLY_BLOCK_FOLDED'), true);
+  assert.equal(
+    result.warnings.some((w) => w.code === 'LONG_REPLY_BLOCK_FOLDED'),
+    true,
+  );
   assert.equal(result.text.includes(codeBlock), false);
 });
 
@@ -276,11 +263,7 @@ test('P1-1 regression: long appendix containing a long code block never nests fo
   const result = foldLongReplyBlocks(source, { folded, warnings });
 
   for (const entry of result.folded) {
-    assert.equal(
-      entry.content.includes('<!-- folded:'),
-      false,
-      `nested folded placeholder in ${entry.kind} entry`,
-    );
+    assert.equal(entry.content.includes('<!-- folded:'), false, `nested folded placeholder in ${entry.kind} entry`);
   }
   const codeEntry = result.folded.find((entry) => entry.kind === 'code');
   assert.ok(codeEntry, JSON.stringify(result.folded.map((entry) => entry.kind)));
@@ -289,9 +272,9 @@ test('P1-1 regression: long appendix containing a long code block never nests fo
   assert.equal(result.text.includes('<!-- folded:'), true);
   assert.equal(result.text.includes(codeEntry.placeholder), true);
   assert.equal(
-    warnings.filter((warning) => warning.code === 'LONG_REPLY_BLOCK_FOLDED').every(
-      (warning) => warning.kind === 'code' || warning.kind === 'appendix',
-    ),
+    warnings
+      .filter((warning) => warning.code === 'LONG_REPLY_BLOCK_FOLDED')
+      .every((warning) => warning.kind === 'code' || warning.kind === 'appendix'),
     true,
   );
 });
@@ -307,11 +290,7 @@ test('hasUnescapedPipe distinguishes unescaped pipes from escaped pipes', () => 
 test('splitTableRow handles escaped pipes, escaped backslashes, and outer pipe trimming', () => {
   assert.deepEqual(splitTableRow('| a | b |'), ['a', 'b']);
   assert.deepEqual(splitTableRow('  a | b  '), ['a', 'b']);
-  assert.deepEqual(splitTableRow('| a \\| b | c \\\\ d | e \\n f |'), [
-    'a | b',
-    'c \\ d',
-    'e \\n f',
-  ]);
+  assert.deepEqual(splitTableRow('| a \\| b | c \\\\ d | e \\n f |'), ['a | b', 'c \\ d', 'e \\n f']);
   assert.deepEqual(splitTableRow('| trailing escaped \\|'), ['trailing escaped |']);
 });
 
@@ -325,14 +304,8 @@ test('isHorizontalRule matches standalone dashed, starred, and underscored rules
 });
 
 test('parseDelimiterRow parses alignments and enforces optional expectedColumns', () => {
-  assert.deepEqual(
-    parseDelimiterRow('| --- | :--- | :---: | ---: |', 4),
-    ['left', 'left', 'center', 'right'],
-  );
-  assert.deepEqual(
-    parseDelimiterRow('--- | :---: | ---:'),
-    ['left', 'center', 'right'],
-  );
+  assert.deepEqual(parseDelimiterRow('| --- | :--- | :---: | ---: |', 4), ['left', 'left', 'center', 'right']);
+  assert.deepEqual(parseDelimiterRow('--- | :---: | ---:'), ['left', 'center', 'right']);
   assert.equal(parseDelimiterRow('| --- | --- |', 3), null);
   assert.equal(parseDelimiterRow('| --- | abc |', 2), null);
   assert.equal(parseDelimiterRow('---', 1), null);

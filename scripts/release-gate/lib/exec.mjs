@@ -13,13 +13,13 @@ export function redact(text, secrets = []) {
 }
 
 export function runCommand({
-  command,
+  command = undefined,
   args = [],
-  cwd,
-  env,
+  cwd = undefined,
+  env = undefined,
   timeoutMs = 60000,
   maxBuffer = 8 * 1024 * 1024,
-  input,
+  input = undefined,
 } = {}) {
   return new Promise((resolve, reject) => {
     const started = Date.now();
@@ -107,6 +107,7 @@ export function runCommand({
       if (spawnError) result.errorCode = spawnError.code ?? 'SPAWN_ERROR';
       if (timedOut) {
         result.errorCode = 'GATE_TIMEOUT';
+        /** @type {Error & { code?: string; result?: unknown }} */
         const error = new Error(`command timed out after ${timeoutMs}ms: ${path.basename(command)}`);
         error.code = 'GATE_TIMEOUT';
         error.result = result;

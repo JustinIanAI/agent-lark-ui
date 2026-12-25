@@ -4,21 +4,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import {
-  ConfigError,
-  describeConfig,
-  loadConfig,
-} from '../src/config.mjs';
+import { ConfigError, describeConfig, loadConfig } from '../src/config.mjs';
 import { createCardActionHandler } from '../src/hitl-callback.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
 import { runBridgeCli } from '../src/bridge-cli.mjs';
 import { runAgentLarkUi } from '../src/cli.mjs';
-import {
-  createIncomingHandler,
-  runInboundSweep,
-  startBridge,
-} from '../src/bridge.mjs';
+import { createIncomingHandler, runInboundSweep, startBridge } from '../src/bridge.mjs';
 import { createInboundInbox } from '../src/inbound-inbox.mjs';
 
 const BASE_ENV = `LARK_APP_ID=cli_test_app
@@ -59,7 +51,7 @@ function captureLogger() {
 
 test('AGENT_HITL_LOCAL_ONLY parses the documented boolean vocabulary', (t) => {
   const dir = tempDir(t);
-  for (const [raw, expected] of [
+  for (const [raw, expected] of /** @type {any[]} */ ([
     ['true', true],
     ['TRUE', true],
     ['1', true],
@@ -70,7 +62,7 @@ test('AGENT_HITL_LOCAL_ONLY parses the documented boolean vocabulary', (t) => {
     ['no', false],
     ['off', false],
     ['', false],
-  ]) {
+  ])) {
     const envFile = writeEnv(
       dir,
       `${BASE_ENV}AGENT_WEBHOOK_URL=https://agent.example.com/hook\nAGENT_HITL_LOCAL_ONLY=${raw}\n`,
@@ -87,8 +79,7 @@ test('AGENT_HITL_LOCAL_ONLY parses the documented boolean vocabulary', (t) => {
   assert.throws(
     () => loadConfig({ env: {}, envFile: invalid }),
     (error) =>
-      error instanceof ConfigError &&
-      error.message === 'AGENT_HITL_LOCAL_ONLY must be a boolean (true/false).',
+      error instanceof ConfigError && error.message === 'AGENT_HITL_LOCAL_ONLY must be a boolean (true/false).',
   );
 
   const defaultConfig = loadConfig({
@@ -146,30 +137,31 @@ test('localHitl allows a missing webhook while non-local mode fails closed with 
 
 test('localHitl keeps a valid webhook URL parsed and ignores invalid values', (t) => {
   const dir = tempDir(t);
-  const valid = writeEnv(
-    dir,
-    `${BASE_ENV}AGENT_WEBHOOK_URL=https://agent.example.com/api/hooks/lark/token\n`,
-  );
+  const valid = writeEnv(dir, `${BASE_ENV}AGENT_WEBHOOK_URL=https://agent.example.com/api/hooks/lark/token\n`);
   const config = loadConfig({ env: {}, envFile: valid, localHitl: true });
   assert.equal(config.localHitl, true);
-  assert.equal(
-    config.webhookUrl,
-    'https://agent.example.com/api/hooks/lark/token',
-  );
+  assert.equal(config.webhookUrl, 'https://agent.example.com/api/hooks/lark/token');
   assert.equal(config.webhookDisplay, 'https://agent.example.com/...');
 
-  const invalid = writeEnv(
-    dir,
-    `${BASE_ENV}AGENT_WEBHOOK_URL=not-a-url-token\n`,
-  );
+  const invalid = writeEnv(dir, `${BASE_ENV}AGENT_WEBHOOK_URL=not-a-url-token\n`);
   const ignored = loadConfig({ env: {}, envFile: invalid, localHitl: true });
   assert.equal(ignored.webhookUrl, '');
   assert.equal(ignored.webhookDisplay, '');
 });
 
 function bridgeHarness(overrides = {}) {
-  const stdout = { text: '', write(chunk) { this.text += chunk; } };
-  const stderr = { text: '', write(chunk) { this.text += chunk; } };
+  const stdout = {
+    text: '',
+    write(chunk) {
+      this.text += chunk;
+    },
+  };
+  const stderr = {
+    text: '',
+    write(chunk) {
+      this.text += chunk;
+    },
+  };
   const calls = { loadConfig: [], startBridge: [], exit: [] };
   const logger = { info() {}, warn() {}, error() {}, debug() {} };
   const io = {
@@ -206,10 +198,7 @@ function bridgeHarness(overrides = {}) {
 
 test('runBridgeCli --local-hitl forwards localHitl and envFile to loadConfig', async () => {
   const h = bridgeHarness();
-  const code = await runBridgeCli(
-    ['--local-hitl', '--env-file', '/tmp/local.env'],
-    h.io,
-  );
+  const code = await runBridgeCli(['--local-hitl', '--env-file', '/tmp/local.env'], h.io);
   assert.equal(code, 0);
   assert.equal(h.stderr.text, '');
   assert.equal(h.calls.loadConfig.length, 1);
@@ -273,7 +262,7 @@ function cardActionEvent({
   valueOverrides = {},
   messageId = 'om_card_1',
   chatId = 'oc_chat_1',
-  formValue,
+  formValue = undefined,
 } = {}) {
   const value = {
     protocol: 'agent_hitl_v1',
@@ -322,16 +311,14 @@ function setupCallback(
   {
     configOverrides = {},
     requestOverrides = {},
-    localHitl,
-    forwardImpl,
-    patchImpl,
-    store: providedStore,
+    localHitl = undefined,
+    forwardImpl = undefined,
+    patchImpl = undefined,
+    store: providedStore = undefined,
     now = () => '2026-12-15T14:32:05.000Z',
   } = {},
 ) {
-  const seeded = providedStore
-    ? { store: providedStore, request: null }
-    : seedStore(t, requestOverrides);
+  const seeded = providedStore ? { store: providedStore, request: null } : seedStore(t, requestOverrides);
   const { store, request } = seeded;
   const { lines, logger, output } = captureLogger();
   const forwarded = [];
@@ -445,9 +432,7 @@ test('config.localHitl enables local commit even when explicit localHitl param i
 
 test('local-hitl preserves operator allowlist and card approver gates', async (t) => {
   const nonAllowlisted = setupCallback(t, { localHitl: true });
-  const first = await nonAllowlisted.handler(
-    cardActionEvent({ operator: 'ou_other' }),
-  );
+  const first = await nonAllowlisted.handler(cardActionEvent({ operator: 'ou_other' }));
   await nonAllowlisted.handler.waitForIdle();
   assert.equal(first.toast.type, 'warning');
   assert.equal(first.toast.content, '无权限操作此决策卡片');
@@ -467,18 +452,14 @@ test('local-hitl preserves operator allowlist and card approver gates', async (t
   assert.equal(approverMismatch.patched.length, 0);
   assert.equal(approverMismatch.forwarded.length, 0);
   assert.equal(
-    approverMismatch.auditEvents.some(
-      (event) => event.event === 'unauthorized_attempt',
-    ),
+    approverMismatch.auditEvents.some((event) => event.event === 'unauthorized_attempt'),
     true,
   );
 });
 
 test('local-hitl preserves protocol, revision, expiry, terminal and processing gates', async (t) => {
   const badProtocol = setupCallback(t, { localHitl: true });
-  const proto = await badProtocol.handler(
-    cardActionEvent({ valueOverrides: { protocol: 'unknown_protocol' } }),
-  );
+  const proto = await badProtocol.handler(cardActionEvent({ valueOverrides: { protocol: 'unknown_protocol' } }));
   await badProtocol.handler.waitForIdle();
   assert.equal(proto.toast.type, 'error');
   assert.equal(proto.toast.content, '无法识别的决策协议');
@@ -489,9 +470,7 @@ test('local-hitl preserves protocol, revision, expiry, terminal and processing g
     localHitl: true,
     requestOverrides: { subject_revision: 'rev_2' },
   });
-  const stale = await staleRevision.handler(
-    cardActionEvent({ valueOverrides: { subject_revision: 'rev_1' } }),
-  );
+  const stale = await staleRevision.handler(cardActionEvent({ valueOverrides: { subject_revision: 'rev_1' } }));
   await staleRevision.handler.waitForIdle();
   assert.equal(stale.toast.type, 'warning');
   assert.equal(stale.toast.content, '该决策已失效（对象版本已更新）');
@@ -550,9 +529,7 @@ test('local-hitl preserves protocol, revision, expiry, terminal and processing g
     localHitl: true,
     store: processingSeed.store,
   });
-  const processingResponse = await processing.handler(
-    cardActionEvent({ eventId: 'evt_second' }),
-  );
+  const processingResponse = await processing.handler(cardActionEvent({ eventId: 'evt_second' }));
   await processing.handler.waitForIdle();
   assert.equal(processingResponse.toast.type, 'info');
   assert.match(processingResponse.toast.content, /正在处理中/);
@@ -861,13 +838,15 @@ function installTimerSpy(t) {
   const realSetInterval = globalThis.setInterval;
   const realClearInterval = globalThis.clearInterval;
   const intervals = [];
-  globalThis.setInterval = (fn, ms) => {
-    const handle = { fn, ms, unref() {}, cleared: false };
-    intervals.push(handle);
-    return handle;
-  };
+  globalThis.setInterval = /** @type {any} */ (
+    (fn, ms) => {
+      const handle = { fn, ms, unref() {}, cleared: false };
+      intervals.push(handle);
+      return handle;
+    }
+  );
   globalThis.clearInterval = (handle) => {
-    if (handle && typeof handle === 'object') handle.cleared = true;
+    if (handle && typeof handle === 'object') /** @type {any} */ (handle).cleared = true;
   };
   t.after(() => {
     globalThis.setInterval = realSetInterval;
@@ -935,8 +914,7 @@ test('local-hitl without webhook skips inbound forwarding after gates and leaves
   const skipWarnings = lines.filter(
     (line) =>
       line.level === 'warn' &&
-      line.message ===
-        'Inbound message forwarding skipped: AGENT_WEBHOOK_URL is not configured in local-hitl mode',
+      line.message === 'Inbound message forwarding skipped: AGENT_WEBHOOK_URL is not configured in local-hitl mode',
   );
   assert.equal(skipWarnings.length, 1);
   assert.equal(skipWarnings[0].meta.local_hitl, true);
@@ -951,13 +929,9 @@ test('local-hitl without webhook skips inbound forwarding after gates and leaves
 
   // Existing access gates still run before the inbound-disable skip.
   const warningsBeforeGates = lines.length;
-  const rejected = await handler(
-    inboundEvent({ messageId: 'om_skipped_2', senderOpenId: 'ou_intruder' }),
-  );
+  const rejected = await handler(inboundEvent({ messageId: 'om_skipped_2', senderOpenId: 'ou_intruder' }));
   assert.equal(rejected.status, 'rejected_not_allowlisted');
-  const noMention = await handler(
-    inboundEvent({ messageId: 'om_skipped_3', chatType: 'group' }),
-  );
+  const noMention = await handler(inboundEvent({ messageId: 'om_skipped_3', chatType: 'group' }));
   assert.equal(noMention.status, 'ignored_no_mention');
   const gateLines = lines.slice(warningsBeforeGates);
   assert.equal(
@@ -1101,17 +1075,14 @@ test('startBridge local-hitl without webhook disables inbound timers/sweeps, war
   assert.equal(instances.listCalls.length, 0);
   assertTreeEqual(beforeSnapshot, snapshotTree(seeded.dir));
 
-  const startLog = lines.find(
-    (line) => line.level === 'info' && line.message === 'Starting Feishu/Lark bridge',
-  );
+  const startLog = lines.find((line) => line.level === 'info' && line.message === 'Starting Feishu/Lark bridge');
   assert.equal(startLog.meta.local_hitl, true);
   assert.equal(startLog.meta.feishu_domain, 'feishu');
   assert.equal(startLog.meta.webhook, '');
   const inboxWarnings = lines.filter(
     (line) =>
       line.level === 'warn' &&
-      line.message ===
-        'Inbound inbox delivery is disabled until AGENT_WEBHOOK_URL is configured (local-hitl mode)',
+      line.message === 'Inbound inbox delivery is disabled until AGENT_WEBHOOK_URL is configured (local-hitl mode)',
   );
   assert.equal(inboxWarnings.length, 1);
   const outputText = output();
@@ -1134,10 +1105,7 @@ test('startBridge local-hitl without webhook disables inbound timers/sweeps, war
 
   // V11-T1/T3: the recall handler is registered and also no-ops while
   // local-hitl has no webhook (zero writes to the durable inbox).
-  assert.equal(
-    typeof instances.dispatcher.handlers['im.message.recalled_v1'],
-    'function',
-  );
+  assert.equal(typeof instances.dispatcher.handlers['im.message.recalled_v1'], 'function');
   const recallSkip = await instances.dispatcher.handlers['im.message.recalled_v1']({
     event_id: 'evt_recall_skip',
     message_id: 'om_seed_pending',
@@ -1210,10 +1178,7 @@ test('startBridge local-hitl with a valid webhook keeps inbound forwarding, time
   assert.equal(startLog.meta.local_hitl, true);
   assert.equal(startLog.meta.feishu_domain, 'feishu');
   assert.equal(
-    lines.some(
-      (line) =>
-        line.level === 'warn' && /Inbound inbox delivery is disabled/.test(line.message),
-    ),
+    lines.some((line) => line.level === 'warn' && /Inbound inbox delivery is disabled/.test(line.message)),
     false,
   );
 
@@ -1276,20 +1241,14 @@ test('startBridge default mode keeps v0.9.1 timers/connected log and logs additi
   assert.equal(startLog.meta.feishu_domain, 'feishu');
   assert.equal(startLog.meta.webhook, 'https://agent.example.com/...');
   assert.equal(
-    lines.some(
-      (line) =>
-        line.level === 'info' &&
-        line.message === 'Feishu/Lark WebSocket connected (open.feishu.cn)',
-    ),
+    lines.some((line) => line.level === 'info' && line.message === 'Feishu/Lark WebSocket connected (open.feishu.cn)'),
     true,
   );
   // 3 inbound timers (tick + sweep + gc).
   assert.equal(intervals.length, 3);
   assert.ok(instances.listCalls.length >= 1, 'startup sweep ran');
   assert.equal(
-    lines.some(
-      (line) => line.level === 'warn' && /inbound.*disabled/i.test(line.message),
-    ),
+    lines.some((line) => line.level === 'warn' && /inbound.*disabled/i.test(line.message)),
     false,
   );
   bridge.stopBackgroundTimers();

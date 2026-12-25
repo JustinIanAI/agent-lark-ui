@@ -118,7 +118,9 @@ function checkChangelog(text, version, findings) {
     push(findings, 'VERSION_CHANGELOG_MISSING', 'CHANGELOG.md', `CHANGELOG.md is missing the [${version}] section`);
     return;
   }
-  const headingPattern = new RegExp(`^## \\[${version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\] - \\d{4}-\\d{2}-\\d{2}$`);
+  const headingPattern = new RegExp(
+    `^## \\[${version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\] - \\d{4}-\\d{2}-\\d{2}$`,
+  );
   if (!headingPattern.test(lines[sectionStart].trim())) {
     push(
       findings,
@@ -196,7 +198,12 @@ function scanStatic(root, expectedVersion, findings) {
     return { version: null, pkg };
   }
   if (pkg && pkg.version !== version) {
-    push(findings, 'VERSION_PACKAGE_INVALID', 'package.json', `package.json version ${pkg.version} does not equal expected ${version}`);
+    push(
+      findings,
+      'VERSION_PACKAGE_INVALID',
+      'package.json',
+      `package.json version ${pkg.version} does not equal expected ${version}`,
+    );
   }
 
   const lockText = readText(root, 'package-lock.json');
@@ -290,13 +297,9 @@ function scanStatic(root, expectedVersion, findings) {
       const lines = text.split(/\r?\n/);
       for (let index = 0; index < lines.length; index += 1) {
         if (STALE_TEST_LITERAL.test(lines[index])) {
-          push(
-            findings,
-            'VERSION_TEST_LITERAL_STALE',
-            rel,
-            `${rel}:${index + 1} contains a stale 0.9.2 literal`,
-            { line: index + 1 },
-          );
+          push(findings, 'VERSION_TEST_LITERAL_STALE', rel, `${rel}:${index + 1} contains a stale 0.9.2 literal`, {
+            line: index + 1,
+          });
         }
       }
     }
@@ -319,8 +322,10 @@ function minimalEnv(tmpDir) {
 }
 
 function normalizeRun(result) {
-  const stdout = typeof result?.stdout === 'string' ? result.stdout : (result?.stdout ? result.stdout.toString('utf8') : '');
-  const stderr = typeof result?.stderr === 'string' ? result.stderr : (result?.stderr ? result.stderr.toString('utf8') : '');
+  const stdout =
+    typeof result?.stdout === 'string' ? result.stdout : result?.stdout ? result.stdout.toString('utf8') : '';
+  const stderr =
+    typeof result?.stderr === 'string' ? result.stderr : result?.stderr ? result.stderr.toString('utf8') : '';
   const status = result?.status !== undefined ? result.status : result?.code;
   return { status, stdout, stderr };
 }
@@ -334,7 +339,10 @@ function runRuntimeChecks(root, version, spawn, findings) {
       push(findings, 'VERSION_BIN_MISMATCH', 'bin', 'bin directory is missing');
       return;
     }
-    const bins = fs.readdirSync(binDir).filter((name) => name.endsWith('.mjs')).sort();
+    const bins = fs
+      .readdirSync(binDir)
+      .filter((name) => name.endsWith('.mjs'))
+      .sort();
     for (const name of bins) {
       const rel = `bin/${name}`;
       for (const flag of ['--version', '-v']) {
@@ -387,7 +395,12 @@ function runRuntimeChecks(root, version, spawn, findings) {
           timeout: 10000,
         });
       } catch (error) {
-        push(findings, 'VERSION_MCP_INIT_MISMATCH', mcpRel, `MCP initialize failed to spawn: ${error?.message ?? error}`);
+        push(
+          findings,
+          'VERSION_MCP_INIT_MISMATCH',
+          mcpRel,
+          `MCP initialize failed to spawn: ${error?.message ?? error}`,
+        );
         return;
       }
       if (result?.error) {
@@ -419,6 +432,9 @@ function runRuntimeChecks(root, version, spawn, findings) {
   }
 }
 
+/**
+ * @param {Record<string, any>} [options]
+ */
 export function runGuard({
   root = DEFAULT_ROOT,
   runRuntime = true,
@@ -452,9 +468,7 @@ Exit codes: 0 = OK, 1 = findings, 2 = usage error
 
 function formatHuman(result) {
   if (result.ok) return `version-consistency-guard: OK (${result.version})\n`;
-  const lines = result.findings.map(
-    (finding) => `${finding.code} ${finding.path}: ${finding.message}\n`,
-  );
+  const lines = result.findings.map((finding) => `${finding.code} ${finding.path}: ${finding.message}\n`);
   lines.push(`version-consistency-guard: ${result.findings.length} finding(s)\n`);
   return lines.join('');
 }
@@ -470,10 +484,11 @@ runGuardCli({
   valueFlags: {
     '--expected-version': { key: 'expectedVersion', defaultValue: undefined },
   },
-  run: (options) => runGuard({
-    root: options.root,
-    runRuntime: options.runRuntime,
-    expectedVersion: options.expectedVersion,
-  }),
+  run: (options) =>
+    runGuard({
+      root: options.root,
+      runRuntime: options.runRuntime,
+      expectedVersion: options.expectedVersion,
+    }),
   formatHuman,
 });

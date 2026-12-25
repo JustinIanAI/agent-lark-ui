@@ -4,12 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import {
-  HitlRequestStore,
-  HitlStoreError,
-  createCardActionHandler,
-  normalizeDecisionRequest,
-} from '../src/index.mjs';
+import { HitlRequestStore, HitlStoreError, createCardActionHandler, normalizeDecisionRequest } from '../src/index.mjs';
 
 function tmpDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-s3r4-'));
@@ -32,11 +27,7 @@ function normalized(overrides = {}) {
   return normalizeDecisionRequest(approval(overrides));
 }
 
-function cardActionEvent({
-  requestId = 'req_r4',
-  choiceId = 'approve',
-  eventId = 'evt_r4',
-} = {}) {
+function cardActionEvent({ requestId = 'req_r4', choiceId = 'approve', eventId = 'evt_r4' } = {}) {
   return {
     schema: '2.0',
     header: { event_id: eventId, event_type: 'card.action.trigger' },
@@ -95,9 +86,7 @@ test('P2 handleCardAction releases its dedupe key when lock timeout degrades', a
   let shouldFail = true;
   store.beginProcessing = (...args) => {
     if (shouldFail) {
-      throw new HitlStoreError(
-        'Timed out waiting for HITL request store lock (/tmp/requests.json.lock).',
-      );
+      throw new HitlStoreError('Timed out waiting for HITL request store lock (/tmp/requests.json.lock).');
     }
     return originalBegin(...args);
   };
@@ -162,8 +151,5 @@ test('P2 handleCardAction does not release a dedupe key added by another deliver
     toast: { type: 'warning', content: '系统繁忙，请稍后重试' },
   });
   assert.equal(dedupe.keys.has('card:evt_existing'), true);
-  assert.equal(
-    dedupe.deleted.filter((key) => key === 'card:evt_existing').length,
-    0,
-  );
+  assert.equal(dedupe.deleted.filter((key) => key === 'card:evt_existing').length, 0);
 });

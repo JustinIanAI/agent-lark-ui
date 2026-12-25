@@ -30,10 +30,7 @@ function makeEnv(t, { start = 1_700_000_000_000, config = {}, inboxOptions = {} 
   const dir = tempDir(t);
   let clock = start;
   const now = () => clock;
-  const inbox = createConfiguredInbox(
-    { inboundInboxDir: dir, ...config },
-    { now, scrubber, ...inboxOptions },
-  );
+  const inbox = createConfiguredInbox({ inboundInboxDir: dir, ...config }, { now, scrubber, ...inboxOptions });
   return {
     dir,
     inbox,
@@ -97,18 +94,17 @@ test('REQ-W3-022: createConfiguredInbox requires an inbound inbox dir and tolera
   const dir = path.join(tempDir(t), 'not-created');
   assert.throws(
     () => createConfiguredInbox(null),
-    (error) => error?.code === 'INBOX_NOT_CONFIGURED',
+    /** @type {(error: any) => any} */ ((error) => error?.code === 'INBOX_NOT_CONFIGURED'),
   );
   assert.throws(
     () => createConfiguredInbox({ inboundInboxDir: '   ' }),
-    (error) =>
-      error?.code === 'INBOX_NOT_CONFIGURED' &&
-      error.message === 'INBOX_NOT_CONFIGURED: AGENT_LARK_INBOUND_INBOX_DIR is not set.',
+    /** @type {(error: any) => any} */ (
+      (error) =>
+        error?.code === 'INBOX_NOT_CONFIGURED' &&
+        error.message === 'INBOX_NOT_CONFIGURED: AGENT_LARK_INBOUND_INBOX_DIR is not set.'
+    ),
   );
-  const inbox = createConfiguredInbox(
-    { inboundInboxDir: dir },
-    { now: () => 1, scrubber, ensure: false },
-  );
+  const inbox = createConfiguredInbox({ inboundInboxDir: dir }, { now: () => 1, scrubber, ensure: false });
   assert.equal(inbox.dir, path.resolve(dir));
   assert.equal(fs.existsSync(dir), false);
   assert.deepEqual(peekInboundQueue({ inbox, limit: 1 }), {
@@ -196,11 +192,7 @@ test('REQ-W3-022: peek preview shapes, enrichment/claimable grouping and determi
   // pending-enrichment groups keyed by (chat_id, enrichment)
   assert.deepEqual(
     preview.batches.slice(4).map((batch) => batch.records.map((r) => [r.message_id, r.enrichment])),
-    [
-      [['om_c1q', 'claimed']],
-      [['om_c1p', 'pending']],
-      [['om_c2p', 'pending']],
-    ],
+    [[['om_c1q', 'claimed']], [['om_c1p', 'pending']], [['om_c2p', 'pending']]],
   );
   // Every batch has the exact key shape; every record has additive fields.
   for (const batch of preview.batches) {
@@ -286,10 +278,9 @@ test('REQ-W3-022: input validation rejects bad limits, chat ids, message ids and
     });
   }
   for (const leaseId of ['a\u0001b', 'x'.repeat(129)]) {
-    assert.throws(
-      () => ackInboundQueue({ inbox: env.inbox, messageIds: ['om_unknown'], leaseId }),
-      { code: 'INBOX_INVALID_ARGUMENT' },
-    );
+    assert.throws(() => ackInboundQueue({ inbox: env.inbox, messageIds: ['om_unknown'], leaseId }), {
+      code: 'INBOX_INVALID_ARGUMENT',
+    });
   }
   assert.equal(INBOX_CONSUMER_JSON_LIMIT_DEFAULT, 50);
   assert.equal(INBOX_CONSUMER_PEER_LIMIT_MAX, 500);
@@ -319,7 +310,10 @@ test('REQ-W3-022: claimInboundQueue claims whole groups in sorted chat order wit
     'lease_id',
     'records',
   ]);
-  assert.deepEqual(batch.records.map((rec) => rec.message_id), ['om_a', 'om_b']);
+  assert.deepEqual(
+    batch.records.map((rec) => rec.message_id),
+    ['om_a', 'om_b'],
+  );
   for (const rec of batch.records) {
     assert.equal(rec.state, 'in_flight');
     assert.equal(rec.attempts, 1);
@@ -332,7 +326,10 @@ test('REQ-W3-022: claimInboundQueue claims whole groups in sorted chat order wit
   const second = claimInboundQueue({ inbox: env.inbox, limit: 5, at: t0 });
   assert.equal(second.claimed_count, 1);
   assert.equal(second.batches[0].chat_id, 'oc_2');
-  assert.deepEqual(second.batches[0].records.map((rec) => rec.message_id), ['om_c']);
+  assert.deepEqual(
+    second.batches[0].records.map((rec) => rec.message_id),
+    ['om_c'],
+  );
   // pending enrichment record stays untouched and never claimed
   const pending = env.inbox.recordFor('om_pending');
   assert.equal(pending.state, 'received');
@@ -384,7 +381,7 @@ test('REQ-W3-022: claimBatch all-or-nothing rolls back already-published members
       // second member publish loses CAS; rollback of member1 succeeds
       if (failSecond && linkCalls === 2) {
         const error = new Error('simulated member CAS loss');
-        error.code = 'EEXIST';
+        /** @type {any} */ (error).code = 'EEXIST';
         throw error;
       }
       return fs.linkSync(temp, target);
@@ -426,7 +423,7 @@ test('REQ-W3-022: rollback CAS loss leaves member in_flight under shared lease u
       // fail member2 r2 and member1 rollback r3 with EEXIST (simulated CAS losses)
       if (linkCalls === 2 || linkCalls === 3) {
         const error = new Error('simulated CAS loss');
-        error.code = 'EEXIST';
+        /** @type {any} */ (error).code = 'EEXIST';
         throw error;
       }
       return fs.linkSync(temp, target);
@@ -458,7 +455,10 @@ test('REQ-W3-022: rollback CAS loss leaves member in_flight under shared lease u
   // expiry recovery returns the member to received; whole group becomes claimable again
   failMode = false;
   const recovered = inbox.reclaimExpiredLease({ at: t0 + 2_000 });
-  assert.deepEqual(recovered.map((rec) => rec.message_id), ['om_a']);
+  assert.deepEqual(
+    recovered.map((rec) => rec.message_id),
+    ['om_a'],
+  );
   assert.equal(inbox.recordFor('om_a').state, 'received');
   const reclaimed = claimInboundQueue({ inbox, limit: 5, at: t0 + 2_000 });
   assert.equal(reclaimed.ok, true);
@@ -516,9 +516,7 @@ test('REQ-W3-022: ackInboundQueue fences in_flight with matching unexpired lease
   assert.equal(noLease.ok, false);
   assert.equal(noLease.mode, 'ack');
   assert.deepEqual(noLease.in_flight, ['om_claimed']);
-  assert.deepEqual(noLease.errors, [
-    { message_id: 'om_claimed', code: 'INBOX_LEASE_REQUIRED' },
-  ]);
+  assert.deepEqual(noLease.errors, [{ message_id: 'om_claimed', code: 'INBOX_LEASE_REQUIRED' }]);
   // blank lease -> refused (same missing-lease rule as missing)
   const blankLease = ackInboundQueue({
     inbox: env.inbox,
@@ -528,9 +526,7 @@ test('REQ-W3-022: ackInboundQueue fences in_flight with matching unexpired lease
   });
   assert.equal(blankLease.ok, false);
   assert.deepEqual(blankLease.in_flight, ['om_claimed']);
-  assert.deepEqual(blankLease.errors, [
-    { message_id: 'om_claimed', code: 'INBOX_LEASE_REQUIRED' },
-  ]);
+  assert.deepEqual(blankLease.errors, [{ message_id: 'om_claimed', code: 'INBOX_LEASE_REQUIRED' }]);
   // mismatch -> refused
   const mismatch = ackInboundQueue({
     inbox: env.inbox,
@@ -540,9 +536,7 @@ test('REQ-W3-022: ackInboundQueue fences in_flight with matching unexpired lease
   });
   assert.equal(mismatch.ok, false);
   assert.deepEqual(mismatch.in_flight, ['om_claimed']);
-  assert.deepEqual(mismatch.errors, [
-    { message_id: 'om_claimed', code: 'INBOX_LEASE_MISMATCH' },
-  ]);
+  assert.deepEqual(mismatch.errors, [{ message_id: 'om_claimed', code: 'INBOX_LEASE_MISMATCH' }]);
   // expired at lease_expires_at -> refused
   const expired = ackInboundQueue({
     inbox: env.inbox,
@@ -552,9 +546,7 @@ test('REQ-W3-022: ackInboundQueue fences in_flight with matching unexpired lease
   });
   assert.equal(expired.ok, false);
   assert.deepEqual(expired.in_flight, ['om_claimed']);
-  assert.deepEqual(expired.errors, [
-    { message_id: 'om_claimed', code: 'INBOX_LEASE_EXPIRED' },
-  ]);
+  assert.deepEqual(expired.errors, [{ message_id: 'om_claimed', code: 'INBOX_LEASE_EXPIRED' }]);
   assert.equal(env.inbox.recordFor('om_claimed').state, 'in_flight');
 
   // matching unexpired lease completes via ackClaimed
@@ -616,21 +608,18 @@ test('REQ-W3-022: ackInboundQueue fences in_flight with matching unexpired lease
   assert.equal(env.inbox.recordFor('om_received').state, 'received');
   assert.equal(env.inbox.recordFor('om_dispatched').state, 'acked');
   assert.equal(env.inbox.recordFor('om_dead').state, 'dead_letter');
-  assert.deepEqual(
-    Object.keys(mixed).sort(),
-    [
-      'acked',
-      'already_acked',
-      'dead_letter',
-      'errors',
-      'in_flight',
-      'mode',
-      'ok',
-      'recalled',
-      'received',
-      'unknown',
-    ],
-  );
+  assert.deepEqual(Object.keys(mixed).sort(), [
+    'acked',
+    'already_acked',
+    'dead_letter',
+    'errors',
+    'in_flight',
+    'mode',
+    'ok',
+    'recalled',
+    'received',
+    'unknown',
+  ]);
 });
 
 test('REQ-W3-022: ackClaimed supports both call shapes and typed errors without state changes', (t) => {
@@ -650,7 +639,10 @@ test('REQ-W3-022: ackClaimed supports both call shapes and typed errors without 
   assert.equal(done2.lease_id, null);
 
   const expectCode = (fn, code) =>
-    assert.throws(fn, (error) => error instanceof InboundInboxError && error.code === code);
+    assert.throws(
+      fn,
+      /** @type {(error: any) => any} */ ((error) => error instanceof InboundInboxError && error.code === code),
+    );
 
   expectCode(() => env.inbox.ackClaimed('om_missing', { leaseId, at }), 'INBOX_RECORD_NOT_FOUND');
   expectCode(() => env.inbox.ackClaimed('om_one', { leaseId, at }), 'INBOX_INVALID_TRANSITION');
@@ -658,20 +650,14 @@ test('REQ-W3-022: ackClaimed supports both call shapes and typed errors without 
   addReady(env.inbox, 'om_three', 'oc_2', t0);
   env.inbox.claimBatch('oc_2', { at: t0 });
   expectCode(() => env.inbox.ackClaimed('om_three', { at }), 'INBOX_LEASE_REQUIRED');
-  expectCode(
-    () => env.inbox.ackClaimed('om_three', { leaseId: 'other', at }),
-    'INBOX_LEASE_MISMATCH',
-  );
+  expectCode(() => env.inbox.ackClaimed('om_three', { leaseId: 'other', at }), 'INBOX_LEASE_MISMATCH');
   const live = env.inbox.recordFor('om_three');
   expectCode(
     () => env.inbox.ackClaimed('om_three', { leaseId: live.lease_id, at: live.lease_expires_at }),
     'INBOX_LEASE_EXPIRED',
   );
   env.inbox.enqueue(record('om_received', 'oc_2'));
-  expectCode(
-    () => env.inbox.ackClaimed('om_received', { leaseId: live.lease_id, at }),
-    'INBOX_INVALID_TRANSITION',
-  );
+  expectCode(() => env.inbox.ackClaimed('om_received', { leaseId: live.lease_id, at }), 'INBOX_INVALID_TRANSITION');
   assert.equal(env.inbox.recordFor('om_three').state, 'in_flight');
 });
 
@@ -686,7 +672,7 @@ test('REQ-W3-022: ackClaimed maps CAS loss to INBOX_CAS_CONFLICT', (t) => {
     linkSync: (temp, target) => {
       if (failNext) {
         const error = new Error('simulated cas loss');
-        error.code = 'EEXIST';
+        /** @type {any} */ (error).code = 'EEXIST';
         throw error;
       }
       return fs.linkSync(temp, target);
@@ -697,7 +683,9 @@ test('REQ-W3-022: ackClaimed maps CAS loss to INBOX_CAS_CONFLICT', (t) => {
   failNext = true;
   assert.throws(
     () => inbox.ackClaimed('om_1', { leaseId, at: t0 + 1 }),
-    (error) => error instanceof InboundInboxError && error.code === 'INBOX_CAS_CONFLICT',
+    /** @type {(error: any) => any} */ (
+      (error) => error instanceof InboundInboxError && error.code === 'INBOX_CAS_CONFLICT'
+    ),
   );
   assert.equal(inbox.recordFor('om_1').state, 'in_flight');
 });

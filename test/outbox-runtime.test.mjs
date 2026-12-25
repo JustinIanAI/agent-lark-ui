@@ -170,7 +170,15 @@ test('createOutboxScheduler runs recover() on start, enforces single-flight drai
   const cleared = [];
   let nextTimerId = 1;
   const setIntervalImpl = (fn, ms) => {
-    const handle = { id: nextTimerId++, fn, ms, unrefCalled: false, unref() { this.unrefCalled = true; } };
+    const handle = {
+      id: nextTimerId++,
+      fn,
+      ms,
+      unrefCalled: false,
+      unref() {
+        this.unrefCalled = true;
+      },
+    };
     intervals.push(handle);
     return handle;
   };
@@ -201,7 +209,7 @@ test('createOutboxScheduler runs recover() on start, enforces single-flight drai
     now: () => new Date(clockMs).toISOString(),
     drainIntervalMs: DEFAULT_OUTBOX_DRAIN_MS,
     compactIntervalMs: DEFAULT_OUTBOX_COMPACT_MS,
-    setIntervalImpl,
+    setIntervalImpl: /** @type {any} */ (setIntervalImpl),
     clearIntervalImpl,
   });
 
@@ -227,7 +235,7 @@ test('createOutboxScheduler runs recover() on start, enforces single-flight drai
   store.enqueueUnique('webhook', { request_id: 'req_coalesced', execution_id: null });
   const p2 = scheduler.triggerDrain();
   assert.equal(p1, p2, 'concurrent triggerDrain() must return the same single-flight promise');
-  releaseFirst();
+  /** @type {any} */ (releaseFirst)();
   await p1;
 
   assert.equal(maxConcurrentDeliveries, 1, 'single-flight must never overlap deliveries');
@@ -245,6 +253,7 @@ test('createOutboxScheduler runs recover() on start, enforces single-flight drai
 });
 
 test('createOutboxScheduler passes AbortController signal and stops draining when aborted', async () => {
+  /** @type {AbortSignal | null} */
   let observedSignal = null;
   let drainStarted = null;
   const fakeStore = {
@@ -253,7 +262,7 @@ test('createOutboxScheduler passes AbortController signal and stops draining whe
     compact: () => ({ compacted: 0 }),
   };
   const fakeWorker = {
-    drainAll: async ({ signal } = {}) => {
+    drainAll: async ({ signal = undefined } = {}) => {
       observedSignal = signal;
       drainStarted?.();
       await new Promise((resolve) => {

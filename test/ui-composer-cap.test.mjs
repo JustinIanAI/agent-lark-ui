@@ -89,16 +89,18 @@ test('S1-T8: non-markdown set over MAX_BLOCKS-2 throws CAP_OVERFLOW_NON_MARKDOWN
 });
 
 test('S1-T8: mixed markdown + non-markdown overflow still totals <= 64', () => {
-  const blocks = [
-    image(1),
-    ...Array.from({ length: 80 }, (_, i) => md(i)),
-    ACTIONS,
-  ];
+  const blocks = [image(1), ...Array.from({ length: 80 }, (_, i) => md(i)), ACTIONS];
   const capped = capBlocksAtSchemaLimit(blocks, 100);
   assert.ok(capped.length <= MAX_BLOCKS);
   assert.equal(capped[capped.length - 1].type, 'actions');
-  assert.equal(capped.some((block) => block.type === 'image'), true);
-  assert.equal(capped.some((block) => block.type === 'collapsible'), true);
+  assert.equal(
+    capped.some((block) => block.type === 'image'),
+    true,
+  );
+  assert.equal(
+    capped.some((block) => block.type === 'collapsible'),
+    true,
+  );
 });
 
 test('S1-T8: pure-markdown overflow still merges into the collapsible tail', () => {

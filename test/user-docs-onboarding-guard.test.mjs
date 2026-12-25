@@ -8,9 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import { RULES, runGuard } from '../scripts/user-docs-onboarding-guard.mjs';
 
-const GUARD = fileURLToPath(
-  new URL('../scripts/user-docs-onboarding-guard.mjs', import.meta.url),
-);
+const GUARD = fileURLToPath(new URL('../scripts/user-docs-onboarding-guard.mjs', import.meta.url));
 const GUARD_SOURCE = fileURLToPath(import.meta.url);
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
@@ -34,13 +32,7 @@ const TERMS_EN = [
   'Attentional Focus',
   'Human-Centered Information Presentation',
 ];
-const TERMS_ZH = [
-  '注意力碎片化',
-  '外在认知负荷',
-  '注意力引导',
-  '注意力聚焦',
-  '以人为中心的信息呈现',
-];
+const TERMS_ZH = ['注意力碎片化', '外在认知负荷', '注意力引导', '注意力聚焦', '以人为中心的信息呈现'];
 const TEMPLATES = [
   'pr-review',
   'contract-change',
@@ -123,17 +115,7 @@ function makePackageJson(overrides = {}) {
     {
       name: 'agent-lark-ui',
       version: VERSION,
-      files: [
-        'src',
-        'bin',
-        'docs',
-        'examples',
-        'skills',
-        'CHANGELOG.md',
-        'README.md',
-        'LICENSE',
-        '.env.example',
-      ],
+      files: ['src', 'bin', 'docs', 'examples', 'skills', 'CHANGELOG.md', 'README.md', 'LICENSE', '.env.example'],
       scripts: {
         test: 'node --test test/*.test.mjs',
         'check:leaks': 'node scripts/check-leaks.mjs',
@@ -187,7 +169,7 @@ function makeReadme() {
     '## Five-minute quick start',
     '',
     '```sh',
-    'agent-lark-send --request - --dry-run --json <<\'JSON\'',
+    "agent-lark-send --request - --dry-run --json <<'JSON'",
     '{"request_id":"req_example_001"}',
     'JSON',
     '```',
@@ -280,11 +262,11 @@ function makeQuickstart() {
     '',
     '## Offline verification (--dry-run)',
     '',
-    '`agent-lark-send --request - --dry-run --json <<\'JSON\'`',
+    "`agent-lark-send --request - --dry-run --json <<'JSON'`",
     '',
     '## Send your first live Card 2.0',
     '',
-    '`agent-lark-send --request - --chat-id oc_example_chat_001 --json <<\'JSON\'`',
+    "`agent-lark-send --request - --chat-id oc_example_chat_001 --json <<'JSON'`",
     '',
     '## Run the bridge',
     '',
@@ -592,10 +574,7 @@ test('R1: empty required artifact is treated as missing', (t) => {
 // 3. R1 invalid permission JSON
 
 test('R1: invalid permission JSON yields R1_JSON_INVALID', (t) => {
-  for (const rel of [
-    'docs/permissions/feishu-minimal-send.json',
-    'docs/permissions/feishu-full-bridge.json',
-  ]) {
+  for (const rel of ['docs/permissions/feishu-minimal-send.json', 'docs/permissions/feishu-full-bridge.json']) {
     const root = makeValidRoot(t);
     writeFile(root, rel, '{ "scopes": ');
     expectExactRules(t, root, ['R1_JSON_INVALID']);
@@ -649,11 +628,7 @@ test('R1: wrong minimal and full scope sets or reversed order yield R1_SCOPE_SET
     writeFile(
       root,
       'docs/permissions/feishu-full-bridge.json',
-      `${JSON.stringify(
-        { scopes: { tenant: SCOPES_FULL.slice(1), user: [] } },
-        null,
-        2,
-      )}\n`,
+      `${JSON.stringify({ scopes: { tenant: SCOPES_FULL.slice(1), user: [] } }, null, 2)}\n`,
     );
     expectExactRules(t, root, ['R1_SCOPE_SET']);
   }
@@ -662,11 +637,7 @@ test('R1: wrong minimal and full scope sets or reversed order yield R1_SCOPE_SET
     writeFile(
       root,
       'docs/permissions/feishu-full-bridge.json',
-      `${JSON.stringify(
-        { scopes: { tenant: [...SCOPES_FULL].reverse(), user: [] } },
-        null,
-        2,
-      )}\n`,
+      `${JSON.stringify({ scopes: { tenant: [...SCOPES_FULL].reverse(), user: [] } }, null, 2)}\n`,
     );
     expectExactRules(t, root, ['R1_SCOPE_SET']);
   }
@@ -756,10 +727,7 @@ test('R2: removing each locked QUICKSTART heading yields R2_TOKEN_MISSING', (t) 
         'limitations heading removal must also yield R2_LIMITATIONS_MISSING',
       );
     } else {
-      assert.deepEqual(
-        sortedUnique(direct.findings.map((finding) => finding.rule)),
-        ['R2_TOKEN_MISSING'],
-      );
+      assert.deepEqual(sortedUnique(direct.findings.map((finding) => finding.rule)), ['R2_TOKEN_MISSING']);
     }
   }
 });
@@ -894,12 +862,7 @@ test('R2 README preservation: removing NUL/C0/DEL or each external-template toke
 // 10. R3 broken commands
 
 test('R3: node bin/ injected into any user doc yields R3_NODE_BIN', (t) => {
-  for (const rel of [
-    'README.md',
-    'docs/QUICKSTART.md',
-    'docs/INTEGRATIONS.md',
-    'docs/AGENT-ONBOARDING.md',
-  ]) {
+  for (const rel of ['README.md', 'docs/QUICKSTART.md', 'docs/INTEGRATIONS.md', 'docs/AGENT-ONBOARDING.md']) {
     const root = makeValidRoot(t);
     append(root, rel, 'node bin/agent-lark-send.mjs --dry-run');
     expectExactRules(t, root, ['R3_NODE_BIN']);
@@ -927,7 +890,11 @@ test('R3: bare cp .env.example .env fails while the installed-package copy passe
 test('R3: clone-relative --request/--table examples paths yield exactly R3_SAMPLE_PATH', (t) => {
   {
     const root = makeValidRoot(t);
-    append(root, 'docs/QUICKSTART.md', 'agent-lark-send --request examples/single-choice-request.json --dry-run --json');
+    append(
+      root,
+      'docs/QUICKSTART.md',
+      'agent-lark-send --request examples/single-choice-request.json --dry-run --json',
+    );
     expectExactRules(t, root, ['R3_SAMPLE_PATH']);
   }
   {
@@ -1028,7 +995,10 @@ test('R4: forbidden marker inside a permission JSON still reports R4_FORBIDDEN',
     const root = makeValidRoot(t);
     append(root, 'docs/permissions/feishu-minimal-send.json', forbidden);
     const { direct } = expectRulesInclude(t, root, ['R4_FORBIDDEN']);
-    assert.equal(direct.findings.some((item) => item.rule === 'R4_HOME_PATH'), false);
+    assert.equal(
+      direct.findings.some((item) => item.rule === 'R4_HOME_PATH'),
+      false,
+    );
     for (const finding of direct.findings.filter((item) => item.rule === 'R4_FORBIDDEN')) {
       assert.equal(finding.message.includes(forbidden), false);
     }
@@ -1040,7 +1010,10 @@ test('R4: personal home-directory prefix yields exactly R4_HOME_PATH and never R
     const root = makeValidRoot(t);
     append(root, 'README.md', `path: ${HOME_PREFIX}${suffix}`);
     const { direct } = expectExactRules(t, root, ['R4_HOME_PATH']);
-    assert.equal(direct.findings.some((item) => item.rule === 'R4_FORBIDDEN'), false);
+    assert.equal(
+      direct.findings.some((item) => item.rule === 'R4_FORBIDDEN'),
+      false,
+    );
   }
 });
 
@@ -1099,7 +1072,10 @@ test('R5: unreadable or invalid package.json yields exactly R5_PACKAGING with de
     writeFile(root, 'package.json', '{ not json');
     const { direct } = expectExactRules(t, root, ['R5_PACKAGING']);
     for (const skipped of ['R3_TARBALL_URL', 'R6_VERSION_DRIFT', 'R7_NPM_SCRIPT']) {
-      assert.equal(direct.findings.some((item) => item.rule === skipped), false);
+      assert.equal(
+        direct.findings.some((item) => item.rule === skipped),
+        false,
+      );
     }
   }
   {
@@ -1112,12 +1088,7 @@ test('R5: unreadable or invalid package.json yields exactly R5_PACKAGING with de
 // 13. R6 version drift
 
 test('R6: stale version token in any doc yields R6_VERSION_DRIFT; current v1.1.0 token passes', (t) => {
-  for (const rel of [
-    'README.md',
-    'docs/QUICKSTART.md',
-    'docs/INTEGRATIONS.md',
-    'docs/AGENT-ONBOARDING.md',
-  ]) {
+  for (const rel of ['README.md', 'docs/QUICKSTART.md', 'docs/INTEGRATIONS.md', 'docs/AGENT-ONBOARDING.md']) {
     for (const stale of [STALE_TOKEN, STALE_TOKEN_2, 'v0.8.0']) {
       const root = makeValidRoot(t);
       append(root, rel, `Old release ${stale} is mentioned here.`);
@@ -1147,12 +1118,7 @@ test('R6/R3: version drift is version-agnostic against package.json#version', (t
     const pkg = JSON.parse(readRel(root, 'package.json'));
     pkg.version = nextVersion;
     writeFile(root, 'package.json', `${JSON.stringify(pkg, null, 2)}\n`);
-    for (const rel of [
-      'README.md',
-      'docs/QUICKSTART.md',
-      'docs/INTEGRATIONS.md',
-      'docs/AGENT-ONBOARDING.md',
-    ]) {
+    for (const rel of ['README.md', 'docs/QUICKSTART.md', 'docs/INTEGRATIONS.md', 'docs/AGENT-ONBOARDING.md']) {
       replaceAll(root, rel, `v${VERSION}`, `v${nextVersion}`);
     }
     expectExactRules(t, root, []);
@@ -1177,11 +1143,7 @@ test('R2_UNPUBLISHED_CLAIM: each of the four published-era forbidden phrases fai
 
 test('R2_UNPUBLISHED_CLAIM: historical release notes are outside the four-doc scan scope', (t) => {
   const root = makeValidRoot(t);
-  writeFile(
-    root,
-    'docs/releases/v.md',
-    `# Historical notes\n\nThis release was ${PUBLISHED_FORBIDDEN[0]}.\n`,
-  );
+  writeFile(root, 'docs/releases/v.md', `# Historical notes\n\nThis release was ${PUBLISHED_FORBIDDEN[0]}.\n`);
   expectExactRules(t, root, []);
 });
 
@@ -1194,11 +1156,7 @@ test('R2_LIMITATIONS_MISSING: stale limitations heading fails with R6_VERSION_DR
   {
     const root = makeValidRoot(t);
     replaceAll(root, 'docs/QUICKSTART.md', LIMITATIONS_HEADING, `## Current limitations (${STALE_TOKEN})`);
-    expectExactRules(t, root, [
-      'R2_LIMITATIONS_MISSING',
-      'R2_TOKEN_MISSING',
-      'R6_VERSION_DRIFT',
-    ]);
+    expectExactRules(t, root, ['R2_LIMITATIONS_MISSING', 'R2_TOKEN_MISSING', 'R6_VERSION_DRIFT']);
   }
 });
 
@@ -1331,16 +1289,10 @@ test('repository metadata: package.json ships .env.example, has no specs entries
   assert.ok(Array.isArray(pkg.files));
   assert.ok(pkg.files.includes('.env.example'));
   assert.equal(
-    pkg.files.some(
-      (entry) =>
-        typeof entry === 'string' && (entry === 'specs' || entry.startsWith('specs/')),
-    ),
+    pkg.files.some((entry) => typeof entry === 'string' && (entry === 'specs' || entry.startsWith('specs/'))),
     false,
   );
-  assert.equal(
-    pkg.scripts['check:docs-onboarding'],
-    'node scripts/user-docs-onboarding-guard.mjs',
-  );
+  assert.equal(pkg.scripts['check:docs-onboarding'], 'node scripts/user-docs-onboarding-guard.mjs');
   assert.deepEqual(pkg.dependencies, { '@larksuiteoapi/node-sdk': '^1.46.0' });
   assert.equal(pkg.bin['agent-lark-send'], './bin/agent-lark-send.mjs');
 });
@@ -1370,7 +1322,10 @@ test('R1: a required file symlinked outside root is missing and external content
     fs.rmSync(link);
     fs.symlinkSync(target, link);
     const { direct } = expectExactRules(t, root, ['R1_FILE_MISSING']);
-    assert.equal(direct.findings.some((finding) => finding.rule === 'R1_JSON_INVALID'), false);
+    assert.equal(
+      direct.findings.some((finding) => finding.rule === 'R1_JSON_INVALID'),
+      false,
+    );
   }
 
   {
@@ -1400,12 +1355,7 @@ test('R2 README preservation: AGENT_LARK_DEFAULT_TITLE row must be a real, unfen
   const originalRow = '| `AGENT_LARK_DEFAULT_TITLE` | Fallback reply title (default 通知). |';
   {
     const root = makeValidRoot(t);
-    replaceAll(
-      root,
-      'README.md',
-      originalRow,
-      'not a table row | `AGENT_LARK_DEFAULT_TITLE` | 通知',
-    );
+    replaceAll(root, 'README.md', originalRow, 'not a table row | `AGENT_LARK_DEFAULT_TITLE` | 通知');
     expectExactRules(t, root, ['R2_CONFIG_TABLE']);
   }
   {
@@ -1415,12 +1365,7 @@ test('R2 README preservation: AGENT_LARK_DEFAULT_TITLE row must be a real, unfen
   }
   {
     const root = makeValidRoot(t);
-    replaceAll(
-      root,
-      'README.md',
-      originalRow,
-      '| `AGENT_LARK_DEFAULT_TITLE` | Fallback reply title (default none). |',
-    );
+    replaceAll(root, 'README.md', originalRow, '| `AGENT_LARK_DEFAULT_TITLE` | Fallback reply title (default none). |');
     expectExactRules(t, root, ['R2_CONFIG_TABLE']);
   }
   {
@@ -1433,20 +1378,12 @@ test('R2 README preservation: AGENT_LARK_DEFAULT_TITLE row must be a real, unfen
 test('R4: a home-directory path and independent forbidden or secret markers on the same line all report', (t) => {
   {
     const root = makeValidRoot(t);
-    append(
-      root,
-      'README.md',
-      `path: ${HOME_PREFIX}example/agent-lark-ui.env marker: ${FORBIDDEN_MARKERS[0]}`,
-    );
+    append(root, 'README.md', `path: ${HOME_PREFIX}example/agent-lark-ui.env marker: ${FORBIDDEN_MARKERS[0]}`);
     expectExactRules(t, root, ['R4_FORBIDDEN', 'R4_HOME_PATH']);
   }
   {
     const root = makeValidRoot(t);
-    append(
-      root,
-      'docs/QUICKSTART.md',
-      `path: ${HOME_PREFIX}example/agent-lark-ui.env token: Bearer ${'b'.repeat(24)}`,
-    );
+    append(root, 'docs/QUICKSTART.md', `path: ${HOME_PREFIX}example/agent-lark-ui.env token: Bearer ${'b'.repeat(24)}`);
     expectExactRules(t, root, ['R4_HOME_PATH', 'R4_SECRET']);
   }
 });
@@ -1479,14 +1416,9 @@ test('P1: the AGENT-ONBOARDING dry-run command includes a self-contained --reque
   assert.match(doc, /agent-lark-send --request - --dry-run --json <<'JSON'/);
 
   const matches = [
-    ...doc.matchAll(
-      /agent-lark-send --request - --dry-run --json <<'JSON'\r?\n\s*(\{[^\r\n]+\})\r?\n\s*JSON/g,
-    ),
+    ...doc.matchAll(/agent-lark-send --request - --dry-run --json <<'JSON'\r?\n\s*(\{[^\r\n]+\})\r?\n\s*JSON/g),
   ];
-  assert.ok(
-    matches.length >= 2,
-    'AGENT-ONBOARDING must include runnable dry-run request heredocs in both prompts',
-  );
+  assert.ok(matches.length >= 2, 'AGENT-ONBOARDING must include runnable dry-run request heredocs in both prompts');
   assert.match(
     doc,
     /AGENT_ENV_FILE=\/absolute\/path\/to\/agent-lark-ui\.env agent-lark-send --request - --chat-id oc_example_chat_001 --json <<'JSON'/,

@@ -68,7 +68,7 @@ test('resolveEnvFilePath prefers explicit path and rejects missing explicit file
   assert.equal(resolveEnvFilePath({ explicitPath: envFile, env: {} }), envFile);
   assert.throws(
     () => resolveEnvFilePath({ explicitPath: path.join(dir, 'missing.env'), env: {} }),
-    (error) => error instanceof ConfigError && /not found/.test(error.message),
+    /** @type {(error: any) => any} */ ((error) => error instanceof ConfigError && /not found/.test(error.message)),
   );
 });
 
@@ -199,61 +199,52 @@ ALLOWED_CHAT_IDS=oc_chat_1, oc_chat_2
 test('loadConfig fails closed on missing or invalid required values', (t) => {
   const dir = tempDir(t);
 
-  const missingAppId = writeEnv(
-    dir,
-    'LARK_APP_SECRET=s\nAGENT_WEBHOOK_URL=https://x.example/hook\n',
-  );
+  const missingAppId = writeEnv(dir, 'LARK_APP_SECRET=s\nAGENT_WEBHOOK_URL=https://x.example/hook\n');
   assert.throws(
     () => loadConfig({ env: {}, envFile: missingAppId }),
-    (error) =>
-      error instanceof ConfigError &&
-      /LARK_APP_ID|FEISHU_APP_ID/.test(error.message),
+    /** @type {(error: any) => any} */ (
+      (error) => error instanceof ConfigError && /LARK_APP_ID|FEISHU_APP_ID/.test(error.message)
+    ),
   );
 
-  const missingSecret = writeEnv(
-    dir,
-    'LARK_APP_ID=cli_x\nAGENT_WEBHOOK_URL=https://x.example/hook\n',
-  );
+  const missingSecret = writeEnv(dir, 'LARK_APP_ID=cli_x\nAGENT_WEBHOOK_URL=https://x.example/hook\n');
   assert.throws(
     () => loadConfig({ env: {}, envFile: missingSecret }),
-    (error) =>
-      error instanceof ConfigError &&
-      /LARK_APP_SECRET|FEISHU_APP_SECRET/.test(error.message),
+    /** @type {(error: any) => any} */ (
+      (error) => error instanceof ConfigError && /LARK_APP_SECRET|FEISHU_APP_SECRET/.test(error.message)
+    ),
   );
 
   const missingWebhook = writeEnv(dir, 'LARK_APP_ID=cli_x\nLARK_APP_SECRET=s\n');
   assert.throws(
     () => loadConfig({ env: {}, envFile: missingWebhook }),
-    (error) => error instanceof ConfigError && /AGENT_WEBHOOK_URL/.test(error.message),
+    /** @type {(error: any) => any} */ (
+      (error) => error instanceof ConfigError && /AGENT_WEBHOOK_URL/.test(error.message)
+    ),
   );
 
-  const malformedWebhook = writeEnv(
-    dir,
-    'LARK_APP_ID=cli_x\nLARK_APP_SECRET=s\nAGENT_WEBHOOK_URL=not-a-url\n',
-  );
+  const malformedWebhook = writeEnv(dir, 'LARK_APP_ID=cli_x\nLARK_APP_SECRET=s\nAGENT_WEBHOOK_URL=not-a-url\n');
   assert.throws(
     () => loadConfig({ env: {}, envFile: malformedWebhook }),
-    (error) => error instanceof ConfigError && /valid absolute URL/.test(error.message),
+    /** @type {(error: any) => any} */ (
+      (error) => error instanceof ConfigError && /valid absolute URL/.test(error.message)
+    ),
   );
 
-  const wrongProtocol = writeEnv(
-    dir,
-    'LARK_APP_ID=cli_x\nLARK_APP_SECRET=s\nAGENT_WEBHOOK_URL=ftp://x.example/hook\n',
-  );
+  const wrongProtocol = writeEnv(dir, 'LARK_APP_ID=cli_x\nLARK_APP_SECRET=s\nAGENT_WEBHOOK_URL=ftp://x.example/hook\n');
   assert.throws(
     () => loadConfig({ env: {}, envFile: wrongProtocol }),
-    (error) =>
-      error instanceof ConfigError && /http:\/\/ or https:\/\//.test(error.message),
+    /** @type {(error: any) => any} */ (
+      (error) => error instanceof ConfigError && /http:\/\/ or https:\/\//.test(error.message)
+    ),
   );
 
-  const badFormat = writeEnv(
-    dir,
-    `${BASE_ENV}AGENT_WEBHOOK_FORMAT=unknown\n`,
-  );
+  const badFormat = writeEnv(dir, `${BASE_ENV}AGENT_WEBHOOK_FORMAT=unknown\n`);
   assert.throws(
     () => loadConfig({ env: {}, envFile: badFormat }),
-    (error) =>
-      error instanceof ConfigError && /AGENT_WEBHOOK_FORMAT must be one of/.test(error.message),
+    /** @type {(error: any) => any} */ (
+      (error) => error instanceof ConfigError && /AGENT_WEBHOOK_FORMAT must be one of/.test(error.message)
+    ),
   );
 });
 
@@ -275,7 +266,7 @@ test('config errors never include the secret or full webhook URL', (t) => {
 
 test('AGENT_GROUP_REQUIRE_MENTION parsing fails closed', (t) => {
   const dir = tempDir(t);
-  const cases = [
+  const cases = /** @type {any[]} */ ([
     ['', true],
     ['true', true],
     ['TRUE', true],
@@ -285,13 +276,10 @@ test('AGENT_GROUP_REQUIRE_MENTION parsing fails closed', (t) => {
     ['no', false],
     ['off', false],
     ['unexpected', true],
-  ];
+  ]);
 
   for (const [value, expected] of cases) {
-    const envFile = writeEnv(
-      dir,
-      `${BASE_ENV}AGENT_GROUP_REQUIRE_MENTION=${value}\n`,
-    );
+    const envFile = writeEnv(dir, `${BASE_ENV}AGENT_GROUP_REQUIRE_MENTION=${value}\n`);
     const config = loadConfig({ env: {}, envFile });
     assert.equal(config.groupRequireMention, expected, `value=${value}`);
   }
@@ -299,10 +287,7 @@ test('AGENT_GROUP_REQUIRE_MENTION parsing fails closed', (t) => {
 
 test('LOG_LEVEL and ack emoji are validated/normalized', (t) => {
   const dir = tempDir(t);
-  const envFile = writeEnv(
-    dir,
-    `${BASE_ENV}AGENT_ACK_EMOJI= OnIt \nLOG_LEVEL= DEBUG \nAGENT_ENV_FILE=/tmp/ignored\n`,
-  );
+  const envFile = writeEnv(dir, `${BASE_ENV}AGENT_ACK_EMOJI= OnIt \nLOG_LEVEL= DEBUG \nAGENT_ENV_FILE=/tmp/ignored\n`);
   const config = loadConfig({ env: {}, envFile });
   assert.equal(config.ackEmoji, 'OnIt');
   assert.equal(config.logLevel, 'debug');
@@ -310,8 +295,9 @@ test('LOG_LEVEL and ack emoji are validated/normalized', (t) => {
   const badLog = writeEnv(dir, `${BASE_ENV}LOG_LEVEL=verbose\n`);
   assert.throws(
     () => loadConfig({ env: {}, envFile: badLog }),
-    (error) =>
-      error instanceof ConfigError && /LOG_LEVEL must be one of/.test(error.message),
+    /** @type {(error: any) => any} */ (
+      (error) => error instanceof ConfigError && /LOG_LEVEL must be one of/.test(error.message)
+    ),
   );
 });
 
@@ -373,7 +359,7 @@ test('reaction emoji defaults, opt-outs and fail-closed validation', (t) => {
     for (const key of ['FEISHU_ACK_EMOJI', 'FEISHU_DONE_EMOJI']) {
       assert.throws(
         () => loadConfig({ env: { [key]: invalid }, envFile }),
-        (error) => error instanceof ConfigError,
+        /** @type {(error: any) => any} */ ((error) => error instanceof ConfigError),
         `${key}=${JSON.stringify(invalid)}`,
       );
     }
@@ -455,16 +441,16 @@ test('media configuration accepts legacy MEDIA_* names and rejects invalid numbe
   assert.equal(legacy.mediaTtlMs, 120000);
   assert.equal(legacy.mediaMaxFiles, 3);
 
-  for (const [key, value] of [
+  for (const [key, value] of /** @type {any[]} */ ([
     ['AGENT_MEDIA_MAX_BYTES', '0'],
     ['AGENT_MEDIA_MAX_BYTES', 'abc'],
     ['AGENT_MEDIA_TTL_MS', '-5'],
     ['AGENT_MEDIA_MAX_FILES', '1.5'],
     ['AGENT_MEDIA_UPLOAD_MAX_BYTES', 'nope'],
-  ]) {
+  ])) {
     assert.throws(
       () => loadConfig({ env: { [key]: value }, envFile }),
-      (error) => error instanceof ConfigError,
+      /** @type {(error: any) => any} */ ((error) => error instanceof ConfigError),
       `${key}=${value}`,
     );
   }
@@ -495,7 +481,9 @@ test('resolveReactionEmoji requires strings and rejects control characters befor
   for (const invalid of [123, 0, true, false, {}, [], ['DONE'], Symbol('DONE')]) {
     assert.throws(
       () => resolveReactionEmoji(invalid, 'OnIt'),
-      (error) => error instanceof ConfigError && /must be a string/.test(error.message),
+      /** @type {(error: any) => any} */ (
+        (error) => error instanceof ConfigError && /must be a string/.test(error.message)
+      ),
       `value=${String(invalid)}`,
     );
   }
@@ -503,7 +491,9 @@ test('resolveReactionEmoji requires strings and rejects control characters befor
   for (const control of ['DONE\n', 'DONE\r', '\tDONE', 'DO\u0000NE', 'DONE\u0007', 'DONE\u007f', 'none\n']) {
     assert.throws(
       () => resolveReactionEmoji(control, 'OnIt'),
-      (error) => error instanceof ConfigError && /control characters/.test(error.message),
+      /** @type {(error: any) => any} */ (
+        (error) => error instanceof ConfigError && /control characters/.test(error.message)
+      ),
       `value=${JSON.stringify(control)}`,
     );
   }
@@ -517,12 +507,12 @@ test('WEBHOOK_MAX_RETRIES defaults to 2 and accepts integers 0..5', (t) => {
   assert.equal(defaults.webhookMaxRetries, 2);
   assert.equal(describeConfig(defaults).webhook_max_retries, 2);
 
-  for (const [raw, expected] of [
+  for (const [raw, expected] of /** @type {any[]} */ ([
     ['0', 0],
     ['1', 1],
     ['2', 2],
     ['5', 5],
-  ]) {
+  ])) {
     const config = loadConfig({
       env: { WEBHOOK_MAX_RETRIES: raw },
       envFile,
@@ -538,27 +528,12 @@ test('WEBHOOK_MAX_RETRIES rejects invalid, negative, excessive and whitespace-pa
   const dir = tempDir(t);
   const envFile = writeEnv(dir, BASE_ENV);
 
-  for (const raw of [
-    '-1',
-    '6',
-    '100',
-    'abc',
-    '1.5',
-    '2x',
-    '+2',
-    '1e2',
-    '   ',
-    '\t',
-    ' 2 ',
-    '2 ',
-    ' 2',
-    '02',
-    '2\n',
-  ]) {
+  for (const raw of ['-1', '6', '100', 'abc', '1.5', '2x', '+2', '1e2', '   ', '\t', ' 2 ', '2 ', ' 2', '02', '2\n']) {
     assert.throws(
       () => loadConfig({ env: { WEBHOOK_MAX_RETRIES: raw }, envFile }),
-      (error) =>
-        error instanceof ConfigError && /WEBHOOK_MAX_RETRIES/.test(error.message),
+      /** @type {(error: any) => any} */ (
+        (error) => error instanceof ConfigError && /WEBHOOK_MAX_RETRIES/.test(error.message)
+      ),
       `WEBHOOK_MAX_RETRIES=${JSON.stringify(raw)}`,
     );
   }
@@ -571,25 +546,17 @@ test('WEBHOOK_MAX_RETRIES rejects invalid, negative, excessive and whitespace-pa
     const file = writeEnv(dir, fileContents);
     assert.throws(
       () => loadConfig({ env: {}, envFile: file }),
-      (error) =>
-        error instanceof ConfigError && /WEBHOOK_MAX_RETRIES/.test(error.message),
+      /** @type {(error: any) => any} */ (
+        (error) => error instanceof ConfigError && /WEBHOOK_MAX_RETRIES/.test(error.message)
+      ),
       JSON.stringify(fileContents),
     );
   }
 
   const blankFile = writeEnv(dir, `${BASE_ENV}WEBHOOK_MAX_RETRIES=\n`);
-  assert.equal(
-    loadConfig({ env: {}, envFile: blankFile }).webhookMaxRetries,
-    2,
-  );
-  const commentedFile = writeEnv(
-    dir,
-    `${BASE_ENV}WEBHOOK_MAX_RETRIES=3 # retries\n`,
-  );
-  assert.equal(
-    loadConfig({ env: {}, envFile: commentedFile }).webhookMaxRetries,
-    3,
-  );
+  assert.equal(loadConfig({ env: {}, envFile: blankFile }).webhookMaxRetries, 2);
+  const commentedFile = writeEnv(dir, `${BASE_ENV}WEBHOOK_MAX_RETRIES=3 # retries\n`);
+  assert.equal(loadConfig({ env: {}, envFile: commentedFile }).webhookMaxRetries, 3);
 });
 
 test('S1-T5: outboxPath / auditPath are strictly opt-in and default to null', (t) => {
@@ -668,7 +635,7 @@ test('UX-003: merge_forward expansion bounds default to safe values and are conf
         env: { AGENT_MERGE_FORWARD_MAX_DEPTH: 'deep' },
         envFile,
       }),
-    (error) => error instanceof ConfigError,
+    /** @type {(error: any) => any} */ ((error) => error instanceof ConfigError),
   );
 });
 
@@ -692,7 +659,7 @@ test('UX-003: AGENT_MERGE_FORWARD_TIMEOUT_MS defaults to 10000 and is configurab
         env: { AGENT_MERGE_FORWARD_TIMEOUT_MS: 'fast' },
         envFile,
       }),
-    (error) => error instanceof ConfigError,
+    /** @type {(error: any) => any} */ ((error) => error instanceof ConfigError),
   );
 });
 
@@ -784,7 +751,7 @@ test('S1-T2: sweep bootstrap and max-pages boundaries', (t) => {
   assert.equal(custom.inboundSweepBootstrapMs, 3_600_000);
   assert.equal(custom.inboundSweepMaxPages, 3);
 
-  for (const [key, value] of [
+  for (const [key, value] of /** @type {any[]} */ ([
     ['AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS', 'fast'],
     ['AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS', '-1'],
     ['AGENT_LARK_INBOUND_SWEEP_BOOTSTRAP_MS', ' 1000 '],
@@ -794,14 +761,14 @@ test('S1-T2: sweep bootstrap and max-pages boundaries', (t) => {
     ['AGENT_LARK_INBOUND_GC_MS', '-1'],
     ['AGENT_LARK_INBOUND_GC_MS', 'fast'],
     ['AGENT_LARK_INBOUND_GC_MS', ' 300000 '],
-  ]) {
+  ])) {
     assert.throws(
       () =>
         loadConfig({
           env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxPath, [key]: value },
           envFile,
         }),
-      (error) => error instanceof ConfigError,
+      /** @type {(error: any) => any} */ ((error) => error instanceof ConfigError),
       `${key}=${JSON.stringify(value)}`,
     );
   }
@@ -867,9 +834,11 @@ test('S1-T2: requireCredentials:false allows zero-credential local inbox config 
   assert.equal(blank.inboundInboxDir, null);
   assert.throws(
     () => createConfiguredInbox(blank, { ensure: false, scrubber: (text) => String(text) }),
-    (error) =>
-      error?.code === 'INBOX_NOT_CONFIGURED' &&
-      error.message === 'INBOX_NOT_CONFIGURED: AGENT_LARK_INBOUND_INBOX_DIR is not set.',
+    /** @type {(error: any) => any} */ (
+      (error) =>
+        error?.code === 'INBOX_NOT_CONFIGURED' &&
+        error.message === 'INBOX_NOT_CONFIGURED: AGENT_LARK_INBOUND_INBOX_DIR is not set.'
+    ),
   );
 
   // Default remains fail-closed: required credentials still error.
@@ -880,7 +849,7 @@ test('S1-T2: requireCredentials:false allows zero-credential local inbox config 
         envFile: emptyEnvFile,
         requireWebhook: false,
       }),
-    (error) => error instanceof ConfigError && /LARK_APP_ID/.test(error.message),
+    /** @type {(error: any) => any} */ ((error) => error instanceof ConfigError && /LARK_APP_ID/.test(error.message)),
   );
   assert.throws(
     () =>
@@ -890,7 +859,7 @@ test('S1-T2: requireCredentials:false allows zero-credential local inbox config 
         requireWebhook: false,
         requireCredentials: true,
       }),
-    (error) => error instanceof ConfigError && /LARK_APP_ID/.test(error.message),
+    /** @type {(error: any) => any} */ ((error) => error instanceof ConfigError && /LARK_APP_ID/.test(error.message)),
   );
   assert.throws(
     () =>
@@ -899,7 +868,9 @@ test('S1-T2: requireCredentials:false allows zero-credential local inbox config 
         envFile: emptyEnvFile,
         requireWebhook: false,
       }),
-    (error) => error instanceof ConfigError && /LARK_APP_SECRET/.test(error.message),
+    /** @type {(error: any) => any} */ (
+      (error) => error instanceof ConfigError && /LARK_APP_SECRET/.test(error.message)
+    ),
   );
 });
 
@@ -928,11 +899,11 @@ test('outboxDrainMs and outboxCompactMs expose safe defaults while keeping outbo
 
   assert.throws(
     () => loadConfig({ env: { AGENT_OUTBOX_DRAIN_MS: '-1' }, envFile }),
-    (error) => error instanceof ConfigError,
+    /** @type {(error: any) => any} */ ((error) => error instanceof ConfigError),
   );
   assert.throws(
     () => loadConfig({ env: { AGENT_OUTBOX_COMPACT_MS: 'abc' }, envFile }),
-    (error) => error instanceof ConfigError,
+    /** @type {(error: any) => any} */ ((error) => error instanceof ConfigError),
   );
 });
 
@@ -969,12 +940,15 @@ test('loadConfig parses Feishu API and media stream timeouts with defaults, alia
   for (const bad of ['0', '-5', 'abc', '1.5']) {
     assert.throws(
       () => loadConfig({ env: { FEISHU_API_TIMEOUT_MS: bad }, envFile }),
-      (error) => error instanceof ConfigError && /FEISHU_API_TIMEOUT_MS/.test(error.message),
+      /** @type {(error: any) => any} */ (
+        (error) => error instanceof ConfigError && /FEISHU_API_TIMEOUT_MS/.test(error.message)
+      ),
     );
     assert.throws(
       () => loadConfig({ env: { AGENT_MEDIA_STREAM_TIMEOUT_MS: bad }, envFile }),
-      (error) =>
-        error instanceof ConfigError && /AGENT_MEDIA_STREAM_TIMEOUT_MS/.test(error.message),
+      /** @type {(error: any) => any} */ (
+        (error) => error instanceof ConfigError && /AGENT_MEDIA_STREAM_TIMEOUT_MS/.test(error.message)
+      ),
     );
   }
 });
@@ -1103,11 +1077,10 @@ test('AGENT_LARK_INBOUND_SWEEP_CONCURRENCY defaults to 4 when inbox enabled, nul
           },
           envFile,
         }),
-      (error) =>
-        error instanceof ConfigError &&
-        /AGENT_LARK_INBOUND_SWEEP_CONCURRENCY/.test(error.message),
+      /** @type {(error: any) => any} */ (
+        (error) => error instanceof ConfigError && /AGENT_LARK_INBOUND_SWEEP_CONCURRENCY/.test(error.message)
+      ),
       `AGENT_LARK_INBOUND_SWEEP_CONCURRENCY=${invalid}`,
     );
   }
 });
-

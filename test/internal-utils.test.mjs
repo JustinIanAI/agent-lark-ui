@@ -2,24 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as publicApi from '../src/index.mjs';
-import {
-  checkString,
-  deepFreeze,
-  isHttpUrl,
-  isPlainObject,
-  issue,
-  sha256Hex,
-} from '../src/internal/utils.mjs';
+import { checkString, deepFreeze, isHttpUrl, isPlainObject, issue, sha256Hex } from '../src/internal/utils.mjs';
 
 test('src/internal/utils.mjs helpers are private and not re-exported from src/index.mjs', () => {
-  for (const name of [
-    'isPlainObject',
-    'deepFreeze',
-    'isHttpUrl',
-    'issue',
-    'checkString',
-    'sha256Hex',
-  ]) {
+  for (const name of ['isPlainObject', 'deepFreeze', 'isHttpUrl', 'issue', 'checkString', 'sha256Hex']) {
     assert.equal(
       Object.prototype.hasOwnProperty.call(publicApi, name),
       false,
@@ -180,16 +166,12 @@ test('checkString validates type, blankness, allowEmpty, max length, and control
   // Non-string
   const typeErrors = [];
   assert.equal(checkString(typeErrors, 42, '$.title'), false);
-  assert.deepEqual(typeErrors, [
-    { code: 'INVALID_TYPE', path: '$.title', message: 'must be a string' },
-  ]);
+  assert.deepEqual(typeErrors, [{ code: 'INVALID_TYPE', path: '$.title', message: 'must be a string' }]);
 
   // Blank rejected by default, accepted when allowEmpty: true
   const blankErrors = [];
   assert.equal(checkString(blankErrors, '   ', '$.title'), false);
-  assert.deepEqual(blankErrors, [
-    { code: 'INVALID_CONTENT', path: '$.title', message: 'must not be blank' },
-  ]);
+  assert.deepEqual(blankErrors, [{ code: 'INVALID_CONTENT', path: '$.title', message: 'must not be blank' }]);
   const emptyOkErrors = [];
   assert.equal(checkString(emptyOkErrors, '', '$.title', { allowEmpty: true }), true);
   assert.deepEqual(emptyOkErrors, []);
@@ -198,9 +180,7 @@ test('checkString validates type, blankness, allowEmpty, max length, and control
   const lenErrors = [];
   assert.equal(checkString(lenErrors, '12345', '$.title', { max: 5 }), true);
   assert.equal(checkString(lenErrors, '123456', '$.title', { max: 5 }), false);
-  assert.deepEqual(lenErrors, [
-    { code: 'INVALID_LENGTH', path: '$.title', message: 'must be at most 5 characters' },
-  ]);
+  assert.deepEqual(lenErrors, [{ code: 'INVALID_LENGTH', path: '$.title', message: 'must be at most 5 characters' }]);
 
   // Control characters (\x00, \x08, \x1f, \x7f)
   for (const ch of ['\u0000', '\u0008', '\u000b', '\u000c', '\u001f', '\u007f', '\u009f']) {
@@ -217,18 +197,9 @@ test('checkString validates type, blankness, allowEmpty, max length, and control
 });
 
 test('sha256Hex computes UTF-8 SHA-256 hex digest and coerces non-strings via String(value)', () => {
-  assert.equal(
-    sha256Hex(''),
-    'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-  );
-  assert.equal(
-    sha256Hex('abc'),
-    'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
-  );
+  assert.equal(sha256Hex(''), 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+  assert.equal(sha256Hex('abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
   assert.equal(sha256Hex(12345), sha256Hex('12345'));
   assert.equal(sha256Hex(null), sha256Hex('null'));
-  assert.equal(
-    sha256Hex('飞书'),
-    '7e4419d1de2510947e6b7674779a2c8048f9d1cb749877606ab7fa9b3adbb1fc',
-  );
+  assert.equal(sha256Hex('飞书'), '7e4419d1de2510947e6b7674779a2c8048f9d1cb749877606ab7fa9b3adbb1fc');
 });

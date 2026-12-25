@@ -110,7 +110,7 @@ test('inbox CLI: help/usage exit 0 and bad invocations exit 2 with no stdout', a
 
 test('inbox CLI pull: --peek/--claim conflict, --chat-id and mode-dependent --limit validation', async (t) => {
   const cwd = tempDir(t);
-  const cases = [
+  const cases = /** @type {any[]} */ ([
     [['pull', '--peek', '--claim'], /mutually exclusive/],
     [['pull', '--chat-id'], /requires a value/],
     [['pull', '--chat-id='], /requires a value/],
@@ -127,7 +127,7 @@ test('inbox CLI pull: --peek/--claim conflict, --chat-id and mode-dependent --li
     [['pull', '--claim', '--limit', '0'], /between 1 and 50/],
     [['pull', '--claim', '--limit', '51'], /between 1 and 50/],
     [['pull', '--claim', '--limit', '1.2'], /integer/],
-  ];
+  ]);
   for (const [args, pattern] of cases) {
     const result = await run(args, { cwd });
     assert.equal(result.code, 2, args.join(' '));
@@ -145,7 +145,7 @@ test('inbox CLI ack: id parsing/validation exits 2 before config load or writes'
   const missingDir = path.join(cwd, 'never-created');
   const env = { AGENT_LARK_INBOUND_INBOX_DIR: missingDir };
   const tooMany = Array.from({ length: 501 }, (_, i) => `om_${i}`).join(',');
-  const cases = [
+  const cases = /** @type {any[]} */ ([
     [['ack'], /at least one message id/],
     [['ack', '--message-id'], /requires a value/],
     [['ack', '--message-id='], /requires a value/],
@@ -163,7 +163,7 @@ test('inbox CLI ack: id parsing/validation exits 2 before config load or writes'
     [['ack', '--message-id', 'om_1', '--lease-id', 'l1', '--lease-id', 'l2'], /duplicate --lease-id/],
     [['ack', '--message-ids', tooMany], /at most 500/],
     [['ack', '--message-id', 'om_1', '--json', '--json'], null],
-  ];
+  ]);
   for (const [args, pattern] of cases) {
     if (pattern === null) continue;
     const result = await run(args, { cwd, env });
@@ -301,7 +301,10 @@ test('inbox CLI pull --claim: shared lease whole group, sorted chat order, human
   assert.equal(payload.claimed_count, 1);
   const batch = payload.batches[0];
   assert.equal(batch.chat_id, 'oc_1');
-  assert.deepEqual(batch.records.map((rec) => rec.message_id), ['om_c']);
+  assert.deepEqual(
+    batch.records.map((rec) => rec.message_id),
+    ['om_c'],
+  );
   assert.equal(batch.lease_expires_at, t0 + 60_000);
   for (const rec of batch.records) {
     assert.equal(rec.state, 'in_flight');
@@ -318,7 +321,10 @@ test('inbox CLI pull --claim: shared lease whole group, sorted chat order, human
   const secondPayload = JSON.parse(second.stdout);
   assert.equal(secondPayload.claimed_count, 1);
   assert.equal(secondPayload.batches[0].chat_id, 'oc_2');
-  assert.deepEqual(secondPayload.batches[0].records.map((rec) => rec.message_id), ['om_a', 'om_b']);
+  assert.deepEqual(
+    secondPayload.batches[0].records.map((rec) => rec.message_id),
+    ['om_a', 'om_b'],
+  );
   assert.equal(secondPayload.batches[0].lease_expires_at, t0 + 60_000);
   // whole group shares one lease_id / batch_id and deterministic order
   const records = secondPayload.batches[0].records;
@@ -381,29 +387,30 @@ test('inbox CLI ack: lease-fenced in_flight, idempotent repeat, mixed buckets an
   assert.equal(missingPayload.ok, false);
   assert.equal(missingPayload.mode, 'ack');
   assert.deepEqual(missingPayload.in_flight, ['om_inflight']);
-  assert.deepEqual(missingPayload.errors, [
-    { message_id: 'om_inflight', code: 'INBOX_LEASE_REQUIRED' },
-  ]);
+  assert.deepEqual(missingPayload.errors, [{ message_id: 'om_inflight', code: 'INBOX_LEASE_REQUIRED' }]);
   assert.equal(inbox.recordFor('om_inflight').state, 'in_flight');
 
-  const wrongLease = await run(
-    ['ack', '--message-id', 'om_inflight', '--lease-id', 'wrong', '--json'],
-    { cwd, env, now: () => t0 + 10 },
-  );
+  const wrongLease = await run(['ack', '--message-id', 'om_inflight', '--lease-id', 'wrong', '--json'], {
+    cwd,
+    env,
+    now: () => t0 + 10,
+  });
   assert.equal(wrongLease.code, 1);
   assert.match(wrongLease.stdout, /INBOX_LEASE_MISMATCH/);
 
-  const expired = await run(
-    ['ack', '--message-id', 'om_inflight', '--lease-id', lease, '--json'],
-    { cwd, env, now: () => t0 + 60_000 },
-  );
+  const expired = await run(['ack', '--message-id', 'om_inflight', '--lease-id', lease, '--json'], {
+    cwd,
+    env,
+    now: () => t0 + 60_000,
+  });
   assert.equal(expired.code, 1);
   assert.match(expired.stdout, /INBOX_LEASE_EXPIRED/);
 
-  const ok = await run(
-    ['ack', '--message-id', 'om_inflight', '--lease-id', lease, '--json'],
-    { cwd, env, now: () => t0 + 20 },
-  );
+  const ok = await run(['ack', '--message-id', 'om_inflight', '--lease-id', lease, '--json'], {
+    cwd,
+    env,
+    now: () => t0 + 20,
+  });
   assert.equal(ok.code, 0, ok.stderr);
   const okPayload = JSON.parse(ok.stdout);
   assert.equal(okPayload.ok, true);
@@ -412,10 +419,11 @@ test('inbox CLI ack: lease-fenced in_flight, idempotent repeat, mixed buckets an
   assert.equal(inbox.recordFor('om_inflight').state, 'acked');
   assert.equal(inbox.recordFor('om_inflight').acked_at, t0 + 20);
 
-  const repeat = await run(
-    ['ack', '--message-ids', 'om_inflight', '--lease-id', lease, '--json'],
-    { cwd, env, now: () => t0 + 30 },
-  );
+  const repeat = await run(['ack', '--message-ids', 'om_inflight', '--lease-id', lease, '--json'], {
+    cwd,
+    env,
+    now: () => t0 + 30,
+  });
   assert.equal(repeat.code, 0, repeat.stderr);
   const repeatPayload = JSON.parse(repeat.stdout);
   assert.equal(repeatPayload.ok, true);
@@ -456,9 +464,7 @@ test('inbox CLI ack: lease-fenced in_flight, idempotent repeat, mixed buckets an
   assert.deepEqual(mixedPayload.received, ['om_received']);
   assert.deepEqual(mixedPayload.dead_letter, ['om_dead']);
   assert.deepEqual(mixedPayload.unknown, ['om_missing']);
-  assert.deepEqual(mixedPayload.errors, [
-    { message_id: 'om_received', code: 'INBOX_INVALID_TRANSITION' },
-  ]);
+  assert.deepEqual(mixedPayload.errors, [{ message_id: 'om_received', code: 'INBOX_INVALID_TRANSITION' }]);
 
   // Human output
   const humanDir = path.join(cwd, 'human-inbox');
@@ -517,14 +523,7 @@ test('inbox CLI --env-file and unified CLI routing/help forward to inbox', async
   assert.equal(topHelp.code, 0);
   assert.match(topHelp.stdout, /inbox\s+Pull or ACK durable inbound inbox batches/);
 
-  const conflict = await unifiedLeading([
-    '--env-file',
-    envFile,
-    'inbox',
-    'pull',
-    '--env-file',
-    envFile,
-  ]);
+  const conflict = await unifiedLeading(['--env-file', envFile, 'inbox', 'pull', '--env-file', envFile]);
   assert.equal(conflict.code, 2);
   assert.equal(conflict.stdout, '');
   assert.match(conflict.stderr, /agent-lark-ui: duplicate --env-file/);

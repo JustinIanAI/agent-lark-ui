@@ -25,11 +25,7 @@ import {
   FORBIDDEN_KEYS,
   RESERVED_FIELD_NAMES,
 } from '../src/templates/external-loader.mjs';
-import {
-  registerTemplate,
-  getTemplate,
-  listTemplates,
-} from '../src/templates/index.mjs';
+import { registerTemplate, getTemplate, listTemplates } from '../src/templates/index.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const tempDirs = [];
@@ -136,10 +132,7 @@ test('exports locked loader constants', () => {
   assert.equal(TEMPLATE_BASENAME_DIAG_MAX, 80);
   assert.deepEqual(FORBIDDEN_KEYS, ['__proto__', 'constructor', 'prototype']);
   assert.ok(Array.isArray(RESERVED_FIELD_NAMES));
-  assert.equal(
-    EXTERNAL_TEMPLATE_FILENAME_RE.source,
-    '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\.json$',
-  );
+  assert.equal(EXTERNAL_TEMPLATE_FILENAME_RE.source, '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\.json$');
   assert.equal(EXTERNAL_TEMPLATE_FILENAME_RE.test('release-readiness.json'), true);
   assert.equal(EXTERNAL_TEMPLATE_FILENAME_RE.test('.hidden.json'), false);
   assert.equal(EXTERNAL_TEMPLATE_FILENAME_RE.test('a/b.json'), false);
@@ -154,10 +147,22 @@ test('zero configured sources returns empty success without filesystem access', 
     readdirSync: fs.readdirSync,
   };
   let touched = false;
-  fs.lstatSync = () => { touched = true; throw new Error('unexpected'); };
-  fs.openSync = () => { touched = true; throw new Error('unexpected'); };
-  fs.realpathSync = () => { touched = true; throw new Error('unexpected'); };
-  fs.readdirSync = () => { touched = true; throw new Error('unexpected'); };
+  /** @type {any} */ (fs).lstatSync = () => {
+    touched = true;
+    throw new Error('unexpected');
+  };
+  fs.openSync = () => {
+    touched = true;
+    throw new Error('unexpected');
+  };
+  /** @type {any} */ (fs).realpathSync = () => {
+    touched = true;
+    throw new Error('unexpected');
+  };
+  fs.readdirSync = () => {
+    touched = true;
+    throw new Error('unexpected');
+  };
   try {
     const result = loadExternalTemplates({});
     assert.deepEqual(result, {
@@ -206,9 +211,15 @@ test('directory loads matching regular files sorted and ignores non-matching ent
   const result = loadExternalTemplates({ dir });
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.deepEqual(result.sources, { file_count: 0, dir_count: 2 });
-  assert.deepEqual(result.templates.map((t) => t.name), ['alpha-template', 'zeta-template']);
+  assert.deepEqual(
+    result.templates.map((t) => t.name),
+    ['alpha-template', 'zeta-template'],
+  );
   const again = loadExternalTemplates({ dir });
-  assert.deepEqual(again.templates.map((t) => t.name), ['alpha-template', 'zeta-template']);
+  assert.deepEqual(
+    again.templates.map((t) => t.name),
+    ['alpha-template', 'zeta-template'],
+  );
 });
 
 test('directory empty or only non-matching entries fails TEMPLATE_DIR_EMPTY', () => {
@@ -233,7 +244,10 @@ test('both explicit file and dir process file first then dir and count both', ()
   const result = loadExternalTemplates({ file, dir: templatesDir });
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.deepEqual(result.sources, { file_count: 1, dir_count: 2 });
-  assert.deepEqual(result.templates.map((t) => t.name), ['a-template', 'b-template', 'single-template']);
+  assert.deepEqual(
+    result.templates.map((t) => t.name),
+    ['a-template', 'b-template', 'single-template'],
+  );
 });
 
 test('env fallback, explicit override, empty env and invalid env handling', () => {
@@ -288,12 +302,12 @@ test('explicit file and dir option validation rejects bad types, empty, controls
   fs.writeFileSync(path.join(outside, 'x.json'), JSON.stringify(definition()));
 
   for (const bad of [123, {}, [], true, '']) {
-    const result = loadExternalTemplates({ file: bad });
+    const result = loadExternalTemplates({ file: /** @type {any} */ (bad) });
     const entry = assertLoaderFailure(result, 'TEMPLATE_PATH_UNSAFE', 'file');
     assert.equal(entry.basename, null);
   }
   for (const bad of [123, {}, [], true, '']) {
-    const result = loadExternalTemplates({ dir: bad });
+    const result = loadExternalTemplates({ dir: /** @type {any} */ (bad) });
     assertLoaderFailure(result, 'TEMPLATE_PATH_UNSAFE', 'dir');
   }
   for (const badPath of [
@@ -390,7 +404,11 @@ test('symlink, symlink loop, directory and hardlink handling', () => {
   const loopDir = makeTempDir();
   fs.symlinkSync(path.join(loopDir, 'b'), path.join(loopDir, 'a'));
   fs.symlinkSync(path.join(loopDir, 'a'), path.join(loopDir, 'b'));
-  assertLoaderFailure(loadExternalTemplates({ dir: loopDir, file: path.join(loopDir, 'a') }), 'TEMPLATE_PATH_UNSAFE', 'file');
+  assertLoaderFailure(
+    loadExternalTemplates({ dir: loopDir, file: path.join(loopDir, 'a') }),
+    'TEMPLATE_PATH_UNSAFE',
+    'file',
+  );
 
   const hardDir = makeTempDir();
   const original = writeTemplate(hardDir, 'original.json');
@@ -571,7 +589,9 @@ test('name collisions with built-ins, custom registry and duplicate external fil
   if (getTemplate(customName) === null) {
     registerTemplate({
       name: customName,
-      compile(input) { return { ok: true, input }; },
+      compile(input) {
+        return { ok: true, input };
+      },
     });
   }
   const customPath = writeTemplate(dir, 'custom.json', definition({ template: customName }));
@@ -632,8 +652,22 @@ test('secrets scrub declarations, examples, schemas, basenames and diagnostics',
     template: 'secret-template',
   });
   def.fields[0].hint = `Hint with ${secret}`;
-  def.fields.push({ name: 'url', type: 'string', required: false, single_line: true, max_length: 500, hint: 'Optional URL.' });
-  def.fields.push({ name: 'clean_url', type: 'string', required: false, single_line: true, max_length: 500, hint: 'Optional clean URL.' });
+  def.fields.push({
+    name: 'url',
+    type: 'string',
+    required: false,
+    single_line: true,
+    max_length: 500,
+    hint: 'Optional URL.',
+  });
+  def.fields.push({
+    name: 'clean_url',
+    type: 'string',
+    required: false,
+    single_line: true,
+    max_length: 500,
+    hint: 'Optional clean URL.',
+  });
   def.minimal_example.service = `svc-${secret}`;
   def.minimal_example.release_summary = `Summary ${secret} https://example.com/ok#stable token=literal-secret`;
   def.minimal_example.url = 'https://example.com/private#token=literal-secret';
@@ -736,7 +770,7 @@ test('source audit and fd-only bounded read contract', () => {
     opens.push({ target, flags });
     return originalOpen.call(fs, target, flags, ...rest);
   };
-  fs.readSync = function patchedRead(fd, buffer, offset, length, position) {
+  /** @type {any} */ (fs).readSync = function patchedRead(fd, buffer, offset, length, position) {
     reads.push({ fd, offset, length, position });
     return originalRead.call(fs, fd, buffer, offset, length, position);
   };

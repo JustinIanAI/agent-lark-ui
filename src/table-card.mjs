@@ -22,29 +22,15 @@
  */
 
 import { buildImageElement, measureVisualWidth } from './card-primitives.mjs';
-import {
-  FEISHU_CARD_V2_PROFILE,
-  resolveTableProfile,
-} from './im-capability.mjs';
+import { FEISHU_CARD_V2_PROFILE, resolveTableProfile } from './im-capability.mjs';
 import { checkString, isPlainObject, issue } from './internal/utils.mjs';
 
 // R2 P2-1: the built-in profile is the single source of these limits —
 // exported as derived views for back-compat, never as independent constants.
 export const NATIVE_TABLE_MAX_COLUMNS = FEISHU_CARD_V2_PROFILE.native_table_max_columns;
 export const NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH = FEISHU_CARD_V2_PROFILE.native_table_max_cell_visual_width;
-export const TABLE_MODES = Object.freeze([
-  'auto',
-  'native_table',
-  'kv_cards',
-  'wide_fallback',
-]);
-export const TABLE_DATA_TYPES = Object.freeze([
-  'text',
-  'lark_md',
-  'number',
-  'markdown',
-  'options',
-]);
+export const TABLE_MODES = Object.freeze(['auto', 'native_table', 'kv_cards', 'wide_fallback']);
+export const TABLE_DATA_TYPES = Object.freeze(['text', 'lark_md', 'number', 'markdown', 'options']);
 export const TABLE_ROW_HEIGHTS = Object.freeze(['low', 'middle', 'high', 'auto']);
 export const TABLE_ROW_HEIGHT_ALIASES = Object.freeze({ medium: 'middle' });
 export const ROW_HEIGHT_PX_RE = /^(?:3[2-9]|[4-9]\d|1[01]\d|12[0-4])px$/;
@@ -72,15 +58,12 @@ const MAX_PAGE_SIZE = DEFAULT_TABLE_PROFILE_DEFAULTS.pagination.max_page_size;
 export const DEFAULT_ROW_HEIGHT = 'auto';
 export const DEFAULT_ROW_MAX_HEIGHT = DEFAULT_TABLE_PROFILE_DEFAULTS.row_max_height;
 export const ROW_MAX_HEIGHT_RE = /^(?:3[2-9]|[4-9]\d|[1-9]\d{2})px$/;
-export const ROW_HEIGHT_PX_ERROR =
-  'must match ^(?:3[2-9]|[4-9]\\d|[1-9]\\d{2})px$ (32px..999px)';
+export const ROW_HEIGHT_PX_ERROR = 'must match ^(?:3[2-9]|[4-9]\\d|[1-9]\\d{2})px$ (32px..999px)';
 
 export function isValidRowHeight(value) {
   return (
     typeof value === 'string' &&
-    (TABLE_ROW_HEIGHTS.includes(value) ||
-      value === 'medium' ||
-      ROW_HEIGHT_PX_RE.test(value))
+    (TABLE_ROW_HEIGHTS.includes(value) || value === 'medium' || ROW_HEIGHT_PX_RE.test(value))
   );
 }
 
@@ -111,16 +94,11 @@ const TABLE_FIELDS = Object.freeze([
   'mode',
   'wide_image',
 ]);
-const COLUMN_FIELDS = Object.freeze([
-  'name',
-  'display_name',
-  'data_type',
-  'width',
-  'horizontal_align',
-]);
+const COLUMN_FIELDS = Object.freeze(['name', 'display_name', 'data_type', 'width', 'horizontal_align']);
 const PILL_FIELDS = Object.freeze(['text', 'color']);
 const WIDE_IMAGE_FIELDS = Object.freeze(['img_key', 'alt']);
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 const IMAGE_KEY_RE = /^img_[A-Za-z0-9._-]{1,252}$/;
 
@@ -144,11 +122,7 @@ export class TableSpecError extends Error {
    * @param {{code: string, path: string, message: string}[]} errors
    */
   constructor(errors) {
-    super(
-      `TableSpec validation failed: ${errors
-        .map((entry) => `${entry.code}@${entry.path}`)
-        .join(', ')}`,
-    );
+    super(`TableSpec validation failed: ${errors.map((entry) => `${entry.code}@${entry.path}`).join(', ')}`);
     this.name = 'TableSpecError';
     this.errors = errors;
   }
@@ -161,13 +135,7 @@ function validateWideImage(errors, value) {
   }
   for (const key of Object.keys(value)) {
     if (!WIDE_IMAGE_FIELDS.includes(key)) {
-      errors.push(
-        issue(
-          'UNKNOWN_FIELD',
-          `$.wide_image.${key}`,
-          'is not part of TableSpec.wide_image',
-        ),
-      );
+      errors.push(issue('UNKNOWN_FIELD', `$.wide_image.${key}`, 'is not part of TableSpec.wide_image'));
     }
   }
   const entry = {};
@@ -177,10 +145,7 @@ function validateWideImage(errors, value) {
     const valid = checkString(errors, value.img_key, '$.wide_image.img_key', {
       max: MAX_IMAGE_KEY_LENGTH,
     });
-    if (
-      valid &&
-      (!IMAGE_KEY_RE.test(value.img_key) || value.img_key.includes('..'))
-    ) {
+    if (valid && (!IMAGE_KEY_RE.test(value.img_key) || value.img_key.includes('..'))) {
       errors.push(
         issue(
           'INVALID_IMAGE_KEY',
@@ -211,9 +176,7 @@ function normalizePill(errors, value, path) {
   }
   for (const key of Object.keys(value)) {
     if (!PILL_FIELDS.includes(key)) {
-      errors.push(
-        issue('UNKNOWN_FIELD', `${path}.${key}`, 'is not part of an option pill'),
-      );
+      errors.push(issue('UNKNOWN_FIELD', `${path}.${key}`, 'is not part of an option pill'));
     }
   }
   let text;
@@ -226,17 +189,9 @@ function normalizePill(errors, value, path) {
     if (trimmed === '') {
       errors.push(issue('INVALID_CONTENT', `${path}.text`, 'must not be blank'));
     } else if (trimmed.length > MAX_PILL_TEXT_LENGTH) {
-      errors.push(
-        issue(
-          'INVALID_LENGTH',
-          `${path}.text`,
-          `must be at most ${MAX_PILL_TEXT_LENGTH} characters`,
-        ),
-      );
+      errors.push(issue('INVALID_LENGTH', `${path}.text`, `must be at most ${MAX_PILL_TEXT_LENGTH} characters`));
     } else if (CONTROL_CHAR_RE.test(trimmed)) {
-      errors.push(
-        issue('INVALID_CONTENT', `${path}.text`, 'must not contain control characters'),
-      );
+      errors.push(issue('INVALID_CONTENT', `${path}.text`, 'must not contain control characters'));
     } else {
       text = trimmed;
     }
@@ -244,13 +199,7 @@ function normalizePill(errors, value, path) {
   let color = DEFAULT_OPTION_COLOR;
   if (value.color !== undefined) {
     if (typeof value.color !== 'string' || !TABLE_OPTION_COLORS.includes(value.color)) {
-      errors.push(
-        issue(
-          'INVALID_OPTION_COLOR',
-          `${path}.color`,
-          `must be one of ${TABLE_OPTION_COLORS.join(', ')}`,
-        ),
-      );
+      errors.push(issue('INVALID_OPTION_COLOR', `${path}.color`, `must be one of ${TABLE_OPTION_COLORS.join(', ')}`));
     } else {
       color = value.color;
     }
@@ -265,18 +214,14 @@ function validateOptionsCell(errors, value, path) {
   }
   if (Array.isArray(value)) {
     if (value.length === 0) {
-      errors.push(
-        issue('INVALID_LENGTH', path, 'must contain at least one option pill'),
-      );
+      errors.push(issue('INVALID_LENGTH', path, 'must contain at least one option pill'));
       return [];
     }
     const pills = [];
     for (let index = 0; index < value.length; index += 1) {
       const pillPath = `${path}[${index}]`;
       if (!Object.hasOwn(value, index)) {
-        errors.push(
-          issue('SPARSE_ARRAY', pillPath, 'sparse array holes are not allowed'),
-        );
+        errors.push(issue('SPARSE_ARRAY', pillPath, 'sparse array holes are not allowed'));
         continue;
       }
       const pill = normalizePill(errors, value[index], pillPath);
@@ -284,9 +229,7 @@ function validateOptionsCell(errors, value, path) {
     }
     return pills;
   }
-  errors.push(
-    issue('INVALID_TYPE', path, 'must be an option pill object or an array of pills'),
-  );
+  errors.push(issue('INVALID_TYPE', path, 'must be an option pill object or an array of pills'));
   return [];
 }
 
@@ -304,19 +247,11 @@ function validateCell(errors, value, dataType, path) {
     }
     if (typeof value === 'string') {
       if (value.length > MAX_CELL_TEXT_LENGTH) {
-        errors.push(
-          issue(
-            'INVALID_LENGTH',
-            path,
-            `must be at most ${MAX_CELL_TEXT_LENGTH} characters`,
-          ),
-        );
+        errors.push(issue('INVALID_LENGTH', path, `must be at most ${MAX_CELL_TEXT_LENGTH} characters`));
         return null;
       }
       if (CONTROL_CHAR_RE.test(value)) {
-        errors.push(
-          issue('INVALID_CONTENT', path, 'must not contain control characters'),
-        );
+        errors.push(issue('INVALID_CONTENT', path, 'must not contain control characters'));
         return null;
       }
       return value;
@@ -327,19 +262,11 @@ function validateCell(errors, value, dataType, path) {
   // text / markdown
   if (typeof value === 'string') {
     if (value.length > MAX_CELL_TEXT_LENGTH) {
-      errors.push(
-        issue(
-          'INVALID_LENGTH',
-          path,
-          `must be at most ${MAX_CELL_TEXT_LENGTH} characters`,
-        ),
-      );
+      errors.push(issue('INVALID_LENGTH', path, `must be at most ${MAX_CELL_TEXT_LENGTH} characters`));
       return null;
     }
     if (CONTROL_CHAR_RE.test(value)) {
-      errors.push(
-        issue('INVALID_CONTENT', path, 'must not contain control characters'),
-      );
+      errors.push(issue('INVALID_CONTENT', path, 'must not contain control characters'));
       return null;
     }
     return value;
@@ -368,35 +295,25 @@ export function validateTableSpec(input, options = {}) {
     };
   }
   const activeProfile =
-    options?.profile === undefined || options?.profile === null
-      ? FEISHU_CARD_V2_PROFILE
-      : options.profile;
+    options?.profile === undefined || options?.profile === null ? FEISHU_CARD_V2_PROFILE : options.profile;
   const tableProfile = resolveTableProfile(activeProfile);
   const pagination = tableProfile.pagination;
   const maxPageSize = Math.max(
     MIN_PAGE_SIZE,
-    Number.isInteger(pagination.max_page_size)
-      ? pagination.max_page_size
-      : MAX_PAGE_SIZE,
+    Number.isInteger(pagination.max_page_size) ? pagination.max_page_size : MAX_PAGE_SIZE,
   );
   const defaultPageSize = Math.min(
     maxPageSize,
     Math.max(
       MIN_PAGE_SIZE,
-      Number.isInteger(pagination.default_page_size)
-        ? pagination.default_page_size
-        : DEFAULT_PAGE_SIZE,
+      Number.isInteger(pagination.default_page_size) ? pagination.default_page_size : DEFAULT_PAGE_SIZE,
     ),
   );
-  const defaultRowHeight = isValidRowHeight(tableProfile.row_height)
-    ? tableProfile.row_height
-    : DEFAULT_ROW_HEIGHT;
+  const defaultRowHeight = isValidRowHeight(tableProfile.row_height) ? tableProfile.row_height : DEFAULT_ROW_HEIGHT;
 
   for (const key of Object.keys(input)) {
     if (!TABLE_FIELDS.includes(key)) {
-      errors.push(
-        issue('UNKNOWN_FIELD', `$.${key}`, 'is not part of TableSpec'),
-      );
+      errors.push(issue('UNKNOWN_FIELD', `$.${key}`, 'is not part of TableSpec'));
     }
   }
 
@@ -409,17 +326,9 @@ export function validateTableSpec(input, options = {}) {
       if (trimmed === '') {
         errors.push(issue('INVALID_CONTENT', '$.title', 'must not be blank'));
       } else if (trimmed.length > MAX_TITLE_LENGTH) {
-        errors.push(
-          issue(
-            'INVALID_LENGTH',
-            '$.title',
-            `must be at most ${MAX_TITLE_LENGTH} characters`,
-          ),
-        );
+        errors.push(issue('INVALID_LENGTH', '$.title', `must be at most ${MAX_TITLE_LENGTH} characters`));
       } else if (CONTROL_CHAR_RE.test(trimmed)) {
-        errors.push(
-          issue('INVALID_CONTENT', '$.title', 'must not contain control characters'),
-        );
+        errors.push(issue('INVALID_CONTENT', '$.title', 'must not contain control characters'));
       } else {
         title = trimmed;
       }
@@ -431,13 +340,7 @@ export function validateTableSpec(input, options = {}) {
     if (typeof input.page_size !== 'number' || !Number.isInteger(input.page_size)) {
       errors.push(issue('INVALID_TYPE', '$.page_size', 'must be an integer'));
     } else if (input.page_size < MIN_PAGE_SIZE || input.page_size > maxPageSize) {
-      errors.push(
-        issue(
-          'INVALID_LENGTH',
-          '$.page_size',
-          `must be between ${MIN_PAGE_SIZE} and ${maxPageSize}`,
-        ),
-      );
+      errors.push(issue('INVALID_LENGTH', '$.page_size', `must be between ${MIN_PAGE_SIZE} and ${maxPageSize}`));
     } else {
       pageSize = input.page_size;
     }
@@ -460,24 +363,12 @@ export function validateTableSpec(input, options = {}) {
 
   let rowMaxHeight;
   if (input.row_max_height !== undefined) {
-    const validFormat =
-      typeof input.row_max_height === 'string' &&
-      ROW_MAX_HEIGHT_RE.test(input.row_max_height);
+    const validFormat = typeof input.row_max_height === 'string' && ROW_MAX_HEIGHT_RE.test(input.row_max_height);
     if (!validFormat) {
-      errors.push(
-        issue(
-          'INVALID_ROW_MAX_HEIGHT',
-          '$.row_max_height',
-          ROW_HEIGHT_PX_ERROR,
-        ),
-      );
+      errors.push(issue('INVALID_ROW_MAX_HEIGHT', '$.row_max_height', ROW_HEIGHT_PX_ERROR));
     } else if (rowHeight !== 'auto') {
       errors.push(
-        issue(
-          'INVALID_ROW_MAX_HEIGHT',
-          '$.row_max_height',
-          'row_max_height is only valid with row_height auto',
-        ),
+        issue('INVALID_ROW_MAX_HEIGHT', '$.row_max_height', 'row_max_height is only valid with row_height auto'),
       );
     } else {
       rowMaxHeight = input.row_max_height;
@@ -487,13 +378,7 @@ export function validateTableSpec(input, options = {}) {
   let freezeFirstColumn;
   if (input.freeze_first_column !== undefined) {
     if (typeof input.freeze_first_column !== 'boolean') {
-      errors.push(
-        issue(
-          'INVALID_TYPE',
-          '$.freeze_first_column',
-          'must be a boolean',
-        ),
-      );
+      errors.push(issue('INVALID_TYPE', '$.freeze_first_column', 'must be a boolean'));
     } else {
       freezeFirstColumn = input.freeze_first_column;
     }
@@ -502,9 +387,7 @@ export function validateTableSpec(input, options = {}) {
   let mode = DEFAULT_MODE;
   if (input.mode !== undefined) {
     if (typeof input.mode !== 'string' || !TABLE_MODES.includes(input.mode)) {
-      errors.push(
-        issue('INVALID_MODE', '$.mode', `must be one of ${TABLE_MODES.join(', ')}`),
-      );
+      errors.push(issue('INVALID_MODE', '$.mode', `must be one of ${TABLE_MODES.join(', ')}`));
     } else {
       mode = input.mode;
     }
@@ -525,16 +408,12 @@ export function validateTableSpec(input, options = {}) {
   if (!Array.isArray(input.columns)) {
     errors.push(issue('INVALID_TYPE', '$.columns', 'must be an array'));
   } else if (input.columns.length === 0) {
-    errors.push(
-      issue('INVALID_LENGTH', '$.columns', 'must contain at least one column'),
-    );
+    errors.push(issue('INVALID_LENGTH', '$.columns', 'must contain at least one column'));
   } else {
     for (let index = 0; index < input.columns.length; index += 1) {
       const path = `$.columns[${index}]`;
       if (!Object.hasOwn(input.columns, index)) {
-        errors.push(
-          issue('SPARSE_ARRAY', path, 'sparse array holes are not allowed'),
-        );
+        errors.push(issue('SPARSE_ARRAY', path, 'sparse array holes are not allowed'));
         continue;
       }
       const column = input.columns[index];
@@ -544,9 +423,7 @@ export function validateTableSpec(input, options = {}) {
       }
       for (const key of Object.keys(column)) {
         if (!COLUMN_FIELDS.includes(key)) {
-          errors.push(
-            issue('UNKNOWN_FIELD', `${path}.${key}`, 'is not part of a table column'),
-          );
+          errors.push(issue('UNKNOWN_FIELD', `${path}.${key}`, 'is not part of a table column'));
         }
       }
 
@@ -558,29 +435,13 @@ export function validateTableSpec(input, options = {}) {
       } else if (column.name.trim() === '') {
         errors.push(issue('INVALID_CONTENT', `${path}.name`, 'must not be blank'));
       } else if (column.name.trim() !== column.name) {
-        errors.push(
-          issue('INVALID_CONTENT', `${path}.name`, 'must not have surrounding spaces'),
-        );
+        errors.push(issue('INVALID_CONTENT', `${path}.name`, 'must not have surrounding spaces'));
       } else if (column.name.length > MAX_COLUMN_NAME_LENGTH) {
-        errors.push(
-          issue(
-            'INVALID_LENGTH',
-            `${path}.name`,
-            `must be at most ${MAX_COLUMN_NAME_LENGTH} characters`,
-          ),
-        );
+        errors.push(issue('INVALID_LENGTH', `${path}.name`, `must be at most ${MAX_COLUMN_NAME_LENGTH} characters`));
       } else if (CONTROL_CHAR_RE.test(column.name)) {
-        errors.push(
-          issue('INVALID_CONTENT', `${path}.name`, 'must not contain control characters'),
-        );
+        errors.push(issue('INVALID_CONTENT', `${path}.name`, 'must not contain control characters'));
       } else if (seenNames.has(column.name)) {
-        errors.push(
-          issue(
-            'DUPLICATE_COLUMN_NAME',
-            `${path}.name`,
-            `duplicate column name "${column.name}"`,
-          ),
-        );
+        errors.push(issue('DUPLICATE_COLUMN_NAME', `${path}.name`, `duplicate column name "${column.name}"`));
       } else {
         seenNames.add(column.name);
         name = column.name;
@@ -594,25 +455,13 @@ export function validateTableSpec(input, options = {}) {
       } else {
         const trimmed = column.display_name.trim();
         if (trimmed === '') {
-          errors.push(
-            issue('INVALID_CONTENT', `${path}.display_name`, 'must not be blank'),
-          );
+          errors.push(issue('INVALID_CONTENT', `${path}.display_name`, 'must not be blank'));
         } else if (trimmed.length > MAX_DISPLAY_NAME_LENGTH) {
           errors.push(
-            issue(
-              'INVALID_LENGTH',
-              `${path}.display_name`,
-              `must be at most ${MAX_DISPLAY_NAME_LENGTH} characters`,
-            ),
+            issue('INVALID_LENGTH', `${path}.display_name`, `must be at most ${MAX_DISPLAY_NAME_LENGTH} characters`),
           );
         } else if (CONTROL_CHAR_RE.test(trimmed)) {
-          errors.push(
-            issue(
-              'INVALID_CONTENT',
-              `${path}.display_name`,
-              'must not contain control characters',
-            ),
-          );
+          errors.push(issue('INVALID_CONTENT', `${path}.display_name`, 'must not contain control characters'));
         } else {
           displayName = trimmed;
         }
@@ -620,17 +469,8 @@ export function validateTableSpec(input, options = {}) {
 
       let dataType = DEFAULT_DATA_TYPE;
       if (column.data_type !== undefined) {
-        if (
-          typeof column.data_type !== 'string' ||
-          !TABLE_DATA_TYPES.includes(column.data_type)
-        ) {
-          errors.push(
-            issue(
-              'INVALID_DATA_TYPE',
-              `${path}.data_type`,
-              `must be one of ${TABLE_DATA_TYPES.join(', ')}`,
-            ),
-          );
+        if (typeof column.data_type !== 'string' || !TABLE_DATA_TYPES.includes(column.data_type)) {
+          errors.push(issue('INVALID_DATA_TYPE', `${path}.data_type`, `must be one of ${TABLE_DATA_TYPES.join(', ')}`));
         } else {
           dataType = column.data_type;
         }
@@ -646,20 +486,10 @@ export function validateTableSpec(input, options = {}) {
             errors.push(issue('INVALID_CONTENT', `${path}.width`, 'must not be blank'));
           } else if (trimmed.length > MAX_COLUMN_WIDTH_LENGTH) {
             errors.push(
-              issue(
-                'INVALID_LENGTH',
-                `${path}.width`,
-                `must be at most ${MAX_COLUMN_WIDTH_LENGTH} characters`,
-              ),
+              issue('INVALID_LENGTH', `${path}.width`, `must be at most ${MAX_COLUMN_WIDTH_LENGTH} characters`),
             );
           } else if (CONTROL_CHAR_RE.test(trimmed)) {
-            errors.push(
-              issue(
-                'INVALID_CONTENT',
-                `${path}.width`,
-                'must not contain control characters',
-              ),
-            );
+            errors.push(issue('INVALID_CONTENT', `${path}.width`, 'must not contain control characters'));
           } else {
             width = trimmed;
           }
@@ -668,16 +498,9 @@ export function validateTableSpec(input, options = {}) {
 
       let horizontalAlign;
       if (column.horizontal_align !== undefined) {
-        if (
-          typeof column.horizontal_align !== 'string' ||
-          !TABLE_ALIGNMENTS.includes(column.horizontal_align)
-        ) {
+        if (typeof column.horizontal_align !== 'string' || !TABLE_ALIGNMENTS.includes(column.horizontal_align)) {
           errors.push(
-            issue(
-              'INVALID_ALIGNMENT',
-              `${path}.horizontal_align`,
-              `must be one of ${TABLE_ALIGNMENTS.join(', ')}`,
-            ),
+            issue('INVALID_ALIGNMENT', `${path}.horizontal_align`, `must be one of ${TABLE_ALIGNMENTS.join(', ')}`),
           );
         } else {
           horizontalAlign = column.horizontal_align;
@@ -711,9 +534,7 @@ export function validateTableSpec(input, options = {}) {
     for (let rowIndex = 0; rowIndex < input.rows.length; rowIndex += 1) {
       const rowPath = `$.rows[${rowIndex}]`;
       if (!Object.hasOwn(input.rows, rowIndex)) {
-        errors.push(
-          issue('SPARSE_ARRAY', rowPath, 'sparse array holes are not allowed'),
-        );
+        errors.push(issue('SPARSE_ARRAY', rowPath, 'sparse array holes are not allowed'));
         continue;
       }
       const row = input.rows[rowIndex];
@@ -723,13 +544,7 @@ export function validateTableSpec(input, options = {}) {
       }
       for (const key of Object.keys(row)) {
         if (!knownNames.has(key)) {
-          errors.push(
-            issue(
-              'UNKNOWN_FIELD',
-              `${rowPath}.${key}`,
-              `is not a column name in TableSpec.columns`,
-            ),
-          );
+          errors.push(issue('UNKNOWN_FIELD', `${rowPath}.${key}`, `is not a column name in TableSpec.columns`));
         }
       }
       const normalizedRow = {};
@@ -739,12 +554,7 @@ export function validateTableSpec(input, options = {}) {
           errors.push(issue('MISSING_FIELD', cellPath, 'is required'));
           continue;
         }
-        const normalizedCell = validateCell(
-          errors,
-          row[column.name],
-          column.data_type,
-          cellPath,
-        );
+        const normalizedCell = validateCell(errors, row[column.name], column.data_type, cellPath);
         if (normalizedCell !== null) {
           normalizedRow[column.name] = normalizedCell;
         }
@@ -754,10 +564,7 @@ export function validateTableSpec(input, options = {}) {
   }
 
   if (errors.length > 0) {
-    errors.sort(
-      (left, right) =>
-        left.path.localeCompare(right.path) || left.code.localeCompare(right.code),
-    );
+    errors.sort((left, right) => left.path.localeCompare(right.path) || left.code.localeCompare(right.code));
     return { ok: false, errors, table: null };
   }
 
@@ -823,11 +630,7 @@ function unescapeMarkdownDestination(raw) {
   let result = '';
   for (let index = 0; index < raw.length; index += 1) {
     const ch = raw[index];
-    if (
-      ch === '\\' &&
-      index + 1 < raw.length &&
-      isAsciiMarkdownPunctuation(raw[index + 1])
-    ) {
+    if (ch === '\\' && index + 1 < raw.length && isAsciiMarkdownPunctuation(raw[index + 1])) {
       result += raw[index + 1];
       index += 1;
     } else {
@@ -906,10 +709,7 @@ function skipMarkdownLinkWhitespace(text, index) {
   let cursor = index;
   while (
     cursor < text.length &&
-    (text[cursor] === ' ' ||
-      text[cursor] === '\t' ||
-      text[cursor] === '\n' ||
-      text[cursor] === '\r')
+    (text[cursor] === ' ' || text[cursor] === '\t' || text[cursor] === '\n' || text[cursor] === '\r')
   ) {
     cursor += 1;
   }
@@ -927,11 +727,7 @@ function parseMarkdownLinkTail(text, index) {
   let closed = false;
   while (scan < text.length) {
     const ch = text[scan];
-    if (
-      ch === '\\' &&
-      scan + 1 < text.length &&
-      isAsciiMarkdownPunctuation(text[scan + 1])
-    ) {
+    if (ch === '\\' && scan + 1 < text.length && isAsciiMarkdownPunctuation(text[scan + 1])) {
       scan += 2;
       continue;
     }
@@ -1045,12 +841,7 @@ function parseMarkdownLinkDestination(text, start) {
       index += 1;
       continue;
     }
-    if (
-      ch === ' ' ||
-      ch === '\t' ||
-      ch === '\n' ||
-      ch === '\r'
-    ) {
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
       if (depth === 1) {
         const rawDestination = text.slice(start, index);
         const tail = parseMarkdownLinkTail(text, index);
@@ -1098,6 +889,7 @@ function isSafeHttpUrl(value) {
     value.trim() !== value ||
     value.length > 2000 ||
     UNSAFE_URL_RE.test(value) ||
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
     /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(value)
   ) {
     return false;
@@ -1123,23 +915,11 @@ function isSafeHttpUrl(value) {
  * (e.g. `` [see `[x](javascript:bad)` more](javascript:outer) ``). Iterates to
  * a fixed point so layered code spans cannot leave active unsafe markdown.
  */
-function escapeRejectedLinkLabel(
-  label,
-  column,
-  rowIndex,
-  warnings,
-  linksSupported,
-) {
+function escapeRejectedLinkLabel(label, column, rowIndex, warnings, linksSupported) {
   let value = String(label ?? '');
   for (let pass = 0; pass < 8; pass += 1) {
     const escaped = escapeMarkdownText(value);
-    const next = sanitizeMarkdownLinks(
-      escaped,
-      column,
-      rowIndex,
-      warnings,
-      linksSupported,
-    );
+    const next = sanitizeMarkdownLinks(escaped, column, rowIndex, warnings, linksSupported);
     if (next === value) return next;
     value = next;
   }
@@ -1178,21 +958,9 @@ function sanitizeMarkdownLinks(text, column, rowIndex, warnings, linksSupported)
       continue;
     }
     result += text.slice(cursor, match.start);
-    const sanitizedLabel = sanitizeMarkdownLinks(
-      match.label,
-      column,
-      rowIndex,
-      warnings,
-      linksSupported,
-    );
+    const sanitizedLabel = sanitizeMarkdownLinks(match.label, column, rowIndex, warnings, linksSupported);
     if (!linksSupported) {
-      result += escapeRejectedLinkLabel(
-        sanitizedLabel,
-        column,
-        rowIndex,
-        warnings,
-        linksSupported,
-      );
+      result += escapeRejectedLinkLabel(sanitizedLabel, column, rowIndex, warnings, linksSupported);
     } else if (!isSafeHttpUrl(match.destination)) {
       if (Array.isArray(warnings)) {
         warnings.push({
@@ -1203,18 +971,10 @@ function sanitizeMarkdownLinks(text, column, rowIndex, warnings, linksSupported)
         });
       }
       // Escape the label so raw markdown/HTML never reaches the rendered cell.
-      result += escapeRejectedLinkLabel(
-        sanitizedLabel,
-        column,
-        rowIndex,
-        warnings,
-        linksSupported,
-      );
+      result += escapeRejectedLinkLabel(sanitizedLabel, column, rowIndex, warnings, linksSupported);
     } else {
       const labelSegment =
-        sanitizedLabel === match.label
-          ? text.slice(match.start, match.labelEnd + 1)
-          : `[${sanitizedLabel}]`;
+        sanitizedLabel === match.label ? text.slice(match.start, match.labelEnd + 1) : `[${sanitizedLabel}]`;
       result += labelSegment + text.slice(match.labelEnd + 1, match.end);
     }
     cursor = match.end;
@@ -1293,8 +1053,8 @@ function resolvePxWidth(column, rows, bounds) {
  * @returns {(string|undefined)[]} width string per column index
  */
 export function resolveColumnWidths(spec, profile = FEISHU_CARD_V2_PROFILE) {
-  const activeProfile =
-    profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
+  const activeProfile = profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
+  /** @type {Record<string, any>} */
   const tableProfile = resolveTableProfile(activeProfile);
   const columns = spec.columns;
   const rows = spec.rows;
@@ -1304,11 +1064,7 @@ export function resolveColumnWidths(spec, profile = FEISHU_CARD_V2_PROFILE) {
   }
   if (strategy === 'px_scroll') {
     const bounds = tableProfile.column_px_bounds;
-    return columns.map((column) =>
-      column.width !== undefined
-        ? column.width
-        : resolvePxWidth(column, rows, bounds),
-    );
+    return columns.map((column) => (column.width !== undefined ? column.width : resolvePxWidth(column, rows, bounds)));
   }
   return resolvePercentColumnWidths(columns, rows);
 }
@@ -1396,8 +1152,7 @@ function resolvePercentColumnWidths(columns, rows) {
     shares = weights.map(() => capEff);
   } else {
     const clampShare = (value) => Math.min(capEff, Math.max(floorEff, value));
-    const totalAt = (lambda) =>
-      weights.reduce((sum, weight) => sum + clampShare(lambda * weight), 0);
+    const totalAt = (lambda) => weights.reduce((sum, weight) => sum + clampShare(lambda * weight), 0);
     let low = 0;
     let high = 100;
     for (let iteration = 0; iteration < 100; iteration += 1) {
@@ -1409,9 +1164,7 @@ function resolvePercentColumnWidths(columns, rows) {
     shares = weights.map((weight) => clampShare(lambda * weight));
     const residual = budget - shares.reduce((sum, share) => sum + share, 0);
     if (residual !== 0) {
-      const interiorIndex = shares.findIndex(
-        (share) => share > floorEff && share < capEff,
-      );
+      const interiorIndex = shares.findIndex((share) => share > floorEff && share < capEff);
       if (interiorIndex !== -1) shares[interiorIndex] += residual;
     }
   }
@@ -1473,8 +1226,7 @@ function exceedsHardLimits(spec, tableProfile, options = {}) {
 }
 
 function resolveNormalizedMode(spec, profile, options = {}) {
-  const activeProfile =
-    profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
+  const activeProfile = profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
   const tableProfile = resolveTableProfile(activeProfile);
 
   if (spec.mode === 'kv_cards') return 'kv_cards';
@@ -1500,8 +1252,7 @@ function resolveNormalizedMode(spec, profile, options = {}) {
  * @returns {'native_table' | 'kv_cards' | 'wide_fallback'}
  */
 export function resolveTableLayoutMode(tableSpec, profile, options = {}) {
-  const activeProfile =
-    profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
+  const activeProfile = profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
   const spec = normalizeTableSpec(tableSpec, { profile: activeProfile });
   return resolveNormalizedMode(spec, activeProfile, options);
 }
@@ -1517,8 +1268,7 @@ export function resolveTableLayoutMode(tableSpec, profile, options = {}) {
  * @returns {boolean}
  */
 export function resolveFreezeFirstColumn(spec, profile = FEISHU_CARD_V2_PROFILE) {
-  const activeProfile =
-    profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
+  const activeProfile = profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
   const tableProfile = resolveTableProfile(activeProfile);
   const freeze = tableProfile.freeze_first_column;
   if (!freeze.supported) return false;
@@ -1533,9 +1283,7 @@ function stripBackticks(value) {
 }
 
 function titleElement(spec) {
-  return spec.title
-    ? { tag: 'markdown', content: `**${spec.title}**` }
-    : null;
+  return spec.title ? { tag: 'markdown', content: `**${spec.title}**` } : null;
 }
 
 function buildKvRowElement(spec, row, index) {
@@ -1545,9 +1293,7 @@ function buildKvRowElement(spec, row, index) {
   // before the resolved rows reached this builder.
   const lines = [`**${index + 1}. ${cellToPlainText(first, row[first.name])}**`];
   for (const column of rest) {
-    lines.push(
-      `- **${column.display_name}**：${cellToPlainText(column, row[column.name])}`,
-    );
+    lines.push(`- **${column.display_name}**：${cellToPlainText(column, row[column.name])}`);
   }
   return { tag: 'markdown', content: lines.join('\n') };
 }
@@ -1607,10 +1353,9 @@ function emittedDataType(column, tableProfile) {
 
 function buildNativeTableElement(
   spec,
-  { profile, warnings, tableIndex = 0, headerLines } = {},
+  { profile = undefined, warnings = undefined, tableIndex = 0, headerLines = undefined } = {},
 ) {
-  const activeProfile =
-    profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
+  const activeProfile = profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
   const tableProfile = resolveTableProfile(activeProfile);
   const resolvedWidths = resolveColumnWidths(spec, activeProfile);
   const columns = spec.columns.map((column, index) => {
@@ -1630,22 +1375,14 @@ function buildNativeTableElement(
     const output = {};
     for (const column of spec.columns) {
       const cell = row[column.name];
-      const resolved = resolveCellForOutput(
-        column,
-        cell,
-        rowIndex,
-        warnings,
-        activeProfile,
-        tableProfile,
-      );
+      const resolved = resolveCellForOutput(column, cell, rowIndex, warnings, activeProfile, tableProfile);
       output[column.name] =
-        column.data_type === 'options'
-          ? resolved.map((pill) => ({ text: pill.text, color: pill.color }))
-          : resolved;
+        column.data_type === 'options' ? resolved.map((pill) => ({ text: pill.text, color: pill.color })) : resolved;
     }
     return output;
   });
 
+  /** @type {Record<string, any>} */
   const pagination = tableProfile.pagination;
   const maxPageSize = Math.max(
     MIN_PAGE_SIZE,
@@ -1661,10 +1398,7 @@ function buildNativeTableElement(
     pageSize = maxPageSize;
   }
 
-  const headerLineCount =
-    Number.isInteger(headerLines) && headerLines >= 1
-      ? headerLines
-      : tableProfile.header_lines;
+  const headerLineCount = Number.isInteger(headerLines) && headerLines >= 1 ? headerLines : tableProfile.header_lines;
 
   const table = {
     tag: 'table',
@@ -1681,10 +1415,7 @@ function buildNativeTableElement(
     columns,
     rows,
   };
-  const effectiveRowMaxHeight =
-    spec.row_max_height !== undefined
-      ? spec.row_max_height
-      : tableProfile.row_max_height;
+  const effectiveRowMaxHeight = spec.row_max_height !== undefined ? spec.row_max_height : tableProfile.row_max_height;
   if (spec.row_height === 'auto' && effectiveRowMaxHeight !== null && effectiveRowMaxHeight !== undefined) {
     table.row_max_height = effectiveRowMaxHeight;
   }
@@ -1702,15 +1433,14 @@ export function renderTableElements(
   tableSpec,
   {
     profile = FEISHU_CARD_V2_PROFILE,
-    warnings,
-    table_index: tableIndexOption,
-    tableIndex: tableIndexCamel,
-    header_lines: headerLines,
-    force_kv_cards: forceKvCards,
+    warnings = undefined,
+    table_index: tableIndexOption = undefined,
+    tableIndex: tableIndexCamel = undefined,
+    header_lines: headerLines = undefined,
+    force_kv_cards: forceKvCards = undefined,
   } = {},
 ) {
-  const activeProfile =
-    profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
+  const activeProfile = profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
   const tableProfile = resolveTableProfile(activeProfile);
   const spec = normalizeTableSpec(tableSpec, { profile: activeProfile });
   const tableIndex = resolveTableIndex({
@@ -1744,14 +1474,7 @@ export function renderTableElements(
       const output = {};
       for (const column of spec.columns) {
         const cell = row[column.name];
-        output[column.name] = resolveCellForOutput(
-          column,
-          cell,
-          rowIndex,
-          warnings,
-          activeProfile,
-          tableProfile,
-        );
+        output[column.name] = resolveCellForOutput(column, cell, rowIndex, warnings, activeProfile, tableProfile);
       }
       return output;
     });
@@ -1795,15 +1518,20 @@ export function renderTableElements(
  * Render a complete standalone Card 2.0 for one TableSpec.
  *
  * @param {object} tableSpec TableSpec (raw or normalized)
- * @param {{title?: string, subtitle?: string, header_template?: string}} [options]
+ * @param {{title?: string, subtitle?: string, header_template?: string, profile?: object, header_lines?: number}} [options]
  * @returns {object} Card 2.0 JSON
  */
 export function renderTableCard(
   tableSpec,
-  { title, subtitle, header_template: headerTemplate, profile, header_lines: headerLines } = {},
+  {
+    title = undefined,
+    subtitle = undefined,
+    header_template: headerTemplate = undefined,
+    profile = undefined,
+    header_lines: headerLines = undefined,
+  } = {},
 ) {
-  const activeProfile =
-    profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
+  const activeProfile = profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
   const spec = normalizeTableSpec(tableSpec, { profile: activeProfile });
 
   let headerTitle = spec.title ?? '数据表格';
@@ -1812,28 +1540,19 @@ export function renderTableCard(
       throw new RangeError('renderTableCard title must be a string.');
     }
     if (CONTROL_CHAR_RE.test(title)) {
-      throw new RangeError(
-        'renderTableCard title must not contain control characters.',
-      );
+      throw new RangeError('renderTableCard title must not contain control characters.');
     }
     const trimmed = title.trim();
     if (trimmed.length > MAX_TITLE_LENGTH) {
-      throw new RangeError(
-        `renderTableCard title must be at most ${MAX_TITLE_LENGTH} characters.`,
-      );
+      throw new RangeError(`renderTableCard title must be at most ${MAX_TITLE_LENGTH} characters.`);
     }
     if (trimmed !== '') headerTitle = trimmed;
   }
 
   let template = 'blue';
   if (headerTemplate !== undefined) {
-    if (
-      typeof headerTemplate !== 'string' ||
-      !HEADER_TEMPLATES.includes(headerTemplate)
-    ) {
-      throw new RangeError(
-        `renderTableCard header_template must be one of ${HEADER_TEMPLATES.join(', ')}.`,
-      );
+    if (typeof headerTemplate !== 'string' || !HEADER_TEMPLATES.includes(headerTemplate)) {
+      throw new RangeError(`renderTableCard header_template must be one of ${HEADER_TEMPLATES.join(', ')}.`);
     }
     template = headerTemplate;
   }
@@ -1844,9 +1563,7 @@ export function renderTableCard(
       throw new RangeError('renderTableCard subtitle must be a string.');
     }
     if (CONTROL_CHAR_RE.test(subtitle)) {
-      throw new RangeError(
-        'renderTableCard subtitle must not contain control characters.',
-      );
+      throw new RangeError('renderTableCard subtitle must not contain control characters.');
     }
     const trimmed = subtitle.trim();
     if (trimmed !== '') elements.push({ tag: 'markdown', content: trimmed });

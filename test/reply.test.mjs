@@ -7,19 +7,8 @@ import { Readable } from 'node:stream';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import {
-  MAX_MESSAGE_CHARS,
-  ReplyError,
-  buildCardContent,
-  chunkText,
-  deliverReply,
-} from '../src/reply.mjs';
-import {
-  UsageError,
-  main,
-  parseReplyArgs,
-  resolveReplyText,
-} from '../src/reply-cli.mjs';
+import { MAX_MESSAGE_CHARS, ReplyError, buildCardContent, chunkText, deliverReply } from '../src/reply.mjs';
+import { UsageError, main, parseReplyArgs, resolveReplyText } from '../src/reply-cli.mjs';
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-reply-'));
@@ -27,7 +16,7 @@ function tempDir(t) {
   return dir;
 }
 
-function mockClient({ onReply, onCreate } = {}) {
+function mockClient({ onReply = undefined, onCreate = undefined } = {}) {
   const calls = [];
   const client = {
     im: {
@@ -50,30 +39,25 @@ function mockClient({ onReply, onCreate } = {}) {
 
 function capture() {
   let text = '';
-  return { stream: { write: (chunk) => { text += chunk; } }, read: () => text };
+  return {
+    stream: {
+      write: (chunk) => {
+        text += chunk;
+      },
+    },
+    read: () => text,
+  };
 }
 
 test('parseReplyArgs accepts message and chat forms, including --flag=value', () => {
-  const message = parseReplyArgs([
-    '--message-id',
-    'om_abc',
-    '--text',
-    'hello',
-    '--format',
-    'card',
-    '--json',
-  ]);
+  const message = parseReplyArgs(['--message-id', 'om_abc', '--text', 'hello', '--format', 'card', '--json']);
   assert.equal(message.messageId, 'om_abc');
   assert.equal(message.chatId, '');
   assert.equal(message.text, 'hello');
   assert.equal(message.format, 'card');
   assert.equal(message.json, true);
 
-  const chat = parseReplyArgs([
-    '--chat-id=oc_abc',
-    '--text-file=-',
-    '--env-file=/tmp/x.env',
-  ]);
+  const chat = parseReplyArgs(['--chat-id=oc_abc', '--text-file=-', '--env-file=/tmp/x.env']);
   assert.equal(chat.chatId, 'oc_abc');
   assert.equal(chat.textFile, '-');
   assert.equal(chat.envFile, '/tmp/x.env');
@@ -81,7 +65,7 @@ test('parseReplyArgs accepts message and chat forms, including --flag=value', ()
 });
 
 test('parseReplyArgs rejects invalid combinations', () => {
-  const cases = [
+  const cases = /** @type {any[]} */ ([
     [[], /One of --message-id or --chat-id is required/],
     [['--message-id', 'om_a', '--chat-id', 'oc_b', '--text', 'x'], /exactly one of --message-id or --chat-id/],
     [['--message-id', 'om_a'], /One of --text or --text-file is required/],
@@ -95,7 +79,7 @@ test('parseReplyArgs rejects invalid combinations', () => {
     [['--chat-id', 'om_wrong', '--text', 'x'], /must start with "oc_"/],
     [['--message-id', 'om_a', '--text', 'x', '--json=true'], /does not take a value/],
     [['positional'], /Unexpected argument/],
-  ];
+  ]);
 
   for (const [argv, pattern] of cases) {
     assert.throws(
@@ -215,9 +199,7 @@ test('deliverReply chunks oversized text into multiple messages', async () => {
 test('deliverReply reports a Feishu business error with partial progress', async () => {
   const { client } = mockClient({
     onReply: (_params, count) =>
-      count === 2
-        ? { code: 99991, msg: 'invalid content' }
-        : { code: 0, data: { message_id: 'om_ok' } },
+      count === 2 ? { code: 99991, msg: 'invalid content' } : { code: 0, data: { message_id: 'om_ok' } },
   });
 
   await assert.rejects(
@@ -251,9 +233,7 @@ test('deliverReply wraps SDK exceptions', async () => {
       target: { type: 'chat', id: 'oc_target' },
       text: 'hello',
     }),
-    (error) =>
-      error instanceof ReplyError &&
-      /Failed to send chunk 1\/1: socket hang up/.test(error.message),
+    (error) => error instanceof ReplyError && /Failed to send chunk 1\/1: socket hang up/.test(error.message),
   );
 });
 
@@ -267,10 +247,7 @@ test('deliverReply rejects empty text and invalid clients/targets', async () => 
     deliverReply({ client: null, target: { type: 'chat', id: 'oc_x' }, text: 'x' }),
     /SDK client is not available/,
   );
-  await assert.rejects(
-    deliverReply({ client, target: { type: 'topic', id: 'x' }, text: 'x' }),
-    /Invalid reply target/,
-  );
+  await assert.rejects(deliverReply({ client, target: { type: 'topic', id: 'x' }, text: 'x' }), /Invalid reply target/);
 });
 
 test('resolveReplyText reads inline text, files and stdin', async (t) => {
@@ -282,14 +259,11 @@ test('resolveReplyText reads inline text, files and stdin', async (t) => {
   assert.equal(await resolveReplyText({ textFile: file }), 'from file');
 
   assert.equal(
-    await resolveReplyText({ textFile: '-' }, { stdin: Readable.from(['from stdin']) }),
+    await resolveReplyText({ textFile: '-' }, { stdin: /** @type {any} */ (Readable.from(['from stdin'])) }),
     'from stdin',
   );
 
-  await assert.rejects(
-    resolveReplyText({ textFile: path.join(dir, 'missing.md') }),
-    /Text file not found/,
-  );
+  await assert.rejects(resolveReplyText({ textFile: path.join(dir, 'missing.md') }), /Text file not found/);
 
   const empty = path.join(dir, 'empty.md');
   fs.writeFileSync(empty, '  \n');
@@ -304,10 +278,12 @@ test('main prints a JSON result on success', async (t) => {
   const stdout = capture();
   const stderr = capture();
 
-  const code = await main(
-    ['--message-id', 'om_target', '--text', 'hello', '--json', '--env-file', envFile],
-    { env: {}, client, stdout: stdout.stream, stderr: stderr.stream },
-  );
+  const code = await main(['--message-id', 'om_target', '--text', 'hello', '--json', '--env-file', envFile], {
+    env: {},
+    client,
+    stdout: stdout.stream,
+    stderr: stderr.stream,
+  });
 
   assert.equal(code, 0);
   const result = JSON.parse(stdout.read());
@@ -334,10 +310,12 @@ test('main returns 2 for usage errors and 1 for delivery errors', async (t) => {
 
   const { client } = mockClient();
   const stderr = capture();
-  const code2 = await main(
-    ['--chat-id', 'oc_target', '--text-file', empty, '--env-file', envFile],
-    { env: {}, client, stdout: capture().stream, stderr: stderr.stream },
-  );
+  const code2 = await main(['--chat-id', 'oc_target', '--text-file', empty, '--env-file', envFile], {
+    env: {},
+    client,
+    stdout: capture().stream,
+    stderr: stderr.stream,
+  });
   assert.equal(code2, 1);
   assert.match(stderr.read(), /Reply text is empty/);
 });
@@ -349,16 +327,13 @@ test('main supports --text-file - from stdin', async (t) => {
   const { client, calls } = mockClient();
   const stdout = capture();
 
-  const code = await main(
-    ['--chat-id', 'oc_target', '--text-file', '-', '--env-file', envFile],
-    {
-      env: {},
-      client,
-      stdin: Readable.from(['piped text']),
-      stdout: stdout.stream,
-      stderr: capture().stream,
-    },
-  );
+  const code = await main(['--chat-id', 'oc_target', '--text-file', '-', '--env-file', envFile], {
+    env: {},
+    client,
+    stdin: Readable.from(['piped text']),
+    stdout: stdout.stream,
+    stderr: capture().stream,
+  });
 
   assert.equal(code, 0);
   assert.equal(calls.length, 1);
@@ -379,10 +354,7 @@ test('main --help exits 0 and prints usage without loading config', async () => 
 });
 
 test('bin/agent-lark-reply.mjs runs --help as an executable module', () => {
-  const bin = path.resolve(
-    path.dirname(fileURLToPath(import.meta.url)),
-    '../bin/agent-lark-reply.mjs',
-  );
+  const bin = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../bin/agent-lark-reply.mjs');
   const result = spawnSync(process.execPath, [bin, '--help'], { encoding: 'utf8' });
 
   assert.equal(result.status, 0);
@@ -390,7 +362,7 @@ test('bin/agent-lark-reply.mjs runs --help as an executable module', () => {
   assert.equal(result.stderr, '');
 });
 
-function mockReactionClient({ listItems = [], listError, addError } = {}) {
+function mockReactionClient({ listItems = [], listError = undefined, addError = undefined } = {}) {
   const reactionCalls = { lists: [], adds: [], deletes: [] };
   const { client, calls } = mockClient();
   client.im.messageReaction = {
@@ -443,18 +415,9 @@ test('parseReplyArgs supports --no-reaction and --done-emoji', () => {
   assert.equal(opts.noReaction, true);
   assert.equal(opts.doneEmoji, 'THUMBSUP');
 
-  assert.equal(
-    parseReplyArgs(['--message-id', 'om_target', '--text', 'hi', '--done-emoji', 'none']).doneEmoji,
-    '',
-  );
-  assert.equal(
-    parseReplyArgs(['--message-id', 'om_target', '--text', 'hi', '--done-emoji=OFF']).doneEmoji,
-    '',
-  );
-  assert.equal(
-    parseReplyArgs(['--message-id', 'om_target', '--text', 'hi', '--done-emoji', 'false']).doneEmoji,
-    '',
-  );
+  assert.equal(parseReplyArgs(['--message-id', 'om_target', '--text', 'hi', '--done-emoji', 'none']).doneEmoji, '');
+  assert.equal(parseReplyArgs(['--message-id', 'om_target', '--text', 'hi', '--done-emoji=OFF']).doneEmoji, '');
+  assert.equal(parseReplyArgs(['--message-id', 'om_target', '--text', 'hi', '--done-emoji', 'false']).doneEmoji, '');
   assert.throws(
     () => parseReplyArgs(['--message-id', 'om_target', '--text', 'hi', '--done-emoji', 'bad emoji!']),
     (error) => error instanceof UsageError && /--done-emoji/.test(error.message),
@@ -471,10 +434,12 @@ test('main --message-id live reply replaces app working reaction with DONE', asy
   const stdout = capture();
   const stderr = capture();
 
-  const code = await main(
-    ['--message-id', 'om_target', '--text', 'done', '--json', '--env-file', envFile],
-    { env: {}, client, stdout: stdout.stream, stderr: stderr.stream },
-  );
+  const code = await main(['--message-id', 'om_target', '--text', 'done', '--json', '--env-file', envFile], {
+    env: {},
+    client,
+    stdout: stdout.stream,
+    stderr: stderr.stream,
+  });
 
   assert.equal(code, 0, stderr.read());
   assert.equal(stderr.read(), '');
@@ -484,9 +449,7 @@ test('main --message-id live reply replaces app working reaction with DONE', asy
   assert.deepEqual(reactionCalls.lists, [
     { path: { message_id: 'om_target' }, params: { reaction_type: 'OnIt', page_size: 50 } },
   ]);
-  assert.deepEqual(reactionCalls.deletes, [
-    { path: { message_id: 'om_target', reaction_id: 'app_reaction_1' } },
-  ]);
+  assert.deepEqual(reactionCalls.deletes, [{ path: { message_id: 'om_target', reaction_id: 'app_reaction_1' } }]);
   assert.deepEqual(reactionCalls.adds, [
     { path: { message_id: 'om_target' }, data: { reaction_type: { emoji_type: 'DONE' } } },
   ]);
@@ -497,17 +460,7 @@ test('main --message-id honors FEISHU_DONE_EMOJI and --done-emoji overrides', as
 
   const override = mockReactionClient();
   const code = await main(
-    [
-      '--message-id',
-      'om_target',
-      '--text',
-      'done',
-      '--done-emoji',
-      'THUMBSUP',
-      '--json',
-      '--env-file',
-      envFile,
-    ],
+    ['--message-id', 'om_target', '--text', 'done', '--done-emoji', 'THUMBSUP', '--json', '--env-file', envFile],
     { env: {}, client: override.client, stdout: capture().stream, stderr: capture().stream },
   );
   assert.equal(code, 0);
@@ -517,17 +470,7 @@ test('main --message-id honors FEISHU_DONE_EMOJI and --done-emoji overrides', as
     const disabledDone = mockReactionClient();
     const out = capture();
     const code2 = await main(
-      [
-        '--message-id',
-        'om_target',
-        '--text',
-        'done',
-        '--done-emoji',
-        disabled,
-        '--json',
-        '--env-file',
-        envFile,
-      ],
+      ['--message-id', 'om_target', '--text', 'done', '--done-emoji', disabled, '--json', '--env-file', envFile],
       { env: {}, client: disabledDone.client, stdout: out.stream, stderr: capture().stream },
     );
     assert.equal(code2, 0);
@@ -539,29 +482,23 @@ test('main --message-id honors FEISHU_DONE_EMOJI and --done-emoji overrides', as
 
   // A disabled config value still removes the bridge's working reaction.
   const envConfigOff = mockReactionClient();
-  const codeOff = await main(
-    ['--message-id', 'om_target', '--text', 'done', '--json', '--env-file', envFile],
-    {
-      env: { FEISHU_DONE_EMOJI: 'none' },
-      client: envConfigOff.client,
-      stdout: capture().stream,
-      stderr: capture().stream,
-    },
-  );
+  const codeOff = await main(['--message-id', 'om_target', '--text', 'done', '--json', '--env-file', envFile], {
+    env: { FEISHU_DONE_EMOJI: 'none' },
+    client: envConfigOff.client,
+    stdout: capture().stream,
+    stderr: capture().stream,
+  });
   assert.equal(codeOff, 0);
   assert.equal(envConfigOff.reactionCalls.deletes.length, 1);
   assert.equal(envConfigOff.reactionCalls.adds.length, 0);
 
   const envConfig = mockReactionClient();
-  const code3 = await main(
-    ['--message-id', 'om_target', '--text', 'done', '--json', '--env-file', envFile],
-    {
-      env: { FEISHU_DONE_EMOJI: 'CheckMark' },
-      client: envConfig.client,
-      stdout: capture().stream,
-      stderr: capture().stream,
-    },
-  );
+  const code3 = await main(['--message-id', 'om_target', '--text', 'done', '--json', '--env-file', envFile], {
+    env: { FEISHU_DONE_EMOJI: 'CheckMark' },
+    client: envConfig.client,
+    stdout: capture().stream,
+    stderr: capture().stream,
+  });
   assert.equal(code3, 0);
   assert.equal(envConfig.reactionCalls.adds[0].data.reaction_type.emoji_type, 'CheckMark');
 });
@@ -570,26 +507,19 @@ test('main skips reaction transition for --chat-id, --dry-run and --no-reaction'
   const envFile = writeReplyEnv(t);
 
   const chat = mockReactionClient();
-  const chatCode = await main(
-    ['--chat-id', 'oc_target', '--text', 'hi', '--json', '--env-file', envFile],
-    { env: {}, client: chat.client, stdout: capture().stream, stderr: capture().stream },
-  );
+  const chatCode = await main(['--chat-id', 'oc_target', '--text', 'hi', '--json', '--env-file', envFile], {
+    env: {},
+    client: chat.client,
+    stdout: capture().stream,
+    stderr: capture().stream,
+  });
   assert.equal(chatCode, 0);
   assert.equal(chat.reactionCalls.lists.length, 0);
   assert.equal(chat.reactionCalls.adds.length, 0);
 
   const noReaction = mockReactionClient();
   const noReactionCode = await main(
-    [
-      '--message-id',
-      'om_target',
-      '--text',
-      'hi',
-      '--no-reaction',
-      '--json',
-      '--env-file',
-      envFile,
-    ],
+    ['--message-id', 'om_target', '--text', 'hi', '--no-reaction', '--json', '--env-file', envFile],
     { env: {}, client: noReaction.client, stdout: capture().stream, stderr: capture().stream },
   );
   assert.equal(noReactionCode, 0);
@@ -598,10 +528,12 @@ test('main skips reaction transition for --chat-id, --dry-run and --no-reaction'
   assert.equal(noReaction.reactionCalls.deletes.length, 0);
 
   const dry = mockReactionClient();
-  const dryCode = await main(
-    ['--message-id', 'om_target', '--text', 'hi', '--dry-run', '--json'],
-    { env: {}, client: dry.client, stdout: capture().stream, stderr: capture().stream },
-  );
+  const dryCode = await main(['--message-id', 'om_target', '--text', 'hi', '--dry-run', '--json'], {
+    env: {},
+    client: dry.client,
+    stdout: capture().stream,
+    stderr: capture().stream,
+  });
   assert.equal(dryCode, 0);
   assert.equal(dry.reactionCalls.lists.length, 0);
   assert.equal(dry.reactionCalls.adds.length, 0);
@@ -616,10 +548,12 @@ test('main --message-id still succeeds when the reaction API fails', async (t) =
   const stdout = capture();
   const stderr = capture();
 
-  const code = await main(
-    ['--message-id', 'om_target', '--text', 'hi', '--json', '--env-file', envFile],
-    { env: {}, client, stdout: stdout.stream, stderr: stderr.stream },
-  );
+  const code = await main(['--message-id', 'om_target', '--text', 'hi', '--json', '--env-file', envFile], {
+    env: {},
+    client,
+    stdout: stdout.stream,
+    stderr: stderr.stream,
+  });
 
   assert.equal(code, 0);
   const result = JSON.parse(stdout.read());

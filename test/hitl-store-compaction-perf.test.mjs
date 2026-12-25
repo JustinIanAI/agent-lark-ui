@@ -5,11 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import {
-  COMPACT_AFTER_RECORDS,
-  COMPACTED_STATUS,
-  HitlRequestStore,
-} from '../src/hitl-store.mjs';
+import { COMPACT_AFTER_RECORDS, COMPACTED_STATUS, HitlRequestStore } from '../src/hitl-store.mjs';
 
 function sha256Hex(value) {
   return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
@@ -110,11 +106,7 @@ test('Rule A crash-window orphan safety during subject generation pruning', (t) 
   for (let g = 1; g <= 65; g += 1) {
     const id = `req_hist_${g}`;
     const hash = sha256Hex(id);
-    const revDir = path.join(
-      storeDir,
-      g <= 30 ? 'tombstones' : 'active',
-      hash.slice(0, 2),
-    );
+    const revDir = path.join(storeDir, g <= 30 ? 'tombstones' : 'active', hash.slice(0, 2));
     fs.mkdirSync(revDir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(
       path.join(revDir, `r-${hash}.r000001.json`),
@@ -271,10 +263,7 @@ test('Rule A crash-window orphan safety during subject generation pruning', (t) 
   );
   assert.equal(idempotent.ok, true);
   assert.equal(store.get('req_orphan_above').status, 'pending');
-  assert.equal(
-    fs.existsSync(path.join(subjectShardDir, `s-${subjectHash}.g000075.json`)),
-    true,
-  );
+  assert.equal(fs.existsSync(path.join(subjectShardDir, `s-${subjectHash}.g000075.json`)), true);
 });
 
 test('sharded store keeps cold/warm beginProcessing <50ms, registerAndSupersede <100ms, and getStatus <2ms at 10,000 tombstones + 200 generations', (t) => {
@@ -289,20 +278,12 @@ test('sharded store keeps cold/warm beginProcessing <50ms, registerAndSupersede 
 
   // Pre-create 256 tombstone shards and seed 10,000 compacted tombstones.
   for (let b = 0; b < 256; b += 1) {
-    fs.mkdirSync(
-      path.join(storeDir, 'tombstones', b.toString(16).padStart(2, '0')),
-      { recursive: true, mode: 0o700 },
-    );
+    fs.mkdirSync(path.join(storeDir, 'tombstones', b.toString(16).padStart(2, '0')), { recursive: true, mode: 0o700 });
   }
   for (let i = 0; i < 10_000; i += 1) {
     const id = `req_tomb_${i}`;
     const hash = sha256Hex(id);
-    const tombFile = path.join(
-      storeDir,
-      'tombstones',
-      hash.slice(0, 2),
-      `r-${hash}.r000002.json`,
-    );
+    const tombFile = path.join(storeDir, 'tombstones', hash.slice(0, 2), `r-${hash}.r000002.json`);
     fs.writeFileSync(
       tombFile,
       JSON.stringify({
@@ -371,10 +352,7 @@ test('sharded store keeps cold/warm beginProcessing <50ms, registerAndSupersede 
   });
   const coldBeginMs = performance.now() - tColdBegin;
   assert.equal(coldBegin.ok, true);
-  assert.ok(
-    coldBeginMs < 50,
-    `cold beginProcessing must stay <50ms, got ${coldBeginMs.toFixed(2)}ms`,
-  );
+  assert.ok(coldBeginMs < 50, `cold beginProcessing must stay <50ms, got ${coldBeginMs.toFixed(2)}ms`);
 
   // Warm beginProcessing.
   const tWarmBegin = performance.now();
@@ -384,10 +362,7 @@ test('sharded store keeps cold/warm beginProcessing <50ms, registerAndSupersede 
   });
   const warmBeginMs = performance.now() - tWarmBegin;
   assert.equal(warmBegin.ok, true);
-  assert.ok(
-    warmBeginMs < 50,
-    `warm beginProcessing must stay <50ms, got ${warmBeginMs.toFixed(2)}ms`,
-  );
+  assert.ok(warmBeginMs < 50, `warm beginProcessing must stay <50ms, got ${warmBeginMs.toFixed(2)}ms`);
 
   // Cold registerAndSupersede with 200 historical generations + 10,000 tombstones.
   const tColdSup = performance.now();
@@ -411,10 +386,7 @@ test('sharded store keeps cold/warm beginProcessing <50ms, registerAndSupersede 
   const coldSupMs = performance.now() - tColdSup;
   assert.equal(coldSup.ok, true);
   assert.equal(coldSup.record.subject_generation, 201);
-  assert.ok(
-    coldSupMs < 100,
-    `cold registerAndSupersede must stay <100ms, got ${coldSupMs.toFixed(2)}ms`,
-  );
+  assert.ok(coldSupMs < 100, `cold registerAndSupersede must stay <100ms, got ${coldSupMs.toFixed(2)}ms`);
 
   // Warm registerAndSupersede (historical generations were pruned on first supersede).
   const tWarmSup = performance.now();
@@ -441,10 +413,7 @@ test('sharded store keeps cold/warm beginProcessing <50ms, registerAndSupersede 
     warmSup.superseded.map((entry) => entry.request_id),
     ['req_sup_201'],
   );
-  assert.ok(
-    warmSupMs < 100,
-    `warm registerAndSupersede must stay <100ms, got ${warmSupMs.toFixed(2)}ms`,
-  );
+  assert.ok(warmSupMs < 100, `warm registerAndSupersede must stay <100ms, got ${warmSupMs.toFixed(2)}ms`);
 
   // Average getStatus poll latency across 50 polls.
   const tPoll = performance.now();
@@ -454,10 +423,7 @@ test('sharded store keeps cold/warm beginProcessing <50ms, registerAndSupersede 
     assert.equal(st.status, 'pending');
   }
   const avgGetStatusMs = (performance.now() - tPoll) / 50;
-  assert.ok(
-    avgGetStatusMs < 2,
-    `getStatus average must stay <2ms, got ${avgGetStatusMs.toFixed(2)}ms`,
-  );
+  assert.ok(avgGetStatusMs < 2, `getStatus average must stay <2ms, got ${avgGetStatusMs.toFixed(2)}ms`);
 });
 
 test('transparent flat v2 store read fallback preserves pure-read semantics and upgrades cleanly on write', (t) => {
@@ -528,7 +494,13 @@ test('transparent flat v2 store read fallback preserves pure-read semantics and 
   assert.equal(reader.get(flatActiveId).status, 'pending');
   assert.equal(reader.getStatus(flatActiveId).found, true);
   assert.equal(reader.get(flatTombId), null);
-  assert.equal(reader.list().map((r) => r.request_id).join(','), flatActiveId);
+  assert.equal(
+    reader
+      .list()
+      .map((r) => r.request_id)
+      .join(','),
+    flatActiveId,
+  );
   assert.equal(fs.existsSync(path.join(storeDir, 'active')), false);
   assert.equal(fs.existsSync(path.join(storeDir, 'tombstones')), false);
   assert.equal(fs.existsSync(path.join(storeDir, 'subjects')), false);
@@ -559,4 +531,3 @@ test('transparent flat v2 store read fallback preserves pure-read semantics and 
   assert.equal(reader.get(flatActiveId).status, 'invalidated');
   assert.equal(reader.get('req_sharded_2').status, 'pending');
 });
-

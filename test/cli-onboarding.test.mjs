@@ -45,11 +45,7 @@ function makeStream() {
 function makePkgRoot(dir, version = '1.0.0') {
   const pkgRoot = path.join(dir, 'pkg');
   fs.mkdirSync(pkgRoot, { recursive: true });
-  fs.writeFileSync(
-    path.join(pkgRoot, 'package.json'),
-    JSON.stringify({ name: 'agent-lark-ui', version }),
-    'utf8',
-  );
+  fs.writeFileSync(path.join(pkgRoot, 'package.json'), JSON.stringify({ name: 'agent-lark-ui', version }), 'utf8');
   return pkgRoot;
 }
 
@@ -130,10 +126,11 @@ test('doctor JSON shape, exact check order, fully configured fixture exits 0 and
   const dir = tmpDir(t);
   const pkgRoot = makePkgRoot(dir);
   const { envFile, storePath } = fullEnvFile(dir);
-  const { code, json, stdout, stderr } = await runDoctorJson(
-    ['--env-file', envFile, '--json'],
-    { env: {}, cwd: dir, packageRoot: pkgRoot },
-  );
+  const { code, json, stdout, stderr } = await runDoctorJson(['--env-file', envFile, '--json'], {
+    env: {},
+    cwd: dir,
+    packageRoot: pkgRoot,
+  });
 
   assert.equal(code, 0);
   assert.equal(stderr, '');
@@ -151,12 +148,7 @@ test('doctor JSON shape, exact check order, fully configured fixture exits 0 and
     assert.ok(check.detail.length > 0);
     if ('hint' in check) assert.equal(typeof check.hint, 'string');
   }
-  for (const forbidden of [
-    SECRET_SENTINEL,
-    APP_ID_SENTINEL,
-    WEBHOOK_TOKEN_SENTINEL,
-    CHAT_SENTINEL,
-  ]) {
+  for (const forbidden of [SECRET_SENTINEL, APP_ID_SENTINEL, WEBHOOK_TOKEN_SENTINEL, CHAT_SENTINEL]) {
     assert.ok(!stdout.includes(forbidden), `stdout must not contain ${forbidden}`);
   }
 });
@@ -293,7 +285,7 @@ test('doctor store_writable fails when access check throws, without creating dir
     packageRoot: pkgRoot,
     accessSync: () => {
       const error = new Error('EACCES');
-      error.code = 'EACCES';
+      /** @type {any} */ (error).code = 'EACCES';
       throw error;
     },
   });
@@ -371,10 +363,11 @@ test('doctor missing explicit --env-file exits 2; usage errors exit 2', async (t
     assert.ok(stderr.text.length > 0);
   }
 
-  const duplicate = await runDoctorJson(
-    ['--env-file', missing, '--env-file', missing, '--json'],
-    { env: {}, cwd: dir, packageRoot: pkgRoot },
-  );
+  const duplicate = await runDoctorJson(['--env-file', missing, '--env-file', missing, '--json'], {
+    env: {},
+    cwd: dir,
+    packageRoot: pkgRoot,
+  });
   assert.equal(duplicate.code, 2);
 });
 
@@ -468,10 +461,12 @@ test('doctor --live token_probe ok on success; token never printed; request uses
       },
     },
   };
-  const { code, json, stdout, stderr } = await runDoctorJson(
-    ['--env-file', envFile, '--json', '--live'],
-    { env: {}, cwd: dir, packageRoot: pkgRoot, client },
-  );
+  const { code, json, stdout, stderr } = await runDoctorJson(['--env-file', envFile, '--json', '--live'], {
+    env: {},
+    cwd: dir,
+    packageRoot: pkgRoot,
+    client,
+  });
   assert.equal(code, 0);
   assert.equal(stderr, '');
   assert.deepEqual(capturedArgs, {
@@ -522,10 +517,12 @@ test('doctor --live token_probe fail on non-zero code is sanitized and exits 1',
       },
     },
   };
-  const { code, json, stdout, stderr } = await runDoctorJson(
-    ['--env-file', envFile, '--json', '--live'],
-    { env: {}, cwd: dir, packageRoot: pkgRoot, client },
-  );
+  const { code, json, stdout, stderr } = await runDoctorJson(['--env-file', envFile, '--json', '--live'], {
+    env: {},
+    cwd: dir,
+    packageRoot: pkgRoot,
+    client,
+  });
   assert.equal(code, 1);
   assert.equal(stderr, '');
   const probe = json.checks.at(-1);
@@ -554,10 +551,12 @@ test('doctor --live token_probe throws are sanitized and never contain stack tra
       },
     },
   };
-  const { code, json, stdout } = await runDoctorJson(
-    ['--env-file', envFile, '--json', '--live'],
-    { env: {}, cwd: dir, packageRoot: pkgRoot, client },
-  );
+  const { code, json, stdout } = await runDoctorJson(['--env-file', envFile, '--json', '--live'], {
+    env: {},
+    cwd: dir,
+    packageRoot: pkgRoot,
+    client,
+  });
   assert.equal(code, 1);
   const probe = json.checks.at(-1);
   assert.equal(probe.status, 'fail');
@@ -582,10 +581,12 @@ test('doctor --live token_probe skips when credentials are incomplete', async (t
       },
     },
   };
-  const { code, json } = await runDoctorJson(
-    ['--env-file', envFile, '--json', '--live'],
-    { env: {}, cwd: dir, packageRoot: pkgRoot, client },
-  );
+  const { code, json } = await runDoctorJson(['--env-file', envFile, '--json', '--live'], {
+    env: {},
+    cwd: dir,
+    packageRoot: pkgRoot,
+    client,
+  });
   assert.equal(code, 1);
   assert.equal(called, false);
   const probe = json.checks.at(-1);
@@ -598,6 +599,7 @@ test('doctor --live builds client via injected sdk when no client is injected', 
   const dir = tmpDir(t);
   const pkgRoot = makePkgRoot(dir);
   const { envFile } = fullEnvFile(dir);
+  /** @type {any} */
   let constructorOptions = null;
   const fakeSdk = {
     Domain: { Feishu: 'https://open.feishu.cn' },
@@ -620,10 +622,12 @@ test('doctor --live builds client via injected sdk when no client is injected', 
       }
     },
   };
-  const { code, json, stdout } = await runDoctorJson(
-    ['--env-file', envFile, '--json', '--live'],
-    { env: {}, cwd: dir, packageRoot: pkgRoot, sdk: fakeSdk },
-  );
+  const { code, json, stdout } = await runDoctorJson(['--env-file', envFile, '--json', '--live'], {
+    env: {},
+    cwd: dir,
+    packageRoot: pkgRoot,
+    sdk: fakeSdk,
+  });
   assert.equal(code, 0);
   assert.equal(constructorOptions.appId, APP_ID_SENTINEL);
   assert.equal(constructorOptions.appSecret, SECRET_SENTINEL);
@@ -647,10 +651,13 @@ test('doctor --live token_probe fails with timeout detail when probe hangs', asy
     },
   };
   const started = Date.now();
-  const { code, json } = await runDoctorJson(
-    ['--env-file', envFile, '--json', '--live'],
-    { env: {}, cwd: dir, packageRoot: pkgRoot, client, timeoutMs: 50 },
-  );
+  const { code, json } = await runDoctorJson(['--env-file', envFile, '--json', '--live'], {
+    env: {},
+    cwd: dir,
+    packageRoot: pkgRoot,
+    client,
+    timeoutMs: 50,
+  });
   const elapsed = Date.now() - started;
   assert.equal(code, 1);
   const probe = json.checks.at(-1);
@@ -722,10 +729,10 @@ test('init without optional flags writes only required keys and trailing newline
   const home = path.join(dir, 'home');
   fs.mkdirSync(home, { recursive: true });
   const secret = 'init-secret-sentinel-2b8e';
-  const { code, json } = await runInitJson(
-    ['--app-id', 'app_one', '--app-secret', secret, '--json'],
-    { env: { HOME: home }, cwd: dir },
-  );
+  const { code, json } = await runInitJson(['--app-id', 'app_one', '--app-secret', secret, '--json'], {
+    env: { HOME: home },
+    cwd: dir,
+  });
   assert.equal(code, 0);
   const target = path.join(home, '.config', 'agent-lark-ui', '.env');
   assert.equal(json.env_file, target);
@@ -745,10 +752,12 @@ test('init --env-file relative path resolves against cwd and human output is sil
   const secret = 'init-secret-sentinel-7d44';
   const stdout = makeStream();
   const stderr = makeStream();
-  const code = await runInit(
-    ['--env-file', 'config/local.env', '--app-id', 'app_two', '--app-secret', secret],
-    { env: {}, cwd: dir, stdout, stderr },
-  );
+  const code = await runInit(['--env-file', 'config/local.env', '--app-id', 'app_two', '--app-secret', secret], {
+    env: {},
+    cwd: dir,
+    stdout,
+    stderr,
+  });
   assert.equal(code, 0);
   assert.equal(stderr.text, '');
   const target = path.join(dir, 'config', 'local.env');
@@ -780,10 +789,12 @@ test('init refuses existing target without --force (exit 1, ENV_FILE_EXISTS, zer
 
   const hOut = makeStream();
   const hErr = makeStream();
-  const hCode = await runInit(
-    ['--env-file', target, '--app-id', 'app', '--app-secret', 'secret-value'],
-    { env: {}, cwd: dir, stdout: hOut, stderr: hErr },
-  );
+  const hCode = await runInit(['--env-file', target, '--app-id', 'app', '--app-secret', 'secret-value'], {
+    env: {},
+    cwd: dir,
+    stdout: hOut,
+    stderr: hErr,
+  });
   assert.equal(hCode, 1);
   assert.equal(hOut.text, '');
   assert.match(hErr.text, /already exists/);
@@ -796,10 +807,12 @@ test('init --force overwrites atomically with 0600 and leaves no temp files', as
   const secret = 'init-force-secret-sentinel-9a1c';
   const stdout = makeStream();
   const stderr = makeStream();
-  const code = await runInit(
-    ['--env-file', target, '--app-id', 'app_new', '--app-secret', secret, '--force'],
-    { env: {}, cwd: dir, stdout, stderr },
-  );
+  const code = await runInit(['--env-file', target, '--app-id', 'app_new', '--app-secret', secret, '--force'], {
+    env: {},
+    cwd: dir,
+    stdout,
+    stderr,
+  });
   assert.equal(code, 0);
   assert.equal(stderr.text, '');
   assert.equal(stdout.text, `Overwrote ${target} (mode 0600).\n`);
@@ -818,10 +831,12 @@ test('init --dry-run creates nothing and reports planned keys without values', a
   const secret = 'init-dry-secret-sentinel-33bd';
   const stdout = makeStream();
   const stderr = makeStream();
-  const code = await runInit(
-    ['--app-id', 'app_dry', '--app-secret', secret, '--dry-run'],
-    { env: { XDG_CONFIG_HOME: xdg }, cwd: dir, stdout, stderr },
-  );
+  const code = await runInit(['--app-id', 'app_dry', '--app-secret', secret, '--dry-run'], {
+    env: { XDG_CONFIG_HOME: xdg },
+    cwd: dir,
+    stdout,
+    stderr,
+  });
   assert.equal(code, 0);
   assert.equal(stderr.text, '');
   assert.ok(stdout.text.includes('0600'));
@@ -833,10 +848,10 @@ test('init --dry-run creates nothing and reports planned keys without values', a
   assert.ok(!stdout.text.includes('app_dry'));
   assert.ok(!fs.existsSync(xdg));
 
-  const jsonRun = await runInitJson(
-    ['--app-id', 'app_dry', '--app-secret', secret, '--dry-run', '--json'],
-    { env: { XDG_CONFIG_HOME: xdg }, cwd: dir },
-  );
+  const jsonRun = await runInitJson(['--app-id', 'app_dry', '--app-secret', secret, '--dry-run', '--json'], {
+    env: { XDG_CONFIG_HOME: xdg },
+    cwd: dir,
+  });
   assert.equal(jsonRun.code, 0);
   assert.equal(jsonRun.json.ok, true);
   assert.equal(jsonRun.json.dry_run, true);
@@ -866,16 +881,7 @@ test('init --dry-run on existing target refuses without --force and previews ove
   const forcedOut = makeStream();
   const forcedErr = makeStream();
   const forced = await runInit(
-    [
-      '--env-file',
-      target,
-      '--app-id',
-      'app',
-      '--app-secret',
-      'secret',
-      '--dry-run',
-      '--force',
-    ],
+    ['--env-file', target, '--app-id', 'app', '--app-secret', 'secret', '--dry-run', '--force'],
     { env: {}, cwd: dir, stdout: forcedOut, stderr: forcedErr },
   );
   assert.equal(forced, 0);
@@ -888,17 +894,7 @@ test('init --dry-run on existing target refuses without --force and previews ove
   assert.deepEqual(fs.readdirSync(dir), ['dry-existing.env']);
 
   const forcedJson = await runInitJson(
-    [
-      '--env-file',
-      target,
-      '--app-id',
-      'app',
-      '--app-secret',
-      'secret',
-      '--dry-run',
-      '--force',
-      '--json',
-    ],
+    ['--env-file', target, '--app-id', 'app', '--app-secret', 'secret', '--dry-run', '--force', '--json'],
     { env: {}, cwd: dir },
   );
   assert.equal(forcedJson.code, 0);
@@ -959,25 +955,11 @@ test('init rejects invalid values with exit 2, zero writes, and never echoes the
       sentinel: 'not-a-chat-sentinel',
     },
     {
-      argv: [
-        '--app-id',
-        'ok_app',
-        '--app-secret',
-        'sec',
-        '--webhook-url',
-        'ftp://example.invalid/hook',
-      ],
+      argv: ['--app-id', 'ok_app', '--app-secret', 'sec', '--webhook-url', 'ftp://example.invalid/hook'],
       sentinel: 'ftp://example.invalid/hook',
     },
     {
-      argv: [
-        '--app-id',
-        'ok_app',
-        '--app-secret',
-        'sec',
-        '--webhook-url',
-        'https://example.invalid/hook with space',
-      ],
+      argv: ['--app-id', 'ok_app', '--app-secret', 'sec', '--webhook-url', 'https://example.invalid/hook with space'],
       sentinel: 'hook with space',
     },
     {
@@ -1041,20 +1023,17 @@ test('init interactive TTY prompts for missing values and secret prompt is marke
   // Flags satisfy required values: no prompt is invoked on a TTY.
   const prompts2 = [];
   const target2 = path.join(dir, 'interactive-flags.env');
-  const code2 = await runInit(
-    ['--env-file', target2, '--app-id', 'flag_app', '--app-secret', 'flag_secret'],
-    {
-      env: {},
-      cwd: dir,
-      isTTY: true,
-      stdout: makeStream(),
-      stderr: makeStream(),
-      async prompt() {
-        prompts2.push(1);
-        return 'should-not-be-used';
-      },
+  const code2 = await runInit(['--env-file', target2, '--app-id', 'flag_app', '--app-secret', 'flag_secret'], {
+    env: {},
+    cwd: dir,
+    isTTY: true,
+    stdout: makeStream(),
+    stderr: makeStream(),
+    async prompt() {
+      prompts2.push(1);
+      return 'should-not-be-used';
     },
-  );
+  });
   assert.equal(code2, 0);
   assert.equal(prompts2.length, 0);
 

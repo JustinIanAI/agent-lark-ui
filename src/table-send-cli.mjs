@@ -15,22 +15,11 @@ import {
   scrubSecrets,
   shouldResolveDefaultChatId,
 } from './cli-helpers.mjs';
-import {
-  ConfigError,
-  isValidChatId,
-  loadConfig,
-  resolveDefaultChatId,
-  resolveEnvFilePath,
-} from './config.mjs';
+import { ConfigError, isValidChatId, loadConfig, resolveDefaultChatId, resolveEnvFilePath } from './config.mjs';
 import { createLogger } from './logger.mjs';
 import { MAX_UPLOAD_BYTES, inspectImageFile } from './media.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
-import {
-  TABLE_MODES,
-  normalizeTableSpec,
-  renderTableCard,
-  resolveTableLayoutMode,
-} from './table-card.mjs';
+import { TABLE_MODES, normalizeTableSpec, renderTableCard, resolveTableLayoutMode } from './table-card.mjs';
 import { sendTableCard } from './table-send.mjs';
 
 export { UsageError };
@@ -59,15 +48,7 @@ Examples:
   node bin/agent-lark-table.mjs --table examples/table-wide-matrix.json --image ./matrix.png --chat-id oc_xxx --json
   node bin/agent-lark-table.mjs --table examples/table-long-comparison.json --message-id om_xxx --mode kv_cards --json`;
 
-const VALUE_FLAGS = new Set([
-  '--table',
-  '--chat-id',
-  '--message-id',
-  '--title',
-  '--mode',
-  '--image',
-  '--env-file',
-]);
+const VALUE_FLAGS = new Set(['--table', '--chat-id', '--message-id', '--title', '--mode', '--image', '--env-file']);
 const BOOLEAN_FLAGS = new Set(['--dry-run', '--json', '--help', '-h']);
 
 /**
@@ -123,11 +104,7 @@ export function parseTableSendArgs(argv = [], parserOptions = {}) {
     if (value === undefined) {
       index += 1;
       value = args[index];
-      if (
-        value === undefined ||
-        BOOLEAN_FLAGS.has(value) ||
-        VALUE_FLAGS.has(value.split('=')[0])
-      ) {
+      if (value === undefined || BOOLEAN_FLAGS.has(value) || VALUE_FLAGS.has(value.split('=')[0])) {
         throw new UsageError(`Missing value for ${flag}.`);
       }
     }
@@ -168,9 +145,7 @@ export function parseTableSendArgs(argv = [], parserOptions = {}) {
   }
   if (!opts.dryRun && !opts.messageId && !opts.chatId && defaultChatId) {
     if (!isValidChatId(defaultChatId)) {
-      throw new UsageError(
-        'FEISHU_CHAT_ID/LARK_CHAT_ID must be a Feishu chat id (oc_...)',
-      );
+      throw new UsageError('FEISHU_CHAT_ID/LARK_CHAT_ID must be a Feishu chat id (oc_...)');
     }
     opts.chatId = defaultChatId;
   }
@@ -222,7 +197,7 @@ async function readTable(options, io) {
   } catch (error) {
     const detail = Array.isArray(error?.errors)
       ? error.errors.map((entry) => `${entry.code}@${entry.path}`).join(', ')
-      : error?.message ?? String(error);
+      : (error?.message ?? String(error));
     throw new UsageError(`Invalid TableSpec: ${detail}`);
   }
 }
@@ -403,9 +378,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     }
     return 0;
   } catch (error) {
-    stderrWrite(
-      `agent-lark-table: ${scrubSecrets(error?.message ?? error, [config.appSecret])}`,
-    );
+    stderrWrite(`agent-lark-table: ${scrubSecrets(error?.message ?? error, [config.appSecret])}`);
     return error instanceof UsageError ? 2 : 1;
   }
 }

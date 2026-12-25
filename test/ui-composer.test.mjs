@@ -3,17 +3,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import {
-  BLOCK_TYPES,
-  validateBlocks,
-} from '../src/blocks.mjs';
-import {
-  FEISHU_CARD_V2_PROFILE,
-} from '../src/im-capability.mjs';
-import {
-  composeDecisionSurface,
-  composeDecisionSurfaceSync,
-} from '../src/ui-composer.mjs';
+import { validateBlocks } from '../src/blocks.mjs';
+import { FEISHU_CARD_V2_PROFILE } from '../src/im-capability.mjs';
+import { composeDecisionSurface, composeDecisionSurfaceSync } from '../src/ui-composer.mjs';
 
 const modulePath = fileURLToPath(new URL('../src/ui-composer.mjs', import.meta.url));
 
@@ -70,16 +62,7 @@ test('S2-T1: composeDecisionSurface with no options returns the detailed rule-ta
   assert.ok(Array.isArray(result.blocks));
   assert.deepEqual(
     result.blocks.map((block) => block.type),
-    [
-      'summary',
-      'callout',
-      'callout',
-      'table',
-      'callout',
-      'metric_row',
-      'collapsible',
-      'actions',
-    ],
+    ['summary', 'callout', 'callout', 'table', 'callout', 'metric_row', 'collapsible', 'actions'],
   );
 });
 
@@ -88,16 +71,7 @@ test('S2-T1: detailed reproduces today pr-review buildBlocks order exactly', asy
   const result = await composeDecisionSurface(input, { layoutHint: 'detailed' });
   assert.deepEqual(
     result.blocks.map((block) => block.type),
-    [
-      'summary',
-      'callout',
-      'callout',
-      'table',
-      'callout',
-      'metric_row',
-      'collapsible',
-      'actions',
-    ],
+    ['summary', 'callout', 'callout', 'table', 'callout', 'metric_row', 'collapsible', 'actions'],
   );
 });
 
@@ -129,13 +103,7 @@ test('S2-T1: executive keeps summary, CI callout, metric_row and actions with on
   });
   assert.deepEqual(
     result.blocks.map((block) => block.type),
-    [
-      'summary',
-      'callout',
-      'metric_row',
-      'collapsible',
-      'actions',
-    ],
+    ['summary', 'callout', 'metric_row', 'collapsible', 'actions'],
   );
   assert.equal(result.blocks.filter((block) => block.type === 'callout').length, 1);
   const panels = result.blocks.filter((block) => block.type === 'collapsible');
@@ -150,10 +118,12 @@ test('S2-T1: invalid layoutHint fails closed with INVALID_LAYOUT_HINT', async ()
   for (const hint of ['bogus', '', 'COMPACT', null]) {
     await assert.rejects(
       () => composeDecisionSurface(representativeInput(), { layoutHint: hint }),
-      (error) => {
-        assert.equal(error.code, 'INVALID_LAYOUT_HINT');
-        return true;
-      },
+      /** @type {(error: any) => any} */ (
+        (error) => {
+          assert.equal(error.code, 'INVALID_LAYOUT_HINT');
+          return true;
+        }
+      ),
       `layoutHint ${JSON.stringify(hint)} must fail closed`,
     );
   }
@@ -174,10 +144,7 @@ test('S2-T1: core output passes validateBlocks and the profile allowlist', async
     const validation = validateBlocks(result.blocks);
     assert.equal(validation.ok, true, `${hint}: ${JSON.stringify(validation.errors)}`);
     for (const block of result.blocks) {
-      assert.ok(
-        FEISHU_CARD_V2_PROFILE.allowed_block_types.includes(block.type),
-        `disallowed block type ${block.type}`,
-      );
+      assert.ok(FEISHU_CARD_V2_PROFILE.allowed_block_types.includes(block.type), `disallowed block type ${block.type}`);
     }
   }
 });
@@ -192,9 +159,7 @@ test('S2-T1: core output is stable across object identity (no input mutation, no
 test('S2-T1: composer core module has zero LLM/network/random/wall-clock', async () => {
   const source = readFileSync(modulePath, 'utf8');
   // Strip comments so prose like "zero Math.random" cannot false-positive.
-  const code = source
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/\/\/[^\n]*/g, '');
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
   assert.equal(/fetch\s*\(/.test(code), false, 'no fetch calls');
   assert.equal(/Math\.random/.test(code), false, 'no Math.random');
   assert.equal(/new Date|Date\.now|performance\.now/.test(code), false, 'no wall-clock reads');
@@ -229,9 +194,12 @@ test('P1-2: timeoutMs null disables the guard for that invocation (a 330 ms adap
   const { registerComposerAdapter } = await import('../src/ui-composer.mjs');
   registerComposerAdapter({
     name: 'probe-null-timeout',
-    compose: () => new Promise((resolve) => setTimeout(() => {
-      resolve([{ type: 'summary', markdown: 'ADAPTER-OK' }]);
-    }, 330)),
+    compose: () =>
+      new Promise((resolve) =>
+        setTimeout(() => {
+          resolve([{ type: 'summary', markdown: 'ADAPTER-OK' }]);
+        }, 330),
+      ),
   });
   const result = await composeDecisionSurface(representativeInput(), {
     adapter: 'probe-null-timeout',
@@ -269,19 +237,13 @@ test('P1-4: executive preserves ALL evidence chunks (20k diff + 20k evidence)', 
     review: null,
   });
   const result = await composeDecisionSurface(input, { layoutHint: 'executive' });
-  assert.equal(result.ok !== false, true);
+  assert.equal(/** @type {any} */ (result).ok !== false, true);
   const allMarkdown = result.blocks
     .filter((block) => block.type === 'collapsible')
     .map((block) => block.markdown)
     .join('\n');
-  assert.ok(
-    allMarkdown.includes('D'.repeat(1000)),
-    'diff content preserved',
-  );
-  assert.ok(
-    allMarkdown.includes('E'.repeat(1000)),
-    'evidence content preserved (never silently dropped)',
-  );
+  assert.ok(allMarkdown.includes('D'.repeat(1000)), 'diff content preserved');
+  assert.ok(allMarkdown.includes('E'.repeat(1000)), 'evidence content preserved (never silently dropped)');
 });
 
 test('P1-5: core composition respects profile.allowed_block_types (restricted profile)', async () => {
@@ -309,7 +271,9 @@ test('P1-3: adapter fallback output is filtered by profile.allowed_block_types a
   });
   registerComposerAdapter({
     name: 'probe-r2-restricted-throw',
-    compose: () => { throw new Error('boom'); },
+    compose: () => {
+      throw new Error('boom');
+    },
   });
   const noAdapter = await composeDecisionSurface(representativeInput(), {
     profile: restricted,
@@ -349,17 +313,12 @@ test('P1-4: max_block_markdown: 100 core output passes validateBlocks (never 305
   });
   const result = await Promise.race([
     worker,
-    new Promise((_, reject) =>
-      setTimeout(() => reject(new Error('P1-7: composer hung > 2s')), 2000),
-    ),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('P1-7: composer hung > 2s')), 2000)),
   ]);
   assert.ok(Array.isArray(result.blocks), 'composer returned blocks without hanging');
   const validation = validateBlocks(result.blocks);
   assert.equal(validation.ok, true, `tiny-profile blocks must be valid: ${JSON.stringify(validation.errors)}`);
-  assert.ok(
-    result.blocks.length <= 64,
-    `at most ${64} blocks (got ${result.blocks.length})`,
-  );
+  assert.ok(result.blocks.length <= 64, `at most ${64} blocks (got ${result.blocks.length})`);
   for (const block of result.blocks) {
     if (typeof block.markdown === 'string') {
       assert.ok(block.markdown.length > 0, 'no empty markdown blocks');
@@ -465,11 +424,7 @@ test('P1-1: max_block_markdown 300/500 + 20k diff + 20k evidence never drops act
     });
     assert.equal(result.source, 'core');
     const validation = validateBlocks(result.blocks);
-    assert.equal(
-      validation.ok,
-      true,
-      `max_block_markdown ${maxBlockMarkdown}: ${JSON.stringify(validation.errors)}`,
-    );
+    assert.equal(validation.ok, true, `max_block_markdown ${maxBlockMarkdown}: ${JSON.stringify(validation.errors)}`);
     assert.ok(result.blocks.length <= 64, `at most 64 blocks (got ${result.blocks.length})`);
     assert.ok(
       result.blocks.some((block) => block.type === 'actions'),
@@ -508,15 +463,15 @@ test('P1-1: sync core entry enforces the same limits for a tiny profile', async 
   assert.equal(validation.ok, true, `sync tiny-profile blocks must be valid: ${JSON.stringify(validation.errors)}`);
   assert.ok(result.blocks.length <= 64);
   assert.ok(result.blocks.some((block) => block.type === 'actions'));
-    for (const block of result.blocks) {
-      if (typeof block.markdown === 'string') {
-        assert.ok(
-          block.markdown.length <= Math.min(tiny.max_block_markdown, 20_000),
-          `sync block markdown must fit the profile limit (got ${block.markdown.length})`,
-        );
-      }
+  for (const block of result.blocks) {
+    if (typeof block.markdown === 'string') {
+      assert.ok(
+        block.markdown.length <= Math.min(tiny.max_block_markdown, 20_000),
+        `sync block markdown must fit the profile limit (got ${block.markdown.length})`,
+      );
     }
-  });
+  }
+});
 
 test('executiveFoldBlock passes maxMarkdown to riskCalloutBlocks and avoids inflating executive chunks to 64 blocks under max_block_markdown: 300', async () => {
   const { createImCapabilityProfile } = await import('../src/im-capability.mjs');
@@ -527,10 +482,7 @@ test('executiveFoldBlock passes maxMarkdown to riskCalloutBlocks and avoids infl
   // Long risk lines (> chunkLimit = 44) that previously went uncapped when
   // executiveFoldBlock omitted the 3rd maxMarkdown argument to riskCalloutBlocks,
   // inflating executive collapsible chunks all the way to the 64-block cap.
-  const longRisks = Array.from(
-    { length: 20 },
-    (_, i) => `Risk ${i + 1}: ${'R'.repeat(200)}`,
-  );
+  const longRisks = Array.from({ length: 20 }, (_, i) => `Risk ${i + 1}: ${'R'.repeat(200)}`);
   const input = representativeInput({
     risks: longRisks,
     review: null,
@@ -546,11 +498,7 @@ test('executiveFoldBlock passes maxMarkdown to riskCalloutBlocks and avoids infl
   assert.equal(result.source, 'core');
   assert.deepEqual(result.warnings, []);
   const validation = validateBlocks(result.blocks);
-  assert.equal(
-    validation.ok,
-    true,
-    `executive blocks must be valid: ${JSON.stringify(validation.errors)}`,
-  );
+  assert.equal(validation.ok, true, `executive blocks must be valid: ${JSON.stringify(validation.errors)}`);
   const collapsibles = result.blocks.filter((b) => b.type === 'collapsible');
   // With maxMarkdown (300) passed into riskCalloutBlocks, the merged risk text
   // is capped at 300 chars before folding into executive chunks (~8 chunks

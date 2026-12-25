@@ -17,6 +17,7 @@ import {
 import { scrubConfiguredSecrets } from '../../secret-scrub.mjs';
 import { invalidToolArguments } from '../validator.mjs';
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 export function createLifecycleHandlers(ctx) {
@@ -35,12 +36,7 @@ export function createLifecycleHandlers(ctx) {
     const requestId = args.request_id;
     const reason = args.reason;
     if (reason !== undefined) {
-      if (
-        typeof reason !== 'string' ||
-        reason.trim() === '' ||
-        reason.length > 500 ||
-        CONTROL_CHAR_RE.test(reason)
-      ) {
+      if (typeof reason !== 'string' || reason.trim() === '' || reason.length > 500 || CONTROL_CHAR_RE.test(reason)) {
         return invalidToolArguments(toolName, [
           {
             path: 'arguments.reason',
@@ -68,16 +64,12 @@ export function createLifecycleHandlers(ctx) {
           code: 'STORE_ERROR',
           tool: toolName,
           request_id: requestId,
-          message: scrubConfiguredSecrets(
-            error?.message ?? 'decision store error',
-            activeSecrets(),
-          ).split('\n')[0],
+          message: scrubConfiguredSecrets(error?.message ?? 'decision store error', activeSecrets()).split('\n')[0],
         };
       }
     }
 
-    const hasPreRegisteredChannel =
-      typeof hasChannel === 'function' && hasChannel();
+    const hasPreRegisteredChannel = typeof hasChannel === 'function' && hasChannel();
     const baseSecrets = activeSecrets();
     let config = null;
     try {
@@ -96,10 +88,7 @@ export function createLifecycleHandlers(ctx) {
           code: 'CONFIG_ERROR',
           tool: toolName,
           request_id: requestId,
-          message: scrubConfiguredSecrets(
-            error?.message ?? 'configuration error',
-            baseSecrets,
-          ).split('\n')[0],
+          message: scrubConfiguredSecrets(error?.message ?? 'configuration error', baseSecrets).split('\n')[0],
         };
       }
     }
@@ -114,10 +103,7 @@ export function createLifecycleHandlers(ctx) {
         code: 'CHANNEL_INIT_ERROR',
         tool: toolName,
         request_id: requestId,
-        message: scrubConfiguredSecrets(
-          error?.message ?? 'channel initialization failed',
-          secrets,
-        ).split('\n')[0],
+        message: scrubConfiguredSecrets(error?.message ?? 'channel initialization failed', secrets).split('\n')[0],
       };
     }
 
@@ -132,9 +118,7 @@ export function createLifecycleHandlers(ctx) {
         now: clock,
       });
       if (typeof result?.patch_error === 'string') {
-        result.patch_error = scrubConfiguredSecrets(result.patch_error, secrets).split(
-          '\n',
-        )[0];
+        result.patch_error = scrubConfiguredSecrets(result.patch_error, secrets).split('\n')[0];
       }
       return { tool: toolName, ...result };
     } catch (error) {
@@ -143,10 +127,7 @@ export function createLifecycleHandlers(ctx) {
         code: 'LIFECYCLE_FAILED',
         tool: toolName,
         request_id: requestId,
-        message: scrubConfiguredSecrets(
-          error?.message ?? 'decision lifecycle update failed',
-          secrets,
-        ).split('\n')[0],
+        message: scrubConfiguredSecrets(error?.message ?? 'decision lifecycle update failed', secrets).split('\n')[0],
       };
     }
   };
@@ -168,9 +149,7 @@ export function createLifecycleHandlers(ctx) {
           ? 'reported_by'
           : 'execution_id';
       return {
-        ...invalidToolArguments(toolName, [
-          { path: `arguments.${field}`, why: validation.error },
-        ]),
+        ...invalidToolArguments(toolName, [{ path: `arguments.${field}`, why: validation.error }]),
         request_id: requestId,
         message: validation.error,
       };
@@ -197,16 +176,12 @@ export function createLifecycleHandlers(ctx) {
           code: 'STORE_ERROR',
           tool: toolName,
           request_id: requestId,
-          message: scrubConfiguredSecrets(
-            error?.message ?? 'decision store error',
-            activeSecrets(),
-          ).split(/\r?\n/)[0],
+          message: scrubConfiguredSecrets(error?.message ?? 'decision store error', activeSecrets()).split(/\r?\n/)[0],
         };
       }
     }
 
-    const hasPreRegisteredChannel =
-      typeof hasChannel === 'function' && hasChannel();
+    const hasPreRegisteredChannel = typeof hasChannel === 'function' && hasChannel();
     const baseSecrets = activeSecrets();
     let config = null;
     try {
@@ -225,10 +200,7 @@ export function createLifecycleHandlers(ctx) {
           code: 'CONFIG_ERROR',
           tool: toolName,
           request_id: requestId,
-          message: scrubConfiguredSecrets(
-            error?.message ?? 'configuration error',
-            baseSecrets,
-          ).split(/\r?\n/)[0],
+          message: scrubConfiguredSecrets(error?.message ?? 'configuration error', baseSecrets).split(/\r?\n/)[0],
         };
       }
     }
@@ -243,10 +215,7 @@ export function createLifecycleHandlers(ctx) {
         code: 'CHANNEL_INIT_ERROR',
         tool: toolName,
         request_id: requestId,
-        message: scrubConfiguredSecrets(
-          error?.message ?? 'channel initialization failed',
-          secrets,
-        ).split(/\r?\n/)[0],
+        message: scrubConfiguredSecrets(error?.message ?? 'channel initialization failed', secrets).split(/\r?\n/)[0],
       };
     }
 
@@ -264,9 +233,7 @@ export function createLifecycleHandlers(ctx) {
         secrets,
       });
       if (typeof result?.patch_error === 'string') {
-        result.patch_error = scrubConfiguredSecrets(result.patch_error, secrets).split(
-          /\r?\n/,
-        )[0];
+        result.patch_error = scrubConfiguredSecrets(result.patch_error, secrets).split(/\r?\n/)[0];
       }
       return { tool: toolName, ...result };
     } catch (error) {
@@ -275,10 +242,9 @@ export function createLifecycleHandlers(ctx) {
         code: 'STORE_ERROR',
         tool: toolName,
         request_id: requestId,
-        message: scrubConfiguredSecrets(
-          error?.message ?? 'decision execution update failed',
-          secrets,
-        ).split(/\r?\n/)[0],
+        message: scrubConfiguredSecrets(error?.message ?? 'decision execution update failed', secrets).split(
+          /\r?\n/,
+        )[0],
       };
     }
   };
@@ -295,23 +261,16 @@ export function createLifecycleHandlers(ctx) {
         code: 'STORE_ERROR',
         tool: 'get_decision_status',
         request_id: requestId,
-        message: scrubConfiguredSecrets(
-          error?.message ?? 'decision store error',
-          activeSecrets(),
-        ).split(/\r?\n/)[0],
+        message: scrubConfiguredSecrets(error?.message ?? 'decision store error', activeSecrets()).split(/\r?\n/)[0],
       };
     }
   };
 
   return {
-    invalidate_decision_card: async (args) =>
-      runLifecycleTool('invalidate_decision_card', 'invalidate', args),
-    cancel_decision_card: async (args) =>
-      runLifecycleTool('cancel_decision_card', 'cancel', args),
-    mark_decision_applied: async (args) =>
-      runExecutionTool('mark_decision_applied', 'apply', args),
-    mark_decision_failed: async (args) =>
-      runExecutionTool('mark_decision_failed', 'fail', args),
+    invalidate_decision_card: async (args) => runLifecycleTool('invalidate_decision_card', 'invalidate', args),
+    cancel_decision_card: async (args) => runLifecycleTool('cancel_decision_card', 'cancel', args),
+    mark_decision_applied: async (args) => runExecutionTool('mark_decision_applied', 'apply', args),
+    mark_decision_failed: async (args) => runExecutionTool('mark_decision_failed', 'fail', args),
     get_decision_status: runStatusTool,
   };
 }

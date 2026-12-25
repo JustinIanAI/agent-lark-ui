@@ -49,7 +49,7 @@ export const CHANNEL_REQUIRED_FEATURES = Object.freeze([
 ]);
 
 export class ChannelAdapterError extends Error {
-  constructor(message, { code } = {}) {
+  constructor(message, { code = undefined } = {}) {
     super(message);
     this.name = 'ChannelAdapterError';
     if (code !== undefined) this.code = code;
@@ -85,11 +85,7 @@ function cloneFrozenValue(value, seen = new WeakMap()) {
     const cloned = {};
     seen.set(value, cloned);
     for (const key of Object.keys(value)) {
-      if (
-        key === '__proto__' ||
-        key === 'constructor' ||
-        key === 'prototype'
-      ) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
         continue;
       }
       Object.defineProperty(cloned, key, {
@@ -111,44 +107,27 @@ function normalizeCapabilities(id, capabilities) {
   if (capabilities.channel !== id) {
     fail(`Channel "${id}" capabilities.channel must equal its id.`);
   }
-  if (
-    typeof capabilities.display_name !== 'string' ||
-    capabilities.display_name.trim() === ''
-  ) {
+  if (typeof capabilities.display_name !== 'string' || capabilities.display_name.trim() === '') {
     fail(`Channel "${id}" capabilities.display_name must be a non-empty string.`);
   }
-  if (
-    typeof capabilities.interface_version !== 'string' ||
-    capabilities.interface_version.trim() === ''
-  ) {
-    fail(
-      `Channel "${id}" capabilities.interface_version must be a non-empty string.`,
-    );
+  if (typeof capabilities.interface_version !== 'string' || capabilities.interface_version.trim() === '') {
+    fail(`Channel "${id}" capabilities.interface_version must be a non-empty string.`);
   }
-  if (
-    typeof capabilities.card_schema !== 'string' ||
-    capabilities.card_schema.trim() === ''
-  ) {
+  if (typeof capabilities.card_schema !== 'string' || capabilities.card_schema.trim() === '') {
     fail(`Channel "${id}" capabilities.card_schema must be a non-empty string.`);
   }
   const protocols = capabilities.protocols;
   if (!Array.isArray(protocols) || protocols.length === 0) {
-    fail(
-      `Channel "${id}" capabilities.protocols must be a non-empty string array.`,
-    );
+    fail(`Channel "${id}" capabilities.protocols must be a non-empty string array.`);
   }
   const normalizedProtocols = [];
   for (let index = 0; index < protocols.length; index += 1) {
     if (!Object.hasOwn(protocols, index)) {
-      fail(
-        `Channel "${id}" capabilities.protocols must not contain sparse holes.`,
-      );
+      fail(`Channel "${id}" capabilities.protocols must not contain sparse holes.`);
     }
     const protocol = protocols[index];
     if (typeof protocol !== 'string' || protocol.trim() === '') {
-      fail(
-        `Channel "${id}" capabilities.protocols must contain non-empty strings only.`,
-      );
+      fail(`Channel "${id}" capabilities.protocols must contain non-empty strings only.`);
     }
     normalizedProtocols.push(protocol);
   }
@@ -157,16 +136,12 @@ function normalizeCapabilities(id, capabilities) {
   }
   for (const feature of CHANNEL_REQUIRED_FEATURES) {
     if (typeof capabilities.features[feature] !== 'boolean') {
-      fail(
-        `Channel "${id}" capabilities.features.${feature} must be a boolean.`,
-      );
+      fail(`Channel "${id}" capabilities.features.${feature} must be a boolean.`);
     }
   }
   for (const [key, value] of Object.entries(capabilities.features)) {
     if (typeof value !== 'boolean') {
-      fail(
-        `Channel "${id}" capabilities.features.${key} must be a boolean.`,
-      );
+      fail(`Channel "${id}" capabilities.features.${key} must be a boolean.`);
     }
   }
 
@@ -184,6 +159,10 @@ function normalizeCapabilities(id, capabilities) {
   });
 }
 
+/**
+ * @param {any} definition
+ * @returns {Readonly<Record<string, any>>}
+ */
 export function defineChannelAdapter(definition) {
   if (!isPlainObject(definition, { allowNullPrototype: true })) {
     fail('Channel adapter definition must be a plain object.');
@@ -201,17 +180,11 @@ export function defineChannelAdapter(definition) {
   const normalized = {};
   for (const key of Object.keys(definition)) {
     if (key === 'id' || key === 'capabilities') continue;
-    if (
-      key === '__proto__' ||
-      key === 'constructor' ||
-      key === 'prototype'
-    ) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
       continue;
     }
     const value = definition[key];
-    const safeValue = CHANNEL_REQUIRED_METHODS.includes(key)
-      ? freezeMethod(value)
-      : cloneFrozenValue(value);
+    const safeValue = CHANNEL_REQUIRED_METHODS.includes(key) ? freezeMethod(value) : cloneFrozenValue(value);
     Object.defineProperty(normalized, key, {
       value: safeValue,
       enumerable: true,
@@ -255,9 +228,7 @@ export function createChannelRegistry(initialAdapters = []) {
   const adapters = new Map();
 
   const register = freezeMethod((adapter) => {
-    const normalized = canonicalAdapters.has(adapter)
-      ? adapter
-      : defineChannelAdapter(adapter);
+    const normalized = canonicalAdapters.has(adapter) ? adapter : defineChannelAdapter(adapter);
     if (adapters.has(normalized.id)) {
       fail(`Channel "${normalized.id}" is already registered.`);
     }

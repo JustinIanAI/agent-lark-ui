@@ -50,11 +50,7 @@ function markdownText(node, out = []) {
   return out.join('\n');
 }
 
-function cardActionEvent({
-  requestId = 'req_r3',
-  choiceId = 'approve',
-  eventId = 'evt_r3',
-} = {}) {
+function cardActionEvent({ requestId = 'req_r3', choiceId = 'approve', eventId = 'evt_r3' } = {}) {
   return {
     schema: '2.0',
     header: { event_id: eventId, event_type: 'card.action.trigger' },
@@ -81,8 +77,7 @@ async function callTool(server, id, name, args) {
     method: 'tools/call',
     params: { name, arguments: args },
   });
-  const payload = response.result?.structuredContent ??
-    JSON.parse(response.result.content[0].text);
+  const payload = response.result?.structuredContent ?? JSON.parse(response.result.content[0].text);
   return { response, payload };
 }
 
@@ -90,7 +85,7 @@ async function callTool(server, id, name, args) {
 // P2-1: handleCardAction degrades safely on store lock/busy errors
 // ---------------------------------------------------------------------------
 
-function makeCallback(t, { storeMutator } = {}) {
+function makeCallback(t, { storeMutator = undefined } = {}) {
   const store = new HitlRequestStore({
     filePath: path.join(tmpDir(t), 'requests.json'),
     now: () => new Date('2026-12-17T16:10:00.000Z'),
@@ -116,9 +111,7 @@ test('P2-1 handleCardAction returns a safe warning toast on store lock timeout',
   const { store, handler, forwarded } = makeCallback(t, {
     storeMutator(instance) {
       instance.beginProcessing = () => {
-        throw new HitlStoreError(
-          'Timed out waiting for HITL request store lock (/tmp/requests.json.lock).',
-        );
+        throw new HitlStoreError('Timed out waiting for HITL request store lock (/tmp/requests.json.lock).');
       };
     },
   });
@@ -203,7 +196,7 @@ test('P2-3 sendDecisionRequest returns scrubbed partial result when store persis
   const originalLink = fs.linkSync;
   fs.linkSync = () => {
     const error = new Error(`persist failed while handling ${secret}`);
-    error.code = 'EIO';
+    /** @type {any} */ (error).code = 'EIO';
     throw error;
   };
   let result;
@@ -252,7 +245,7 @@ test('P2-3 MCP send_decision_card preserves partial result fields and scrubs sec
   const originalLink = fs.linkSync;
   fs.linkSync = () => {
     const error = new Error(`persist failed while handling ${secret}`);
-    error.code = 'EIO';
+    /** @type {any} */ (error).code = 'EIO';
     throw error;
   };
   let payload;

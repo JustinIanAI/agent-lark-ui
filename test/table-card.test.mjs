@@ -5,7 +5,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import * as publicApi from '../src/index.mjs';
-import { measureVisualWidth } from '../src/hitl-card.mjs';
 import {
   DEFAULT_ROW_HEIGHT,
   DEFAULT_ROW_MAX_HEIGHT,
@@ -18,7 +17,6 @@ import {
   assertValidTableSpec,
   normalizeTableSpec,
   resolveColumnWidths,
-  resolveFreezeFirstColumn,
   renderTableCard,
   renderTableElements,
   resolveTableLayoutMode,
@@ -170,10 +168,7 @@ test('normalizeTableSpec applies defaults and canonicalizes option pills', () =>
           service: 'api',
           p95_ms: '128',
           error_rate: '0%',
-          status: [
-            { text: ' 正常 ', color: 'green' },
-            { text: '灰度中' },
-          ],
+          status: [{ text: ' 正常 ', color: 'green' }, { text: '灰度中' }],
         },
       ],
     }),
@@ -313,24 +308,14 @@ test('validateTableSpec rejects bad columns and unknown/missing cells', () => {
     rows: [{ ...nativeSpec().rows[0], ghost: 'x' }],
   });
   assert.equal(unknownRowField.ok, false);
-  assert.ok(
-    unknownRowField.errors.some(
-      (entry) => entry.code === 'UNKNOWN_FIELD' && entry.path === '$.rows[0].ghost',
-    ),
-  );
+  assert.ok(unknownRowField.errors.some((entry) => entry.code === 'UNKNOWN_FIELD' && entry.path === '$.rows[0].ghost'));
 
   const missingCell = validateTableSpec({
     ...base(),
-    rows: [
-      { service: 'api', p95_ms: 1, error_rate: '0%' },
-    ],
+    rows: [{ service: 'api', p95_ms: 1, error_rate: '0%' }],
   });
   assert.equal(missingCell.ok, false);
-  assert.ok(
-    missingCell.errors.some(
-      (entry) => entry.code === 'MISSING_FIELD' && entry.path === '$.rows[0].status',
-    ),
-  );
+  assert.ok(missingCell.errors.some((entry) => entry.code === 'MISSING_FIELD' && entry.path === '$.rows[0].status'));
 
   const badCellTypes = [
     { ...base().rows[0], p95_ms: {} },
@@ -368,14 +353,10 @@ test('validateTableSpec rejects invalid option pills and colors', () => {
 });
 
 test('validateTableSpec validates wide_image with the strict img_key rules', () => {
-  const withImage = (wide_image) =>
-    validateTableSpec(wideSpec({ wide_image }));
+  const withImage = (wide_image) => validateTableSpec(wideSpec({ wide_image }));
 
   assert.equal(withImage({ img_key: 'img_v2_matrix_shot' }).ok, true);
-  assert.equal(
-    withImage({ img_key: 'img_v2_matrix_shot', alt: ' 容量矩阵图 ' }).ok,
-    true,
-  );
+  assert.equal(withImage({ img_key: 'img_v2_matrix_shot', alt: ' 容量矩阵图 ' }).ok, true);
 
   for (const wide_image of [
     null,
@@ -396,62 +377,38 @@ test('validateTableSpec validates wide_image with the strict img_key rules', () 
     assert.equal(withImage(wide_image).ok, false, JSON.stringify(wide_image));
   }
 
-  const normalized = normalizeTableSpec(
-    wideSpec({ wide_image: { img_key: 'img_ok', alt: '  矩阵图  ' } }),
-  );
+  const normalized = normalizeTableSpec(wideSpec({ wide_image: { img_key: 'img_ok', alt: '  矩阵图  ' } }));
   assert.deepEqual(normalized.wide_image, { img_key: 'img_ok', alt: '矩阵图' });
 });
 
 test('assertValidTableSpec throws TableSpecError with structured errors', () => {
   assert.throws(
     () => assertValidTableSpec(nativeSpec({ mode: 'grid' })),
-    (error) => {
-      assert.equal(error.name, 'TableSpecError');
-      assert.ok(error instanceof TableSpecError);
-      assert.ok(error.errors.some((entry) => entry.path === '$.mode'));
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.equal(error.name, 'TableSpecError');
+        assert.ok(error instanceof TableSpecError);
+        assert.ok(error.errors.some((entry) => entry.path === '$.mode'));
+        return true;
+      }
+    ),
   );
-  assert.equal(
-    publicApi.normalizeTableSpec,
-    normalizeTableSpec,
-  );
-  assert.equal(
-    publicApi.assertValidTableSpec,
-    assertValidTableSpec,
-  );
-  assert.equal(
-    publicApi.resolveTableLayoutMode,
-    resolveTableLayoutMode,
-  );
-  assert.equal(
-    publicApi.renderTableElements,
-    renderTableElements,
-  );
-  assert.equal(
-    publicApi.renderTableCard,
-    renderTableCard,
-  );
+  assert.equal(publicApi.normalizeTableSpec, normalizeTableSpec);
+  assert.equal(publicApi.assertValidTableSpec, assertValidTableSpec);
+  assert.equal(publicApi.resolveTableLayoutMode, resolveTableLayoutMode);
+  assert.equal(publicApi.renderTableElements, renderTableElements);
+  assert.equal(publicApi.renderTableCard, renderTableCard);
 });
 
 test('resolveTableLayoutMode: explicit modes override auto heuristics', () => {
   assert.equal(resolveTableLayoutMode(nativeSpec({ mode: 'kv_cards' })), 'kv_cards');
-  assert.equal(
-    resolveTableLayoutMode(wideSpec({ mode: 'native_table' })),
-    'native_table',
-  );
-  assert.equal(
-    resolveTableLayoutMode(nativeSpec({ mode: 'wide_fallback' })),
-    'wide_fallback',
-  );
+  assert.equal(resolveTableLayoutMode(wideSpec({ mode: 'native_table' })), 'native_table');
+  assert.equal(resolveTableLayoutMode(nativeSpec({ mode: 'wide_fallback' })), 'wide_fallback');
   assert.equal(resolveTableLayoutMode(nativeSpec()), 'native_table');
   assert.equal(resolveTableLayoutMode(longSpec()), 'native_table');
   assert.equal(resolveTableLayoutMode(longSpec({ mode: 'kv_cards' })), 'kv_cards');
   assert.equal(resolveTableLayoutMode(wideSpec()), 'native_table');
-  assert.equal(
-    resolveTableLayoutMode(wideSpec({ mode: 'wide_fallback' })),
-    'wide_fallback',
-  );
+  assert.equal(resolveTableLayoutMode(wideSpec({ mode: 'wide_fallback' })), 'wide_fallback');
 });
 
 test('resolveTableLayoutMode: hard limits at 50 columns, 100 rows, 5 tables and code fence', () => {
@@ -461,9 +418,7 @@ test('resolveTableLayoutMode: hard limits at 50 columns, 100 rows, 5 tables and 
       display_name: `列${index}`,
     })),
     rows: Array.from({ length: rows }, () =>
-      Object.fromEntries(
-        Array.from({ length: columns }, (_, index) => [`c${index}`, cell]),
-      ),
+      Object.fromEntries(Array.from({ length: columns }, (_, index) => [`c${index}`, cell])),
     ),
   });
 
@@ -478,10 +433,7 @@ test('resolveTableLayoutMode: hard limits at 50 columns, 100 rows, 5 tables and 
   // Medium/long text, multiple lines and long option pills never degrade by themselves.
   const longSentences = '这是一段很长的中文说明文字。'.repeat(12);
   assert.equal(resolveTableLayoutMode(makeSpec(2, 1, longSentences)), 'native_table');
-  assert.equal(
-    resolveTableLayoutMode(makeSpec(2, 1, 'l1\nl2\nl3\nl4\nl5\nl6')),
-    'native_table',
-  );
+  assert.equal(resolveTableLayoutMode(makeSpec(2, 1, 'l1\nl2\nl3\nl4\nl5\nl6')), 'native_table');
   assert.equal(
     resolveTableLayoutMode({
       columns: [
@@ -499,19 +451,10 @@ test('resolveTableLayoutMode: hard limits at 50 columns, 100 rows, 5 tables and 
   );
 
   // Fenced code triggers kv_cards even when short.
-  assert.equal(
-    resolveTableLayoutMode(makeSpec(2, 1, '```\ncode\n```')),
-    'kv_cards',
-  );
+  assert.equal(resolveTableLayoutMode(makeSpec(2, 1, '```\ncode\n```')), 'kv_cards');
   // 6th table in a card exceeds max_tables_per_card = 5.
-  assert.equal(
-    resolveTableLayoutMode(makeSpec(2), FEISHU_CARD_V2_PROFILE, { table_index: 4 }),
-    'native_table',
-  );
-  assert.equal(
-    resolveTableLayoutMode(makeSpec(2), FEISHU_CARD_V2_PROFILE, { table_index: 5 }),
-    'kv_cards',
-  );
+  assert.equal(resolveTableLayoutMode(makeSpec(2), FEISHU_CARD_V2_PROFILE, { table_index: 4 }), 'native_table');
+  assert.equal(resolveTableLayoutMode(makeSpec(2), FEISHU_CARD_V2_PROFILE, { table_index: 5 }), 'kv_cards');
 });
 
 test('resolveTableLayoutMode honors custom profile table capability limits', () => {
@@ -521,9 +464,7 @@ test('resolveTableLayoutMode honors custom profile table capability limits', () 
       display_name: `C${index}`,
     })),
     rows: Array.from({ length: rows }, () =>
-      Object.fromEntries(
-        Array.from({ length: columns }, (_, index) => [`c${index}`, cell]),
-      ),
+      Object.fromEntries(Array.from({ length: columns }, (_, index) => [`c${index}`, cell])),
     ),
   });
   const noNative = {
@@ -534,10 +475,7 @@ test('resolveTableLayoutMode honors custom profile table capability limits', () 
     },
   };
   assert.equal(resolveTableLayoutMode(makeSpec(2), noNative), 'kv_cards');
-  assert.equal(
-    resolveTableLayoutMode({ ...makeSpec(2), mode: 'native_table' }, noNative),
-    'kv_cards',
-  );
+  assert.equal(resolveTableLayoutMode({ ...makeSpec(2), mode: 'native_table' }, noNative), 'kv_cards');
 
   const twoColumnsOnly = {
     ...FEISHU_CARD_V2_PROFILE,
@@ -555,14 +493,8 @@ test('resolveTableLayoutMode honors custom profile table capability limits', () 
   assert.equal(resolveTableLayoutMode(makeSpec(3), twoColumnsOnly), 'kv_cards');
   assert.equal(resolveTableLayoutMode(makeSpec(2, 2), twoColumnsOnly), 'native_table');
   assert.equal(resolveTableLayoutMode(makeSpec(2, 3), twoColumnsOnly), 'kv_cards');
-  assert.equal(
-    resolveTableLayoutMode(makeSpec(2), twoColumnsOnly, { table_index: 1 }),
-    'kv_cards',
-  );
-  assert.equal(
-    resolveTableLayoutMode(makeSpec(2), twoColumnsOnly, { table_index: 0 }),
-    'native_table',
-  );
+  assert.equal(resolveTableLayoutMode(makeSpec(2), twoColumnsOnly, { table_index: 1 }), 'kv_cards');
+  assert.equal(resolveTableLayoutMode(makeSpec(2), twoColumnsOnly, { table_index: 0 }), 'native_table');
 });
 
 test('resolveColumnWidths distributes remaining budget by max visual width', () => {
@@ -652,7 +584,10 @@ test('UX-008 resolveColumnWidths damps auto widths with column-count floor/cap',
   // 3-column check table 25:6:100 stays within [16,58] and sums to 100.
   const check = widthsOf([25, 6, 100]);
   assert.deepEqual(check, ['33%', '16%', '51%']);
-  assert.equal(check.reduce((sum, w) => sum + Number.parseInt(w, 10), 0), 100);
+  assert.equal(
+    check.reduce((sum, w) => sum + Number.parseInt(w, 10), 0),
+    100,
+  );
   for (const w of check) {
     const pct = Number.parseInt(w, 10);
     assert.equal(pct >= 16 && pct <= 58, true);
@@ -663,27 +598,39 @@ test('UX-008 resolveColumnWidths damps auto widths with column-count floor/cap',
   assert.deepEqual(matrix, ['50%', '12%', '12%', '12%', '14%']);
   const matrixPcts = matrix.map((w) => Number.parseInt(w, 10));
   assert.equal(matrixPcts[0] <= 52 && matrixPcts[0] >= 44, true);
-  assert.equal(matrixPcts.slice(1).every((pct) => pct >= 12), true);
-  assert.equal(matrixPcts.reduce((sum, pct) => sum + pct, 0), 100);
+  assert.equal(
+    matrixPcts.slice(1).every((pct) => pct >= 12),
+    true,
+  );
+  assert.equal(
+    matrixPcts.reduce((sum, pct) => sum + pct, 0),
+    100,
+  );
 
   // 1-column auto, extreme 2-column, 4-column auto, explicit-only.
   assert.deepEqual(widthsOf([10]), ['100%']);
   assert.deepEqual(widthsOf([100, 1]), ['80%', '20%']);
   const four = widthsOf([12, 8, 6, 6]);
   assert.deepEqual(four, ['33%', '25%', '21%', '21%']);
-  assert.equal(four.reduce((sum, w) => sum + Number.parseInt(w, 10), 0), 100);
+  assert.equal(
+    four.reduce((sum, w) => sum + Number.parseInt(w, 10), 0),
+    100,
+  );
   for (const w of four) {
     const pct = Number.parseInt(w, 10);
     assert.equal(pct >= 14 && pct <= 55, true);
   }
   assert.deepEqual(
-    resolveColumnWidths(normalizeTableSpec({
-      columns: [
-        { name: 'a', display_name: 'A', width: '25%' },
-        { name: 'b', display_name: 'B', width: '30%' },
-      ],
-      rows: [{ a: 'x', b: 'y' }],
-    }), PERCENT_PROFILE),
+    resolveColumnWidths(
+      normalizeTableSpec({
+        columns: [
+          { name: 'a', display_name: 'A', width: '25%' },
+          { name: 'b', display_name: 'B', width: '30%' },
+        ],
+        rows: [{ a: 'x', b: 'y' }],
+      }),
+      PERCENT_PROFILE,
+    ),
     ['25%', '30%'],
   );
 
@@ -710,7 +657,10 @@ test('UX-008 resolveColumnWidths damps auto widths with column-count floor/cap',
     PERCENT_PROFILE,
   );
   assert.deepEqual(tightFive, ['55%', '12%', '11%', '11%', '11%']);
-  assert.equal(tightFive.slice(1).reduce((sum, w) => sum + Number.parseInt(w, 10), 0), 45);
+  assert.equal(
+    tightFive.slice(1).reduce((sum, w) => sum + Number.parseInt(w, 10), 0),
+    45,
+  );
   const tightThree = resolveColumnWidths(
     normalizeTableSpec({
       columns: [
@@ -723,7 +673,10 @@ test('UX-008 resolveColumnWidths damps auto widths with column-count floor/cap',
     PERCENT_PROFILE,
   );
   assert.deepEqual(tightThree, ['80%', '10%', '10%']);
-  assert.equal(tightThree.slice(1).reduce((sum, w) => sum + Number.parseInt(w, 10), 0), 20);
+  assert.equal(
+    tightThree.slice(1).reduce((sum, w) => sum + Number.parseInt(w, 10), 0),
+    20,
+  );
 
   // Reachable forced over-cap at A = 1: N=5, four explicit 1% + one auto.
   const overCap = resolveColumnWidths(
@@ -757,7 +710,10 @@ test('UX-008 resolveColumnWidths damps auto widths with column-count floor/cap',
     const pct = Number.parseInt(w, 10);
     assert.equal(pct >= 1 && pct <= 100, true);
   }
-  assert.equal(blank.reduce((sum, w) => sum + Number.parseInt(w, 10), 0), 100);
+  assert.equal(
+    blank.reduce((sum, w) => sum + Number.parseInt(w, 10), 0),
+    100,
+  );
 
   // N > 5 custom-profile bounds fallback [1,100].
   const six = resolveColumnWidths(
@@ -772,7 +728,10 @@ test('UX-008 resolveColumnWidths damps auto widths with column-count floor/cap',
     const pct = Number.parseInt(w, 10);
     assert.equal(pct >= 1 && pct <= 100, true);
   }
-  assert.equal(six.reduce((sum, w) => sum + Number.parseInt(w, 10), 0), 100);
+  assert.equal(
+    six.reduce((sum, w) => sum + Number.parseInt(w, 10), 0),
+    100,
+  );
 });
 
 test('renderTableElements native widths use px_scroll by default and keep explicit widths', () => {
@@ -833,11 +792,7 @@ test('card-budget table degradation uses resolveTableProfile hard_limits', () =>
             display_name: `C${i}`,
             data_type: 'text',
           })),
-          rows: [
-            Object.fromEntries(
-              Array.from({ length: columnCount }, (_, i) => [`c${i}`, '12345678901']),
-            ),
-          ],
+          rows: [Object.fromEntries(Array.from({ length: columnCount }, (_, i) => [`c${i}`, '12345678901']))],
         },
       ],
     },
@@ -868,7 +823,10 @@ test('card-budget table degradation uses resolveTableProfile hard_limits', () =>
     },
   };
   const degraded = degradeCardBudget(makeCard(2), limited);
-  assert.equal(degraded.card.body.elements.some((element) => element.tag === 'table'), false);
+  assert.equal(
+    degraded.card.body.elements.some((element) => element.tag === 'table'),
+    false,
+  );
   assert.equal(degraded.card.body.elements[0].tag, 'markdown');
   // A legal 2-column table that cannot fit only via table rewrite gets rung 4
   // markdown shrink; if nothing shrinkable remains, CARD_BUDGET_UNFIT is reported.
@@ -962,7 +920,10 @@ test('renderTableElements native_table forwards column width and alignment', () 
 
 test('renderTableElements kv_cards preserves all content with markdown blocks and hr', () => {
   const elements = renderTableElements(longSpec({ mode: 'kv_cards' }));
-  assert.equal(elements.some((element) => element.tag === 'table'), false);
+  assert.equal(
+    elements.some((element) => element.tag === 'table'),
+    false,
+  );
   assert.deepEqual(elements[0], { tag: 'markdown', content: '**发布方案对比**' });
 
   const rest = elements.slice(1);
@@ -972,14 +933,8 @@ test('renderTableElements kv_cards preserves all content with markdown blocks an
   );
   const first = rest[0].content;
   assert.match(first, /^\*\*1\. 方案 A\*\*/);
-  assert.match(
-    first,
-    /- \*\*优点\*\*：先灰度 10% 流量观察核心指标，确认稳定后再逐步放量到全部线上实例。/,
-  );
-  assert.match(
-    first,
-    /- \*\*风险\*\*：整体发布周期变长，需要额外安排一次值班观察窗口，但可以显著降低回滚成本。/,
-  );
+  assert.match(first, /- \*\*优点\*\*：先灰度 10% 流量观察核心指标，确认稳定后再逐步放量到全部线上实例。/);
+  assert.match(first, /- \*\*风险\*\*：整体发布周期变长，需要额外安排一次值班观察窗口，但可以显著降低回滚成本。/);
   const second = rest[2].content;
   assert.match(second, /^\*\*2\. 方案 B\*\*/);
   assert.match(second, /一次性完成全部实例升级/);
@@ -995,17 +950,17 @@ test('renderTableElements kv_cards preserves all content with markdown blocks an
           service: 'api',
           p95_ms: 12,
           error_rate: '0%',
-          status: [{ text: '正常', color: 'green' }, { text: '灰度中', color: 'blue' }],
+          status: [
+            { text: '正常', color: 'green' },
+            { text: '灰度中', color: 'blue' },
+          ],
         },
       ],
     }),
   );
   assert.equal(kvWithOptions.length, 1);
   assert.equal(kvWithOptions[0].tag, 'markdown');
-  assert.equal(
-    kvWithOptions[0].content,
-    '**1. api**\n- **P95 延迟**：12\n- **错误率**：0%\n- **状态**：正常 / 灰度中',
-  );
+  assert.equal(kvWithOptions[0].content, '**1. api**\n- **P95 延迟**：12\n- **错误率**：0%\n- **状态**：正常 / 灰度中');
 });
 
 test('renderTableElements kv_cards handles single-column tables', () => {
@@ -1024,7 +979,10 @@ test('renderTableElements kv_cards handles single-column tables', () => {
 
 test('renderTableElements wide_fallback without image emits notice and full kv summary', () => {
   const elements = renderTableElements(wideSpec({ mode: 'wide_fallback' }));
-  assert.equal(elements.some((element) => element.tag === 'table'), false);
+  assert.equal(
+    elements.some((element) => element.tag === 'table'),
+    false,
+  );
   assert.deepEqual(elements[0], { tag: 'markdown', content: '**多区域容量矩阵**' });
   assert.deepEqual(elements[1], {
     tag: 'markdown',
@@ -1066,9 +1024,7 @@ test('renderTableElements wide_fallback with wide_image emits zoomable img and m
     content: '共 7 列 × 3 行，点击图片可全屏缩放查看',
   });
 
-  const withTitle = renderTableElements(
-    wideSpec({ mode: 'wide_fallback', wide_image: { img_key: 'img_v2_matrix' } }),
-  );
+  const withTitle = renderTableElements(wideSpec({ mode: 'wide_fallback', wide_image: { img_key: 'img_v2_matrix' } }));
   assert.equal(withTitle[0].tag, 'markdown');
   assert.equal(withTitle[1].tag, 'img');
   assert.equal(withTitle[2].tag, 'markdown');
@@ -1109,14 +1065,8 @@ test('renderTableCard produces a complete standalone Card 2.0', () => {
   });
   assert.equal(untitled.header.title.content, '数据表格');
 
-  assert.throws(
-    () => renderTableCard(nativeSpec({ mode: 'grid' })),
-    TableSpecError,
-  );
-  assert.throws(
-    () => renderTableCard(nativeSpec(), { header_template: 'neon' }),
-    RangeError,
-  );
+  assert.throws(() => renderTableCard(nativeSpec({ mode: 'grid' })), TableSpecError);
+  assert.throws(() => renderTableCard(nativeSpec(), { header_template: 'neon' }), RangeError);
 });
 
 test('shipped table examples resolve to the three expected layout modes', () => {
@@ -1126,9 +1076,7 @@ test('shipped table examples resolve to the three expected layout modes', () => 
     ['table-wide-matrix.json', 'wide_fallback'],
   ];
   for (const [name, expected] of cases) {
-    const raw = JSON.parse(
-      fs.readFileSync(path.join(ROOT, 'examples', name), 'utf8'),
-    );
+    const raw = JSON.parse(fs.readFileSync(path.join(ROOT, 'examples', name), 'utf8'));
     const spec = normalizeTableSpec(raw);
     assert.equal(resolveTableLayoutMode(spec), expected, name);
     const card = renderTableCard(spec);

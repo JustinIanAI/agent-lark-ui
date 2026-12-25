@@ -106,7 +106,7 @@ test('channel contract validates capabilities, freezes descriptors and reserves 
     slots.map((slot) => slot.id),
     ['feishu', 'wecom', 'dingtalk'],
   );
-  slots[0].id = 'tampered';
+  /** @type {any} */ (slots[0]).id = 'tampered';
   assert.equal(CHANNEL_SLOTS.feishu.id, 'feishu');
 
   const defined = defineChannelAdapter(makeDefinition('demo'));
@@ -177,10 +177,7 @@ test('createFeishuChannel wraps send, patch, reply and reaction capabilities', a
   assert.equal(channel.capabilities.display_name, 'Feishu/Lark');
   assert.equal(channel.capabilities.interface_version, '1.0');
   assert.equal(channel.capabilities.card_schema, '2.0');
-  assert.deepEqual(channel.capabilities.protocols, [
-    'agent_hitl_v1',
-    'orca_hitl_v1',
-  ]);
+  assert.deepEqual(channel.capabilities.protocols, ['agent_hitl_v1', 'orca_hitl_v1']);
   assert.equal(channel.capabilities.features.send_card, true);
   assert.equal(channel.capabilities.features.patch_card, true);
   assert.equal(channel.capabilities.features.reply, true);
@@ -267,14 +264,8 @@ test('createFeishuChannel fails closed and scrubs secrets from errors', async ()
   assert.throws(() => createFeishuChannel(), ChannelAdapterError);
   const { client, calls } = makeFakeFeishuClient();
   const channel = createFeishuChannel({ client });
-  await assert.rejects(
-    () => channel.sendCard({ chatId: '', card: {} }),
-    ChannelAdapterError,
-  );
-  await assert.rejects(
-    () => channel.patchCard({ messageId: '', card: {} }),
-    ChannelAdapterError,
-  );
+  await assert.rejects(() => channel.sendCard({ chatId: '', card: {} }), ChannelAdapterError);
+  await assert.rejects(() => channel.patchCard({ messageId: '', card: {} }), ChannelAdapterError);
   assert.equal(calls.create.length, 0);
   assert.equal(calls.patch.length, 0);
 

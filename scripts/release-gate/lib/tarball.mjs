@@ -4,6 +4,7 @@ import path from 'node:path';
 import { runCommand } from './exec.mjs';
 
 function tarballError(code, message) {
+  /** @type {Error & { code?: string }} */
   const error = new Error(message);
   error.code = code;
   return error;
@@ -15,7 +16,12 @@ export function sha256File(filePath) {
   return hash.digest('hex');
 }
 
-export async function packTarball({ repoRoot, destDir, env, timeoutMs = 120000 } = {}) {
+export async function packTarball({
+  repoRoot = undefined,
+  destDir = undefined,
+  env = undefined,
+  timeoutMs = 120000,
+} = {}) {
   fs.mkdirSync(destDir, { recursive: true });
   const result = await runCommand({
     command: 'npm',
@@ -49,20 +55,16 @@ export async function packTarball({ repoRoot, destDir, env, timeoutMs = 120000 }
   return { ...entry, tarballPath, sha256 };
 }
 
-export async function installTarball({ tarballPath, projectDir, env, timeoutMs = 180000 } = {}) {
+export async function installTarball({
+  tarballPath = undefined,
+  projectDir = undefined,
+  env = undefined,
+  timeoutMs = 180000,
+} = {}) {
   fs.mkdirSync(projectDir, { recursive: true });
   return runCommand({
     command: 'npm',
-    args: [
-      'install',
-      '--prefix',
-      projectDir,
-      '--no-audit',
-      '--no-fund',
-      '--ignore-scripts',
-      '--no-save',
-      tarballPath,
-    ],
+    args: ['install', '--prefix', projectDir, '--no-audit', '--no-fund', '--ignore-scripts', '--no-save', tarballPath],
     cwd: projectDir,
     env,
     timeoutMs,

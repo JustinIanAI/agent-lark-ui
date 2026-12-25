@@ -14,10 +14,7 @@ import {
   resolveEnvFilePath,
   resolveHitlStorePath,
 } from '../src/config.mjs';
-import {
-  main as sendMain,
-  parseDecisionSendArgs,
-} from '../src/decision-send-cli.mjs';
+import { main as sendMain, parseDecisionSendArgs } from '../src/decision-send-cli.mjs';
 import { main as replyMain, parseReplyArgs } from '../src/reply-cli.mjs';
 import { main as tableMain, parseTableSendArgs } from '../src/table-send-cli.mjs';
 import { main as imageMain, parseImageSendArgs } from '../src/image-send-cli.mjs';
@@ -26,6 +23,7 @@ import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
 import { createOutboxStore } from '../src/outbox-store.mjs';
 import { runBridgeCli } from '../src/bridge-cli.mjs';
 import { handleMcpCli } from '../src/mcp-cli.mjs';
+import { MCP_TOOLS, createMcpServer } from '../src/mcp-server.mjs';
 
 // Keep parallel timing-sensitive existing suites ahead of this file's CPU work.
 try {
@@ -33,7 +31,6 @@ try {
 } catch {
   // Best-effort on platforms without process priority support.
 }
-import { MCP_TOOLS, createMcpServer } from '../src/mcp-server.mjs';
 
 function tmpDir(t, prefix = 'agent-lark-cli-precedence-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -83,14 +80,8 @@ test('resolveEnvFilePath follows the unified precedence order', (t) => {
     FEISHU_BRIDGE_ENV_FILE: legacy,
   };
 
-  assert.equal(
-    resolveEnvFilePath({ explicitPath: explicit, env: all, cwd, packageRoot: pkgRoot }),
-    explicit,
-  );
-  assert.equal(
-    resolveEnvFilePath({ env: all, cwd, packageRoot: pkgRoot }),
-    agent,
-  );
+  assert.equal(resolveEnvFilePath({ explicitPath: explicit, env: all, cwd, packageRoot: pkgRoot }), explicit);
+  assert.equal(resolveEnvFilePath({ env: all, cwd, packageRoot: pkgRoot }), agent);
   assert.equal(
     resolveEnvFilePath({
       env: { FEISHU_ENV_FILE: feishu, FEISHU_BRIDGE_ENV_FILE: legacy },
@@ -99,29 +90,17 @@ test('resolveEnvFilePath follows the unified precedence order', (t) => {
     }),
     feishu,
   );
-  assert.equal(
-    resolveEnvFilePath({ env: { FEISHU_BRIDGE_ENV_FILE: legacy }, cwd, packageRoot: pkgRoot }),
-    legacy,
-  );
-  assert.equal(
-    resolveEnvFilePath({ env: {}, cwd, packageRoot: pkgRoot }),
-    cwdEnv,
-  );
+  assert.equal(resolveEnvFilePath({ env: { FEISHU_BRIDGE_ENV_FILE: legacy }, cwd, packageRoot: pkgRoot }), legacy);
+  assert.equal(resolveEnvFilePath({ env: {}, cwd, packageRoot: pkgRoot }), cwdEnv);
 
   fs.rmSync(cwdEnv);
-  assert.equal(
-    resolveEnvFilePath({ env: {}, cwd, packageRoot: pkgRoot }),
-    pkgEnv,
-  );
+  assert.equal(resolveEnvFilePath({ env: {}, cwd, packageRoot: pkgRoot }), pkgEnv);
 
   fs.rmSync(pkgEnv);
   assert.equal(resolveEnvFilePath({ env: {}, cwd, packageRoot: pkgRoot }), null);
 
   // Legacy variable alone still resolves.
-  assert.equal(
-    resolveEnvFilePath({ env: { FEISHU_BRIDGE_ENV_FILE: legacy }, cwd, packageRoot: pkgRoot }),
-    legacy,
-  );
+  assert.equal(resolveEnvFilePath({ env: { FEISHU_BRIDGE_ENV_FILE: legacy }, cwd, packageRoot: pkgRoot }), legacy);
 });
 
 test('resolveEnvFilePath skips missing or blank env-var candidates', (t) => {
@@ -151,7 +130,7 @@ test('resolveEnvFilePath skips missing or blank env-var candidates', (t) => {
         cwd,
         packageRoot: pkgRoot,
       }),
-    (error) => error instanceof ConfigError && /not found/.test(error.message),
+    /** @type {(error: any) => any} */ ((error) => error instanceof ConfigError && /not found/.test(error.message)),
   );
 });
 
@@ -183,7 +162,7 @@ test('loadConfig reads cwd .env, lets process env win, and ignores unrelated fil
   fs.mkdirSync(emptyDir, { recursive: true });
   assert.throws(
     () => loadConfig({ env: {}, cwd: emptyDir, packageRoot: pkgRoot }),
-    (error) => error instanceof ConfigError && /LARK_APP_ID/.test(error.message),
+    /** @type {(error: any) => any} */ ((error) => error instanceof ConfigError && /LARK_APP_ID/.test(error.message)),
   );
 });
 
@@ -247,10 +226,7 @@ function bridgeHarness(overrides = {}) {
 }
 
 test('runBridgeCli forwards --env-file to loadConfig and starts the bridge', async () => {
-  for (const argv of [
-    ['--env-file', '/tmp/custom-bridge.env'],
-    ['--env-file=/tmp/custom-bridge.env'],
-  ]) {
+  for (const argv of [['--env-file', '/tmp/custom-bridge.env'], ['--env-file=/tmp/custom-bridge.env']]) {
     const h = bridgeHarness();
     const code = await runBridgeCli(argv, h.io);
     assert.equal(code, 0);
@@ -354,7 +330,13 @@ test('handleMcpCli forwards --env-file to runMcpStdio and keeps no-arg path', as
   assert.equal(calls[2].envFile, undefined);
   assert.equal(stderr.text, '');
 
-  for (const argv of [['--bogus'], ['--env-file'], ['--env-file='], ['--env-file', firstEnv, 'extra'], ['positional']]) {
+  for (const argv of [
+    ['--bogus'],
+    ['--env-file'],
+    ['--env-file='],
+    ['--env-file', firstEnv, 'extra'],
+    ['positional'],
+  ]) {
     const err = makeStream();
     const failed = await handleMcpCli(argv, {
       ...io,
@@ -424,11 +406,7 @@ test('P1-1: handleMcpCli validates an explicit --env-file before running stdio a
 
 test('createMcpServer loads credentials from the envFile given through the MCP CLI', async (t) => {
   const dir = tmpDir(t);
-  const envFile = writeFile(
-    dir,
-    'mcp.env',
-    `LARK_APP_ID=cli_env_file_app\nLARK_APP_SECRET=env-file-secret-sentinel\n`,
-  );
+  const envFile = writeFile(dir, 'mcp.env', `LARK_APP_ID=cli_env_file_app\nLARK_APP_SECRET=env-file-secret-sentinel\n`);
   const storePath = path.join(dir, '.runtime', 'mcp-store.json');
   const created = [];
   const client = {
@@ -559,7 +537,7 @@ test('resolveConfigValues merges file values then process env without credential
 
   assert.throws(
     () => resolveConfigValues({ env: {}, envFile: path.join(dir, 'missing.env'), cwd: dir }),
-    (error) => error instanceof ConfigError && /not found/.test(error.message),
+    /** @type {(error: any) => any} */ ((error) => error instanceof ConfigError && /not found/.test(error.message)),
   );
 });
 
@@ -618,13 +596,13 @@ test('resolveHitlStorePath precedence, relative resolution, and zero writes', (t
         cwd: dir,
         packageRoot: pkgRoot,
       }),
-    (error) => error instanceof ConfigError && /not found/.test(error.message),
+    /** @type {(error: any) => any} */ ((error) => error instanceof ConfigError && /not found/.test(error.message)),
   );
 
   const after = fs.readdirSync(dir, { recursive: true }).sort();
   assert.deepEqual(
-    after.filter((entry) => !entry.endsWith('.env')),
-    before.filter((entry) => !entry.endsWith('.env')),
+    after.filter((entry) => !String(entry).endsWith('.env')),
+    before.filter((entry) => !String(entry).endsWith('.env')),
   );
   assert.equal(fs.existsSync(path.join(pkgRoot, '.runtime')), false);
 });
@@ -636,10 +614,11 @@ test('agent-lark-send --status resolves the store from env file and process env 
   const legacyFile = writeFile(dir, 'status-legacy.env', `FEISHU_HITL_STORE=${envStore}\n`);
 
   let io = captureIo();
-  let code = await sendMain(
-    ['--status', 'req_status_env', '--env-file', envFile, '--json'],
-    { env: {}, stdout: io.stdout, stderr: io.stderr },
-  );
+  let code = await sendMain(['--status', 'req_status_env', '--env-file', envFile, '--json'], {
+    env: {},
+    stdout: io.stdout,
+    stderr: io.stderr,
+  });
   assert.equal(code, 0, io.err);
   const fromEnvFile = JSON.parse(io.out);
   assert.equal(fromEnvFile.ok, true);
@@ -655,10 +634,11 @@ test('agent-lark-send --status resolves the store from env file and process env 
   assert.equal(JSON.parse(io.out).ok, true);
 
   io = captureIo();
-  code = await sendMain(
-    ['--status', 'req_status_env', '--env-file', legacyFile, '--json'],
-    { env: {}, stdout: io.stdout, stderr: io.stderr },
-  );
+  code = await sendMain(['--status', 'req_status_env', '--env-file', legacyFile, '--json'], {
+    env: {},
+    stdout: io.stdout,
+    stderr: io.stderr,
+  });
   assert.equal(code, 0, io.err);
   assert.equal(JSON.parse(io.out).ok, true);
 });
@@ -671,33 +651,32 @@ test('agent-lark-send explicit --store wins; env store drives metrics and outbox
   const explicitStore = seedHitlStore(dir, 'explicit-store.json', 'req_in_explicit_store');
 
   let io = captureIo();
-  let code = await sendMain(
-    ['--status', 'req_in_explicit_store', '--store', explicitStore, '--json'],
-    { env: { AGENT_HITL_STORE: envStore }, stdout: io.stdout, stderr: io.stderr },
-  );
+  let code = await sendMain(['--status', 'req_in_explicit_store', '--store', explicitStore, '--json'], {
+    env: { AGENT_HITL_STORE: envStore },
+    stdout: io.stdout,
+    stderr: io.stderr,
+  });
   assert.equal(code, 0, io.err);
   assert.equal(JSON.parse(io.out).request_id, 'req_in_explicit_store');
 
   io = captureIo();
-  code = await sendMain(
-    ['--status', 'req_in_env_store', '--store', explicitStore, '--json'],
-    { env: { AGENT_HITL_STORE: envStore }, stdout: io.stdout, stderr: io.stderr },
-  );
+  code = await sendMain(['--status', 'req_in_env_store', '--store', explicitStore, '--json'], {
+    env: { AGENT_HITL_STORE: envStore },
+    stdout: io.stdout,
+    stderr: io.stderr,
+  });
   assert.equal(code, 1);
   assert.equal(JSON.parse(io.out).ok, false);
 
   // Metrics reconcile reads the store resolved from AGENT_HITL_STORE.
   const auditPath = path.join(dir, 'audit-metrics.jsonl');
   io = captureIo();
-  code = await sendMain(
-    ['--metrics', '--reconcile', '--audit-path', auditPath, '--json'],
-    {
-      env: { AGENT_HITL_STORE: envStore },
-      stdout: io.stdout,
-      stderr: io.stderr,
-      now: () => '2026-12-20T00:00:00.000Z',
-    },
-  );
+  code = await sendMain(['--metrics', '--reconcile', '--audit-path', auditPath, '--json'], {
+    env: { AGENT_HITL_STORE: envStore },
+    stdout: io.stdout,
+    stderr: io.stderr,
+    now: () => '2026-12-20T00:00:00.000Z',
+  });
   assert.equal(code, 0, io.err);
   assert.equal(fs.existsSync(auditPath), true);
   assert.ok(fs.readFileSync(auditPath, 'utf8').includes('req_in_env_store'));
@@ -749,10 +728,13 @@ test('agent-lark-send live send persists into the env store and explicit --store
   };
 
   let io = captureIo();
-  let code = await sendMain(
-    ['--request', requestFile, '--chat-id', 'oc_test_chat', '--env-file', envFile, '--json'],
-    { env: {}, client, stdout: io.stdout, stderr: io.stderr, now: () => '2026-12-20T00:00:00.000Z' },
-  );
+  let code = await sendMain(['--request', requestFile, '--chat-id', 'oc_test_chat', '--env-file', envFile, '--json'], {
+    env: {},
+    client,
+    stdout: io.stdout,
+    stderr: io.stderr,
+    now: () => '2026-12-20T00:00:00.000Z',
+  });
   assert.equal(code, 0, io.err);
   assert.equal(JSON.parse(io.out).message_id, 'om_live_env_store');
   assert.ok(new HitlRequestStore({ filePath: envStore }).get('req_live_env_store'));
@@ -769,24 +751,13 @@ test('agent-lark-send live send persists into the env store and explicit --store
     }),
   );
   io = captureIo();
-  code = await sendMain(
-    [
-      '--request',
-      requestFile2,
-      '--chat-id',
-      'oc_test_chat',
-      '--store',
-      explicitStore,
-      '--json',
-    ],
-    {
-      env: { LARK_APP_ID: 'cli_test', LARK_APP_SECRET: 'secret_test', AGENT_HITL_STORE: envStore },
-      client,
-      stdout: io.stdout,
-      stderr: io.stderr,
-      now: () => '2026-12-20T00:00:00.000Z',
-    },
-  );
+  code = await sendMain(['--request', requestFile2, '--chat-id', 'oc_test_chat', '--store', explicitStore, '--json'], {
+    env: { LARK_APP_ID: 'cli_test', LARK_APP_SECRET: 'secret_test', AGENT_HITL_STORE: envStore },
+    client,
+    stdout: io.stdout,
+    stderr: io.stderr,
+    now: () => '2026-12-20T00:00:00.000Z',
+  });
   assert.equal(code, 0, io.err);
   assert.ok(new HitlRequestStore({ filePath: explicitStore }).get('req_live_explicit_store'));
   assert.equal(new HitlRequestStore({ filePath: envStore }).get('req_live_explicit_store'), null);
@@ -795,10 +766,11 @@ test('agent-lark-send live send persists into the env store and explicit --store
 test('agent-lark-send rejects a missing explicit --env-file as a config error', async (t) => {
   const dir = tmpDir(t);
   const io = captureIo();
-  const code = await sendMain(
-    ['--status', 'req_any', '--env-file', path.join(dir, 'missing.env'), '--json'],
-    { env: {}, stdout: io.stdout, stderr: io.stderr },
-  );
+  const code = await sendMain(['--status', 'req_any', '--env-file', path.join(dir, 'missing.env'), '--json'], {
+    env: {},
+    stdout: io.stdout,
+    stderr: io.stderr,
+  });
   assert.equal(code, 2);
   assert.match(io.err, /Env file not found/);
   assert.equal(io.err.trim().split('\n').length, 1);
@@ -1002,10 +974,10 @@ test('resolveDefaultChatId prefers FEISHU_CHAT_ID, falls back to LARK_CHAT_ID, a
     }),
     { chat_id: 'oc_feishu_123', source: 'FEISHU_CHAT_ID' },
   );
-  assert.deepEqual(
-    resolveDefaultChatId({ env: { LARK_CHAT_ID: ' oc_lark_456 ' }, cwd: dir }),
-    { chat_id: 'oc_lark_456', source: 'LARK_CHAT_ID' },
-  );
+  assert.deepEqual(resolveDefaultChatId({ env: { LARK_CHAT_ID: ' oc_lark_456 ' }, cwd: dir }), {
+    chat_id: 'oc_lark_456',
+    source: 'LARK_CHAT_ID',
+  });
   assert.deepEqual(
     resolveDefaultChatId({
       env: { FEISHU_CHAT_ID: '   ', LARK_CHAT_ID: 'oc_lark_456' },
@@ -1019,10 +991,10 @@ test('resolveDefaultChatId prefers FEISHU_CHAT_ID, falls back to LARK_CHAT_ID, a
   });
 
   const envFile = writeFile(dir, 'chat.env', 'FEISHU_CHAT_ID=oc_file_chat_1\n');
-  assert.deepEqual(
-    resolveDefaultChatId({ env: {}, envFile, cwd: dir }),
-    { chat_id: 'oc_file_chat_1', source: 'FEISHU_CHAT_ID' },
-  );
+  assert.deepEqual(resolveDefaultChatId({ env: {}, envFile, cwd: dir }), {
+    chat_id: 'oc_file_chat_1',
+    source: 'FEISHU_CHAT_ID',
+  });
   assert.deepEqual(
     resolveDefaultChatId({
       env: { FEISHU_CHAT_ID: 'oc_env_chat_1' },
@@ -1031,10 +1003,10 @@ test('resolveDefaultChatId prefers FEISHU_CHAT_ID, falls back to LARK_CHAT_ID, a
     }),
     { chat_id: 'oc_env_chat_1', source: 'FEISHU_CHAT_ID' },
   );
-  assert.deepEqual(
-    resolveDefaultChatId({ env: { FEISHU_CHAT_ID: '  ' }, envFile, cwd: dir }),
-    { chat_id: 'oc_file_chat_1', source: 'FEISHU_CHAT_ID' },
-  );
+  assert.deepEqual(resolveDefaultChatId({ env: { FEISHU_CHAT_ID: '  ' }, envFile, cwd: dir }), {
+    chat_id: 'oc_file_chat_1',
+    source: 'FEISHU_CHAT_ID',
+  });
   assert.throws(
     () =>
       resolveDefaultChatId({
@@ -1042,7 +1014,7 @@ test('resolveDefaultChatId prefers FEISHU_CHAT_ID, falls back to LARK_CHAT_ID, a
         envFile: path.join(dir, 'missing-chat.env'),
         cwd: dir,
       }),
-    (error) => error instanceof ConfigError && /not found/.test(error.message),
+    /** @type {(error: any) => any} */ ((error) => error instanceof ConfigError && /not found/.test(error.message)),
   );
 
   assert.equal(isValidChatId('oc_abc'), true);
@@ -1102,15 +1074,14 @@ test('parsers accept optional defaultChatId with explicit targets and dry-run ru
     }).chatId,
     'oc_default_send',
   );
-  assert.throws(
-    () => parseDecisionSendArgs(['--request', 'req.json']),
-    /--chat-id <oc_\.\.\.> is required to send/,
-  );
+  assert.throws(() => parseDecisionSendArgs(['--request', 'req.json']), /--chat-id <oc_\.\.\.> is required to send/);
   assert.throws(
     () => parseDecisionSendArgs(['--request', 'req.json'], { defaultChatId: 'bad_default_send' }),
-    (error) =>
-      /FEISHU_CHAT_ID\/LARK_CHAT_ID must be a Feishu chat id/.test(error.message) &&
-      !error.message.includes('bad_default_send'),
+    /** @type {(error: any) => any} */ (
+      (error) =>
+        /FEISHU_CHAT_ID\/LARK_CHAT_ID must be a Feishu chat id/.test(error.message) &&
+        !error.message.includes('bad_default_send')
+    ),
   );
   assert.doesNotThrow(() =>
     parseDecisionSendArgs(['--request', 'req.json', '--dry-run'], {
@@ -1141,13 +1112,13 @@ test('parsers accept optional defaultChatId with explicit targets and dry-run ru
   assert.throws(() => parseReplyArgs(['--text', 'hi']), /One of --message-id or --chat-id is required/);
   assert.throws(
     () => parseReplyArgs(['--text', 'hi'], { defaultChatId: 'bad_default_reply' }),
-    (error) =>
-      /FEISHU_CHAT_ID\/LARK_CHAT_ID must be a Feishu chat id/.test(error.message) &&
-      !error.message.includes('bad_default_reply'),
+    /** @type {(error: any) => any} */ (
+      (error) =>
+        /FEISHU_CHAT_ID\/LARK_CHAT_ID must be a Feishu chat id/.test(error.message) &&
+        !error.message.includes('bad_default_reply')
+    ),
   );
-  assert.doesNotThrow(() =>
-    parseReplyArgs(['--text', 'hi', '--dry-run'], { defaultChatId: 'bad_default_reply' }),
-  );
+  assert.doesNotThrow(() => parseReplyArgs(['--text', 'hi', '--dry-run'], { defaultChatId: 'bad_default_reply' }));
 
   // table
   const tableDefault = parseTableSendArgs(['--table', 't.json'], {
@@ -1172,9 +1143,11 @@ test('parsers accept optional defaultChatId with explicit targets and dry-run ru
   assert.throws(() => parseTableSendArgs(['--table', 't.json']), /One of --message-id or --chat-id is required/);
   assert.throws(
     () => parseTableSendArgs(['--table', 't.json'], { defaultChatId: 'bad_default_table' }),
-    (error) =>
-      /FEISHU_CHAT_ID\/LARK_CHAT_ID must be a Feishu chat id/.test(error.message) &&
-      !error.message.includes('bad_default_table'),
+    /** @type {(error: any) => any} */ (
+      (error) =>
+        /FEISHU_CHAT_ID\/LARK_CHAT_ID must be a Feishu chat id/.test(error.message) &&
+        !error.message.includes('bad_default_table')
+    ),
   );
   assert.doesNotThrow(() =>
     parseTableSendArgs(['--table', 't.json', '--dry-run'], { defaultChatId: 'bad_default_table' }),
@@ -1203,9 +1176,11 @@ test('parsers accept optional defaultChatId with explicit targets and dry-run ru
   assert.throws(() => parseImageSendArgs(['--image', 'a.png']), /One of --message-id or --chat-id is required/);
   assert.throws(
     () => parseImageSendArgs(['--image', 'a.png'], { defaultChatId: 'bad_default_image' }),
-    (error) =>
-      /FEISHU_CHAT_ID\/LARK_CHAT_ID must be a Feishu chat id/.test(error.message) &&
-      !error.message.includes('bad_default_image'),
+    /** @type {(error: any) => any} */ (
+      (error) =>
+        /FEISHU_CHAT_ID\/LARK_CHAT_ID must be a Feishu chat id/.test(error.message) &&
+        !error.message.includes('bad_default_image')
+    ),
   );
 });
 
@@ -1346,15 +1321,12 @@ test('agent-lark-reply main applies default chat-id live, honors explicit/messag
 
   const messageCalls = [];
   const messageIo = captureIo();
-  code = await replyMain(
-    ['--message-id', 'om_reply_target_1', '--text', 'hello', '--no-reaction', '--json'],
-    {
-      env: { ...creds, FEISHU_CHAT_ID: 'oc_reply_default_ignored' },
-      client: makeSendClient(messageCalls),
-      stdout: messageIo.stdout,
-      stderr: messageIo.stderr,
-    },
-  );
+  code = await replyMain(['--message-id', 'om_reply_target_1', '--text', 'hello', '--no-reaction', '--json'], {
+    env: { ...creds, FEISHU_CHAT_ID: 'oc_reply_default_ignored' },
+    client: makeSendClient(messageCalls),
+    stdout: messageIo.stdout,
+    stderr: messageIo.stderr,
+  });
   assert.equal(code, 0, messageIo.err);
   assert.equal(messageCalls.length, 1);
   assert.equal(messageCalls[0].kind, 'reply');
@@ -1550,18 +1522,21 @@ test('agent-lark-image main applies default chat-id live, honors explicit/messag
 
   const messageCalls = [];
   const messageIo = captureIo();
-  code = await imageMain(
-    ['--image', imageFile, '--message-id', 'om_image_target_1', '--no-reaction', '--json'],
-    {
-      env: { ...creds, FEISHU_CHAT_ID: 'oc_image_default_ignored' },
-      client: makeSendClient(messageCalls),
-      stdout: messageIo.stdout,
-      stderr: messageIo.stderr,
-    },
-  );
+  code = await imageMain(['--image', imageFile, '--message-id', 'om_image_target_1', '--no-reaction', '--json'], {
+    env: { ...creds, FEISHU_CHAT_ID: 'oc_image_default_ignored' },
+    client: makeSendClient(messageCalls),
+    stdout: messageIo.stdout,
+    stderr: messageIo.stderr,
+  });
   assert.equal(code, 0, messageIo.err);
-  assert.equal(messageCalls.some((call) => call.kind === 'reply'), true);
-  assert.equal(messageCalls.some((call) => call.kind === 'create'), false);
+  assert.equal(
+    messageCalls.some((call) => call.kind === 'reply'),
+    true,
+  );
+  assert.equal(
+    messageCalls.some((call) => call.kind === 'create'),
+    false,
+  );
   assert.equal(messageCalls.find((call) => call.kind === 'reply').payload.path.message_id, 'om_image_target_1');
 
   const dryErrorIo = captureIo();
@@ -1575,14 +1550,11 @@ test('agent-lark-image main applies default chat-id live, honors explicit/messag
   assert.equal(dryErrorIo.out.includes('oc_image_never_dryrun'), false);
 
   const dryExplicitIo = captureIo();
-  code = await imageMain(
-    ['--image', imageFile, '--chat-id', 'oc_image_explicit_dry', '--dry-run', '--json'],
-    {
-      env: { FEISHU_CHAT_ID: 'oc_image_never_dryrun' },
-      stdout: dryExplicitIo.stdout,
-      stderr: dryExplicitIo.stderr,
-    },
-  );
+  code = await imageMain(['--image', imageFile, '--chat-id', 'oc_image_explicit_dry', '--dry-run', '--json'], {
+    env: { FEISHU_CHAT_ID: 'oc_image_never_dryrun' },
+    stdout: dryExplicitIo.stdout,
+    stderr: dryExplicitIo.stderr,
+  });
   assert.equal(code, 0, dryExplicitIo.err);
   const dryExplicit = JSON.parse(dryExplicitIo.out);
   assert.deepEqual(dryExplicit.target, { type: 'chat', id: 'oc_image_explicit_dry' });
@@ -1631,10 +1603,7 @@ test('MCP send_decision_card live uses env/envFile default chat-id, explicit win
   });
   assert.equal(sent.payload.ok, true, JSON.stringify(sent.payload));
   assert.equal(calls.find((call) => call.kind === 'create').payload.data.receive_id, 'oc_mcp_default_1');
-  assert.equal(
-    new HitlRequestStore({ filePath: storePath }).get('req_mcp_default_1').chat_id,
-    'oc_mcp_default_1',
-  );
+  assert.equal(new HitlRequestStore({ filePath: storePath }).get('req_mcp_default_1').chat_id, 'oc_mcp_default_1');
 
   const envFile = writeFile(
     dir,
@@ -1763,7 +1732,7 @@ test('P1-2: reply/table/image dry-runs reject a missing explicit --env-file with
   );
   const afterWrite = fs.readdirSync(dir).sort();
 
-  const cases = [
+  const cases = /** @type {any[]} */ ([
     [
       'agent-lark-reply',
       (io) => replyMain(['--text', 'hi', '--dry-run', '--env-file', missing, '--json'], io),
@@ -1790,7 +1759,7 @@ test('P1-2: reply/table/image dry-runs reject a missing explicit --env-file with
         ),
       { type: 'chat', id: 'oc_explicit_dry' },
     ],
-  ];
+  ]);
 
   for (const [name, runMissing, runValid, expectedTarget] of cases) {
     const writes = [];
@@ -1828,10 +1797,10 @@ test('P1-2: reply/table/image dry-runs reject a missing explicit --env-file with
   }
 
   // Targetless reply/table previews stay targetless even when the valid env file sets a chat id.
-  for (const [name, argv, run] of [
+  for (const [name, argv, run] of /** @type {any[]} */ ([
     ['reply', ['--text', 'hi', '--dry-run', '--env-file', validEnv, '--json'], (args, io) => replyMain(args, io)],
     ['table', ['--table', tableFile, '--dry-run', '--env-file', validEnv, '--json'], (args, io) => tableMain(args, io)],
-  ]) {
+  ])) {
     const io = captureIo();
     const code = await run(argv, {
       cwd: dir,

@@ -17,10 +17,7 @@ export function isEntrypoint(scriptPath, entry = process.argv[1]) {
   }
 }
 
-export function parseGuardArgs(
-  argv,
-  { defaultRoot, booleanFlags = {}, valueFlags = {} } = {},
-) {
+export function parseGuardArgs(argv, { defaultRoot = undefined, booleanFlags = {}, valueFlags = {} } = {}) {
   const options = { root: defaultRoot, json: false, help: false };
   for (const spec of Object.values(booleanFlags)) {
     options[spec.key] = spec.defaultValue ?? false;
@@ -84,6 +81,9 @@ export function parseGuardArgs(
   return options;
 }
 
+/**
+ * @param {Record<string, any>} options
+ */
 export function executeGuardCli({
   name,
   defaultRoot,
@@ -123,11 +123,7 @@ export function executeGuardCli({
   }
 }
 
-export function runGuardCli({
-  scriptPath,
-  entryPath = process.argv[1],
-  ...config
-}) {
+export function runGuardCli({ scriptPath, entryPath = process.argv[1], ...config }) {
   if (!isEntrypoint(scriptPath, entryPath)) return false;
   executeGuardCli(config);
   return true;

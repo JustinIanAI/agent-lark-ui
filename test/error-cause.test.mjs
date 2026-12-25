@@ -129,8 +129,7 @@ const TRUTHY_GUARDED_CASES = [
   },
   {
     name: 'ReplyError',
-    create: (opts) =>
-      new ReplyError('reply failure', { delivered: 1, messageIds: ['om_1'], ...opts }),
+    create: (opts) => new ReplyError('reply failure', { delivered: 1, messageIds: ['om_1'], ...opts }),
     checkFields: (err) => {
       assert.equal(err.name, 'ReplyError');
       assert.equal(err.delivered, 1);
@@ -192,14 +191,16 @@ test('loadSdk wraps import failures with a non-enumerable ES2022 Error cause', a
     const { loadSdk } = await import(pathToFileURL(isolatedSdkPath).href);
     await assert.rejects(
       () => loadSdk(),
-      (err) => {
-        assert.ok(err instanceof Error);
-        assert.match(err.message, /Cannot load @larksuiteoapi\/node-sdk/);
-        assert.equal(Object.hasOwn(err, 'cause'), true);
-        assert.equal(err.cause?.code, 'ERR_MODULE_NOT_FOUND');
-        assertNonEnumerableCause(err, err.cause);
-        return true;
-      },
+      /** @type {(err: any) => any} */ (
+        (err) => {
+          assert.ok(err instanceof Error);
+          assert.match(err.message, /Cannot load @larksuiteoapi\/node-sdk/);
+          assert.equal(Object.hasOwn(err, 'cause'), true);
+          assert.equal(/** @type {any} */ (err.cause)?.code, 'ERR_MODULE_NOT_FOUND');
+          assertNonEnumerableCause(err, err.cause);
+          return true;
+        }
+      ),
     );
   } finally {
     await rm(dir, { recursive: true, force: true });

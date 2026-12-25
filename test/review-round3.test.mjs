@@ -65,6 +65,6 @@ test('Round3: registry method wrappers preserve this and stay frozen and isolate
     assert.equal(stored[method].polluted, undefined, method);
   }
 
-  source.compile.afterRegistration = true;
+  /** @type {any} */ (source.compile).afterRegistration = true;
   assert.equal(stored.compile.afterRegistration, undefined);
 });

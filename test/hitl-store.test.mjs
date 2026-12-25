@@ -6,10 +6,7 @@ import path from 'node:path';
 
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
-import {
-  getDecisionStatus,
-  updateDecisionLifecycle,
-} from '../src/decision-send.mjs';
+import { getDecisionStatus, updateDecisionLifecycle } from '../src/decision-send.mjs';
 
 function tmpDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-store-'));
@@ -50,10 +47,10 @@ test('register persists a request across store instances', (t) => {
   const reopened = new HitlRequestStore({ filePath: file });
   const loaded = reopened.get('req_store_1');
   assert.equal(loaded.status, 'pending');
-  assert.deepEqual(loaded.request.options.map((option) => option.id), [
-    'approve',
-    'reject',
-  ]);
+  assert.deepEqual(
+    loaded.request.options.map((option) => option.id),
+    ['approve', 'reject'],
+  );
 
   const dirPath = path.join(path.dirname(file), `${path.basename(file)}.d`);
   const activeDir = path.join(dirPath, 'active');
@@ -301,10 +298,7 @@ test('concurrent beginProcessing calls produce exactly one in-flight winner', as
     }),
   );
   assert.equal(attempts.filter((entry) => entry.ok).length, 1);
-  assert.equal(
-    attempts.filter((entry) => entry.reason === 'already_processing').length,
-    24,
-  );
+  assert.equal(attempts.filter((entry) => entry.reason === 'already_processing').length, 24);
   assert.equal(store.get('req_store_1').status, 'processing');
   const winnerLease = attempts.find((entry) => entry.ok).record.processing.lease_id;
 
@@ -356,7 +350,10 @@ test('a daemon store sees requests registered later by another process', (t) => 
   });
   const onDisk = new HitlRequestStore({ filePath: file, now });
   assert.deepEqual(
-    onDisk.list().map((record) => record.request_id).sort(),
+    onDisk
+      .list()
+      .map((record) => record.request_id)
+      .sort(),
     ['req_cross_proc_1', 'req_daemon_2'],
   );
   assert.ok(storeSender.get('req_daemon_2'));

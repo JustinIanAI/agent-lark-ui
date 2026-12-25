@@ -12,11 +12,7 @@
  * later redaction. Clean URLs and schema literals are preserved byte-identical.
  */
 
-import {
-  redactSensitiveText,
-  replaceConfiguredSecrets,
-  scrubConfiguredSecrets,
-} from '../security/redact.mjs';
+import { redactSensitiveText, replaceConfiguredSecrets, scrubConfiguredSecrets } from '../security/redact.mjs';
 
 export const MAX_DIAGNOSTIC_CHARS = 300;
 export const MAX_TEMPLATE_PAYLOAD_DEPTH = 16;
@@ -25,16 +21,18 @@ const REDACTED = '[REDACTED]';
 const URL_SAFE_REDACTED = 'REDACTED';
 
 const BUILTIN_BEARER_RE = /\bBearer\s+\S+/gi;
-const BUILTIN_ASSIGNMENT_RE =
-  /(?:token|secret|password|authorization|api[_-]?key)\s*[:=]\s*\S+/gi;
+const BUILTIN_ASSIGNMENT_RE = /(?:token|secret|password|authorization|api[_-]?key)\s*[:=]\s*\S+/gi;
 const EMBEDDED_URL_RE = /https?:\/\/\S+/gi;
-const SENSITIVE_PARAM_RE =
-  /(?:token|secret|password|passwd|authorization|api[_-]?key|signature)/i;
+const SENSITIVE_PARAM_RE = /(?:token|secret|password|passwd|authorization|api[_-]?key|signature)/i;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const ALL_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/g;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const MULTILINE_DISALLOWED_RE =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 const MULTILINE_DISALLOWED_GLOBAL_RE =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
 const MAX_NESTED_URL_DEPTH = 3;
 
@@ -124,9 +122,7 @@ function urlContainsUnsafe(raw, depth) {
   if (!parsed) return true;
   if (parsed.username !== '' || parsed.password !== '') return true;
 
-  const rawQuery = parsed.search.startsWith('?')
-    ? parsed.search.slice(1)
-    : '';
+  const rawQuery = parsed.search.startsWith('?') ? parsed.search.slice(1) : '';
   if (rawQuery !== '') {
     for (const pair of rawQuery.split('&')) {
       if (pair === '') continue;
@@ -164,9 +160,7 @@ function sanitizeHttpUrl(raw, depth) {
     changed = true;
   }
 
-  const rawQuery = parsed.search.startsWith('?')
-    ? parsed.search.slice(1)
-    : '';
+  const rawQuery = parsed.search.startsWith('?') ? parsed.search.slice(1) : '';
   if (rawQuery !== '') {
     let queryChanged = false;
     const pairs = [];
@@ -249,9 +243,7 @@ function applyBuiltInFreeText(text, marker = REDACTED) {
   const replacement = () => marker;
   let current = text;
   for (let pass = 0; pass < 3; pass += 1) {
-    const next = current
-      .replace(BUILTIN_BEARER_RE, replacement)
-      .replace(BUILTIN_ASSIGNMENT_RE, replacement);
+    const next = current.replace(BUILTIN_BEARER_RE, replacement).replace(BUILTIN_ASSIGNMENT_RE, replacement);
     if (next === current) break;
     current = next;
   }
@@ -315,8 +307,7 @@ function markerCandidatesFor(secretList) {
 }
 
 function sanitizeWithSafeMarker(original, secretList, transform) {
-  const candidates =
-    secretList.length > 0 ? markerCandidatesFor(secretList) : [REDACTED];
+  const candidates = secretList.length > 0 ? markerCandidatesFor(secretList) : [REDACTED];
   for (const marker of candidates) {
     const result = transform(marker);
     if (isSecretFreeText(result, secretList)) {
@@ -349,9 +340,7 @@ function transformFreeText(original, secretList, marker) {
 export function sanitizeTemplateText(value, secrets) {
   const secretList = normalizeTemplateSecrets(secrets);
   const original = asText(value);
-  return sanitizeWithSafeMarker(original, secretList, (marker) =>
-    transformFreeText(original, secretList, marker),
-  );
+  return sanitizeWithSafeMarker(original, secretList, (marker) => transformFreeText(original, secretList, marker));
 }
 
 function safeFailClosedUrlMarker(secretList) {
@@ -420,11 +409,7 @@ export function sanitizeTemplateUrl(value, secrets) {
     return configured;
   }
   const initiallyTouched = configured !== original;
-  const prepared = reconcileUrlSecrets(
-    configured,
-    secretList,
-    initiallyTouched,
-  );
+  const prepared = reconcileUrlSecrets(configured, secretList, initiallyTouched);
   if (!prepared.ok) return failClosedUrlValue(original, secretList);
   const parsed = parseHttpUrlStrict(prepared.value);
   if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
@@ -437,16 +422,9 @@ export function sanitizeTemplateUrl(value, secrets) {
     return prepared.value;
   }
   const rewritten = sanitizeHttpUrl(prepared.value, 1);
-  const finalized = reconcileUrlSecrets(
-    rewritten,
-    secretList,
-    initiallyTouched,
-  );
+  const finalized = reconcileUrlSecrets(rewritten, secretList, initiallyTouched);
   if (!finalized.ok) return failClosedUrlValue(original, secretList);
-  if (
-    !parseHttpUrlStrict(finalized.value) ||
-    !isSecretFreeText(finalized.value, secretList)
-  ) {
+  if (!parseHttpUrlStrict(finalized.value) || !isSecretFreeText(finalized.value, secretList)) {
     return failClosedUrlValue(original, secretList);
   }
   return finalized.value;
@@ -463,17 +441,13 @@ export function sanitizeTemplateSchemaLiteral(value, secrets) {
     return original;
   }
   return sanitizeWithSafeMarker(original, secretList, (marker) => {
-    const prepared =
-      marker !== REDACTED ? original.split(REDACTED).join(marker) : original;
+    const prepared = marker !== REDACTED ? original.split(REDACTED).join(marker) : original;
     return replaceConfiguredSecrets(prepared, secretList, marker);
   });
 }
 
 function normalizePayloadText(value) {
-  return value
-    .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
-    .replace(MULTILINE_DISALLOWED_GLOBAL_RE, ' ');
+  return value.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(MULTILINE_DISALLOWED_GLOBAL_RE, ' ');
 }
 
 function truncateSafely(text, max) {
@@ -482,12 +456,7 @@ function truncateSafely(text, max) {
   let end = max;
   const previous = text.charCodeAt(end - 1);
   const next = text.charCodeAt(end);
-  if (
-    previous >= 0xd800 &&
-    previous <= 0xdbff &&
-    next >= 0xdc00 &&
-    next <= 0xdfff
-  ) {
+  if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
     end -= 1;
   }
   return text.slice(0, Math.max(0, end));
@@ -498,18 +467,12 @@ function truncateSafely(text, max) {
  * URLs, which are never legitimate here), single-line controls -> space,
  * trim, safe truncate <= max, final configured re-scrub and normalize.
  */
-export function sanitizeTemplateDiagnostic(
-  value,
-  secrets,
-  max = MAX_DIAGNOSTIC_CHARS,
-) {
+export function sanitizeTemplateDiagnostic(value, secrets, max = MAX_DIAGNOSTIC_CHARS) {
   const secretList = normalizeTemplateSecrets(secrets);
-  const limit =
-    Number.isInteger(max) && max > 0 ? max : MAX_DIAGNOSTIC_CHARS;
+  const limit = Number.isInteger(max) && max > 0 ? max : MAX_DIAGNOSTIC_CHARS;
   const original = asText(value);
   return sanitizeWithSafeMarker(original, secretList, (marker) => {
-    let text =
-      marker !== REDACTED ? original.split(REDACTED).join(marker) : original;
+    let text = marker !== REDACTED ? original.split(REDACTED).join(marker) : original;
     text = replaceConfiguredSecrets(text, secretList, marker);
     text = redactSensitiveText(text, marker);
     text = replaceConfiguredSecrets(text, secretList, marker);
@@ -664,11 +627,7 @@ function normalizeProtocolDiagnosticPath(path) {
     }
     break;
   }
-  if (
-    pos < source.length &&
-    lastTokenWasField &&
-    lastFieldContainer !== '$'
-  ) {
+  if (pos < source.length && lastTokenWasField && lastFieldContainer !== '$') {
     // A remaining suffix means a raw key that began with a declared field
     // name (for example `alt.private`); fold back to its containing object.
     output = lastFieldContainer;
@@ -699,10 +658,7 @@ function safeProtocolDiagnosticMessage(entry) {
  */
 export function sanitizeProtocolDiagnostic(entry) {
   const field = normalizeProtocolDiagnosticPath(entry?.path);
-  const code =
-    typeof entry?.code === 'string' && entry.code.length > 0
-      ? entry.code
-      : 'INVALID_TEMPLATE_INPUT';
+  const code = typeof entry?.code === 'string' && entry.code.length > 0 ? entry.code : 'INVALID_TEMPLATE_INPUT';
   return {
     field,
     code,
@@ -722,11 +678,7 @@ function sanitizePayloadValue(value, secretList, depth, seen) {
   if (typeof value === 'string') {
     return sanitizePayloadString(value, secretList);
   }
-  if (
-    value === null ||
-    typeof value === 'boolean' ||
-    (typeof value === 'number' && Number.isFinite(value))
-  ) {
+  if (value === null || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) {
     return value;
   }
   if (typeof value !== 'object') {
@@ -745,9 +697,7 @@ function sanitizePayloadValue(value, secretList, depth, seen) {
       if (!Object.hasOwn(value, index)) {
         throw new TypeError('sparse template payload array');
       }
-      cloned.push(
-        sanitizePayloadValue(value[index], secretList, depth + 1, seen),
-      );
+      cloned.push(sanitizePayloadValue(value[index], secretList, depth + 1, seen));
     }
     seen.delete(value);
     return cloned;
@@ -759,9 +709,7 @@ function sanitizePayloadValue(value, secretList, depth, seen) {
   seen.add(value);
   for (const key of Object.keys(value)) {
     const isSchemaKey = key === '$schema' || key === '$id';
-    const safeKey = isSchemaKey
-      ? key
-      : normalizePayloadText(sanitizePayloadString(key, secretList));
+    const safeKey = isSchemaKey ? key : normalizePayloadText(sanitizePayloadString(key, secretList));
     if (Object.hasOwn(cloned, safeKey)) {
       throw new TypeError('template payload key collision after sanitization');
     }
@@ -770,9 +718,7 @@ function sanitizePayloadValue(value, secretList, depth, seen) {
       Object.defineProperty(cloned, safeKey, {
         value:
           typeof child === 'string'
-            ? normalizePayloadText(
-                sanitizeTemplateSchemaLiteral(child, secretList),
-              )
+            ? normalizePayloadText(sanitizeTemplateSchemaLiteral(child, secretList))
             : sanitizePayloadValue(child, secretList, depth + 1, seen),
         enumerable: true,
         configurable: true,
@@ -786,9 +732,7 @@ function sanitizePayloadValue(value, secretList, depth, seen) {
         const parsed = parseHttpUrlStrict(child);
         if (parsed) {
           Object.defineProperty(cloned, safeKey, {
-            value: normalizePayloadText(
-              sanitizeTemplateUrl(child, secretList),
-            ),
+            value: normalizePayloadText(sanitizeTemplateUrl(child, secretList)),
             enumerable: true,
             configurable: true,
             writable: true,
@@ -798,12 +742,7 @@ function sanitizePayloadValue(value, secretList, depth, seen) {
       }
     }
     Object.defineProperty(cloned, safeKey, {
-      value: sanitizePayloadValue(
-        value[key],
-        secretList,
-        depth + 1,
-        seen,
-      ),
+      value: sanitizePayloadValue(value[key], secretList, depth + 1, seen),
       enumerable: true,
       configurable: true,
       writable: true,

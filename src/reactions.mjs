@@ -44,9 +44,7 @@ export async function addMessageReaction(client, messageId, emojiType) {
     data: { reaction_type: { emoji_type: emojiType } },
   });
   if (hasCodeFailure(response)) {
-    throw new Error(
-      `reaction create API returned code ${response.code}: ${response.msg ?? 'unknown error'}`,
-    );
+    throw new Error(`reaction create API returned code ${response.code}: ${response.msg ?? 'unknown error'}`);
   }
   return response;
 }
@@ -67,9 +65,7 @@ export async function removeMessageReaction(client, messageId, reactionId) {
     path: { message_id: messageId, reaction_id: reactionId },
   });
   if (hasCodeFailure(response)) {
-    throw new Error(
-      `reaction delete API returned code ${response.code}: ${response.msg ?? 'unknown error'}`,
-    );
+    throw new Error(`reaction delete API returned code ${response.code}: ${response.msg ?? 'unknown error'}`);
   }
   return response;
 }
@@ -105,9 +101,7 @@ async function enumerateMessageReactions(client, messageId, emojiType) {
       params,
     });
     if (hasCodeFailure(response)) {
-      throw new Error(
-        `reaction list API returned code ${response.code}: ${response.msg ?? 'unknown error'}`,
-      );
+      throw new Error(`reaction list API returned code ${response.code}: ${response.msg ?? 'unknown error'}`);
     }
     const pageItems = response?.data?.items;
     if (Array.isArray(pageItems)) items.push(...pageItems);
@@ -295,11 +289,7 @@ export async function completeMessageReaction(client, options = {}) {
         });
       } else {
         try {
-          const listed = await enumerateMessageReactions(
-            client,
-            messageId,
-            workingEmoji,
-          );
+          const listed = await enumerateMessageReactions(client, messageId, workingEmoji);
           const listedItems = Array.isArray(listed?.items) ? listed.items : [];
           appWorkingReactionIds = collectAppReactionIds(listedItems);
           if (listed?.complete === true) {

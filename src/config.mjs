@@ -15,18 +15,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import {
-  DEFAULT_WEBHOOK_MAX_RETRIES,
-  WEBHOOK_FORMATS,
-} from './adapters/webhook.mjs';
+import { DEFAULT_WEBHOOK_MAX_RETRIES, WEBHOOK_FORMATS } from './adapters/webhook.mjs';
 import { DEFAULT_MEDIA_STREAM_TIMEOUT_MS } from './media.mjs';
 import { DEFAULT_FEISHU_API_TIMEOUT_MS } from './sdk.mjs';
 
 /** Package root (`agent-lark-ui`). */
-export const PACKAGE_ROOT = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '..',
-);
+export const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const LOG_LEVELS = new Set(['debug', 'info', 'warn', 'error', 'silent']);
 const FALSE_VALUES = new Set(['false', '0', 'no', 'off']);
@@ -66,6 +60,7 @@ export class ConfigError extends Error {
  * @returns {Record<string, string>}
  */
 export function parseEnvFile(contents) {
+  /** @type {Record<string, string>} */
   const result = {};
   const lines = String(contents ?? '').split(/\r?\n/);
 
@@ -83,8 +78,7 @@ export function parseEnvFile(contents) {
     let value = line.slice(eq + 1).trim();
     const quoted =
       value.length >= 2 &&
-      ((value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'")));
+      ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")));
 
     if (quoted) {
       const quote = value[0];
@@ -126,7 +120,7 @@ export function parseEnvFile(contents) {
  * @returns {string|null} absolute path, or null when no optional file exists
  */
 export function resolveEnvFilePath({
-  explicitPath,
+  explicitPath = undefined,
   env = process.env,
   packageRoot = PACKAGE_ROOT,
   cwd = process.cwd(),
@@ -168,7 +162,7 @@ export function resolveEnvFilePath({
  */
 export function resolveConfigValues({
   env = process.env,
-  envFile,
+  envFile = undefined,
   packageRoot = PACKAGE_ROOT,
   cwd = process.cwd(),
   existsSync = fs.existsSync,
@@ -204,7 +198,9 @@ export function resolveConfigValues({
  * @returns {'feishu'|'lark'}
  */
 export function parseFeishuDomain(rawValue) {
-  const rawDomain = String(rawValue ?? '').trim().toLowerCase();
+  const rawDomain = String(rawValue ?? '')
+    .trim()
+    .toLowerCase();
   const feishuDomain = rawDomain === '' ? 'feishu' : rawDomain;
   if (feishuDomain !== 'feishu' && feishuDomain !== 'lark') {
     throw new ConfigError('FEISHU_DOMAIN must be one of: feishu, lark.');
@@ -221,7 +217,7 @@ export function parseFeishuDomain(rawValue) {
  */
 export function resolveFeishuDomain({
   env = process.env,
-  envFile,
+  envFile = undefined,
   packageRoot = PACKAGE_ROOT,
   cwd = process.cwd(),
   existsSync = fs.existsSync,
@@ -251,9 +247,7 @@ function selectHitlStorePath({ explicitPath, values, packageRoot, cwd }) {
   if (typeof explicitPath === 'string' && explicitPath.trim() !== '') {
     return path.resolve(baseCwd, explicitPath);
   }
-  const fromEnv =
-    String(values?.AGENT_HITL_STORE ?? '').trim() ||
-    String(values?.FEISHU_HITL_STORE ?? '').trim();
+  const fromEnv = String(values?.AGENT_HITL_STORE ?? '').trim() || String(values?.FEISHU_HITL_STORE ?? '').trim();
   if (fromEnv !== '') return path.resolve(baseCwd, fromEnv);
   return defaultHitlStorePath(packageRoot);
 }
@@ -269,9 +263,9 @@ function selectHitlStorePath({ explicitPath, values, packageRoot, cwd }) {
  * @returns {string} absolute store path
  */
 export function resolveHitlStorePath({
-  explicitPath,
+  explicitPath = undefined,
   env = process.env,
-  envFile,
+  envFile = undefined,
   packageRoot = PACKAGE_ROOT,
   cwd = process.cwd(),
   existsSync = fs.existsSync,
@@ -312,7 +306,7 @@ export function isValidChatId(value) {
  */
 export function resolveDefaultChatId({
   env = process.env,
-  envFile,
+  envFile = undefined,
   packageRoot = PACKAGE_ROOT,
   cwd = process.cwd(),
   existsSync = fs.existsSync,
@@ -345,7 +339,7 @@ export function resolveDefaultChatId({
  */
 export function resolveAuditPath({
   env = process.env,
-  envFile,
+  envFile = undefined,
   packageRoot = PACKAGE_ROOT,
   cwd = process.cwd(),
   existsSync = fs.existsSync,
@@ -359,9 +353,7 @@ export function resolveAuditPath({
     existsSync,
     readFileSync,
   });
-  const raw =
-    String(values.AGENT_LARK_AUDIT_PATH ?? '').trim() ||
-    String(values.FEISHU_AUDIT_PATH ?? '').trim();
+  const raw = String(values.AGENT_LARK_AUDIT_PATH ?? '').trim() || String(values.FEISHU_AUDIT_PATH ?? '').trim();
   if (raw === '') return null;
   return path.resolve(cwd ?? process.cwd(), raw);
 }
@@ -378,7 +370,7 @@ export function resolveAuditPath({
  */
 export function resolveOutboxPath({
   env = process.env,
-  envFile,
+  envFile = undefined,
   packageRoot = PACKAGE_ROOT,
   cwd = process.cwd(),
   existsSync = fs.existsSync,
@@ -392,9 +384,7 @@ export function resolveOutboxPath({
     existsSync,
     readFileSync,
   });
-  const raw =
-    String(values.AGENT_OUTBOX_PATH ?? '').trim() ||
-    String(values.FEISHU_OUTBOX_PATH ?? '').trim();
+  const raw = String(values.AGENT_OUTBOX_PATH ?? '').trim() || String(values.FEISHU_OUTBOX_PATH ?? '').trim();
   if (raw === '') return null;
   return path.resolve(cwd ?? process.cwd(), raw);
 }
@@ -415,7 +405,9 @@ export function redactUrl(raw) {
 }
 
 function parseBoolean(raw, fallback) {
-  const value = String(raw ?? '').trim().toLowerCase();
+  const value = String(raw ?? '')
+    .trim()
+    .toLowerCase();
   if (value === '') return fallback;
   if (FALSE_VALUES.has(value)) return false;
   if (TRUE_VALUES.has(value)) return true;
@@ -443,16 +435,14 @@ export function resolveReactionEmoji(raw, fallback = '', label = 'reaction emoji
     throw new ConfigError(`${label} must be a string Feishu emoji type.`);
   }
   // Reject control characters before trimming so "DONE\n" never normalizes to "DONE".
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   if (/[\u0000-\u001f\u007f]/.test(raw)) {
     throw new ConfigError(`${label} must not contain control characters.`);
   }
   const value = raw.trim();
   if (value === '') return fallback;
   if (EMOJI_OPT_OUT_VALUES.has(value.toLowerCase())) return '';
-  if (
-    value.length > MAX_EMOJI_TYPE_LENGTH ||
-    !EMOJI_TYPE_PATTERN.test(value)
-  ) {
+  if (value.length > MAX_EMOJI_TYPE_LENGTH || !EMOJI_TYPE_PATTERN.test(value)) {
     throw new ConfigError(
       `${label} must be a Feishu emoji type of 1-${MAX_EMOJI_TYPE_LENGTH} characters (letters, digits, underscore or hyphen), or "none" to disable.`,
     );
@@ -461,12 +451,12 @@ export function resolveReactionEmoji(raw, fallback = '', label = 'reaction emoji
 }
 
 function parseLogLevel(raw) {
-  const value = String(raw ?? '').trim().toLowerCase();
+  const value = String(raw ?? '')
+    .trim()
+    .toLowerCase();
   if (value === '') return 'info';
   if (!LOG_LEVELS.has(value)) {
-    throw new ConfigError(
-      'LOG_LEVEL must be one of: debug, info, warn, error, silent.',
-    );
+    throw new ConfigError('LOG_LEVEL must be one of: debug, info, warn, error, silent.');
   }
   return value;
 }
@@ -584,12 +574,12 @@ function resolveWebhookMaxRetries(env, fileContents) {
  * @param {boolean} [options.localHitl] true enables local-only card-callback mode
  * @param {boolean} [options.requireCredentials] require LARK_APP_ID/LARK_APP_SECRET (default true)
  * @param {typeof fs.existsSync} [options.existsSync]
- * @param {(p: string, enc: string) => string} [options.readFileSync]
- * @returns {Readonly<object>}
+ * @param {Function} [options.readFileSync]
+ * @returns {any}
  */
 export function loadConfig({
   env = process.env,
-  envFile,
+  envFile = undefined,
   packageRoot = PACKAGE_ROOT,
   cwd = process.cwd(),
   requireWebhook = true,
@@ -606,9 +596,7 @@ export function loadConfig({
     existsSync,
   });
 
-  const fileContents = resolvedEnvFile
-    ? readFileSync(resolvedEnvFile, 'utf8')
-    : '';
+  const fileContents = resolvedEnvFile ? readFileSync(resolvedEnvFile, 'utf8') : '';
   const fileVars = fileContents ? parseEnvFile(fileContents) : {};
 
   const raw = (key) => {
@@ -637,13 +625,9 @@ export function loadConfig({
     return value;
   };
 
-  const credential = (keys, label) =>
-    requireCredentials ? requireValue(keys, label) : getAny(keys).trim();
+  const credential = (keys, label) => (requireCredentials ? requireValue(keys, label) : getAny(keys).trim());
   const appId = credential(['LARK_APP_ID', 'FEISHU_APP_ID'], 'LARK_APP_ID (or FEISHU_APP_ID)');
-  const appSecret = credential(
-    ['LARK_APP_SECRET', 'FEISHU_APP_SECRET'],
-    'LARK_APP_SECRET (or FEISHU_APP_SECRET)',
-  );
+  const appSecret = credential(['LARK_APP_SECRET', 'FEISHU_APP_SECRET'], 'LARK_APP_SECRET (or FEISHU_APP_SECRET)');
 
   const feishuDomain = parseFeishuDomain(getAny(['FEISHU_DOMAIN']));
   const feishuApiTimeoutMs = parsePositiveInt(
@@ -661,9 +645,7 @@ export function loadConfig({
     } else if (FALSE_VALUES.has(normalized)) {
       envLocalHitl = false;
     } else {
-      throw new ConfigError(
-        'AGENT_HITL_LOCAL_ONLY must be a boolean (true/false).',
-      );
+      throw new ConfigError('AGENT_HITL_LOCAL_ONLY must be a boolean (true/false).');
     }
   }
   const effectiveLocalHitl = localHitl === true || envLocalHitl;
@@ -681,9 +663,7 @@ export function loadConfig({
     try {
       parsed = new URL(webhookUrl);
     } catch {
-      throw new ConfigError(
-        'AGENT_WEBHOOK_URL is not a valid absolute URL (expected http:// or https://).',
-      );
+      throw new ConfigError('AGENT_WEBHOOK_URL is not a valid absolute URL (expected http:// or https://).');
     }
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       throw new ConfigError('AGENT_WEBHOOK_URL must use http:// or https://.');
@@ -703,18 +683,12 @@ export function loadConfig({
     }
   }
 
-  const webhookFormat = (getAny(['AGENT_WEBHOOK_FORMAT', 'WEBHOOK_FORMAT']) || 'generic')
-    .trim()
-    .toLowerCase();
+  const webhookFormat = (getAny(['AGENT_WEBHOOK_FORMAT', 'WEBHOOK_FORMAT']) || 'generic').trim().toLowerCase();
   if (!WEBHOOK_FORMATS.includes(webhookFormat)) {
-    throw new ConfigError(
-      `AGENT_WEBHOOK_FORMAT must be one of: ${WEBHOOK_FORMATS.join(', ')}.`,
-    );
+    throw new ConfigError(`AGENT_WEBHOOK_FORMAT must be one of: ${WEBHOOK_FORMATS.join(', ')}.`);
   }
 
-  const allowedOpenIds = parseList(
-    getAny(['ALLOWED_USER_IDS', 'ALLOWED_OPEN_IDS', 'FEISHU_ALLOWED_OPEN_IDS']),
-  );
+  const allowedOpenIds = parseList(getAny(['ALLOWED_USER_IDS', 'ALLOWED_OPEN_IDS', 'FEISHU_ALLOWED_OPEN_IDS']));
   const allowedChatIds = parseList(getAny(['ALLOWED_CHAT_IDS']));
 
   const groupRequireMention = parseBoolean(
@@ -761,8 +735,7 @@ export function loadConfig({
     'AGENT_OUTBOX_COMPACT_MS (or FEISHU_OUTBOX_COMPACT_MS)',
   );
 
-  const auditRaw =
-    getAny(['AGENT_LARK_AUDIT_PATH', 'FEISHU_AUDIT_PATH']).trim();
+  const auditRaw = getAny(['AGENT_LARK_AUDIT_PATH', 'FEISHU_AUDIT_PATH']).trim();
   const auditPath = auditRaw ? path.resolve(auditRaw) : null;
 
   // Optional feed-dedup guard state (v0.8.0 Slice 2): strictly opt-in.
@@ -773,14 +746,9 @@ export function loadConfig({
   const targetLabel = raw('AGENT_TARGET_LABEL').trim() || 'Agent';
 
   // --- Bidirectional image/media channel -----------------------------------
-  const mediaEnabled = parseBoolean(
-    getAny(['AGENT_MEDIA_ENABLED', 'MEDIA_ENABLED']),
-    true,
-  );
+  const mediaEnabled = parseBoolean(getAny(['AGENT_MEDIA_ENABLED', 'MEDIA_ENABLED']), true);
   const mediaDirRaw = getAny(['AGENT_MEDIA_DIR', 'MEDIA_DIR']).trim();
-  const mediaDir = path.resolve(
-    mediaDirRaw || path.join(packageRoot, '.runtime', 'media'),
-  );
+  const mediaDir = path.resolve(mediaDirRaw || path.join(packageRoot, '.runtime', 'media'));
   const mediaMaxBytes = parsePositiveInt(
     getAny(['AGENT_MEDIA_MAX_BYTES', 'MEDIA_MAX_BYTES']),
     10 * 1024 * 1024,
@@ -874,15 +842,9 @@ export function loadConfig({
         'AGENT_LARK_INBOUND_SWEEP_CONCURRENCY',
       )
     : null;
-  const inboundBatchByRoot = inboundEnabled
-    ? parseBoolean(raw('AGENT_LARK_INBOUND_BATCH_BY_ROOT'), false)
-    : false;
-  const inboundEarlyFlush = inboundEnabled
-    ? parseBoolean(raw('AGENT_LARK_INBOUND_EARLY_FLUSH'), true)
-    : false;
-  const inboundAppendMerge = inboundEnabled
-    ? parseBoolean(raw('AGENT_LARK_INBOUND_APPEND_MERGE'), true)
-    : false;
+  const inboundBatchByRoot = inboundEnabled ? parseBoolean(raw('AGENT_LARK_INBOUND_BATCH_BY_ROOT'), false) : false;
+  const inboundEarlyFlush = inboundEnabled ? parseBoolean(raw('AGENT_LARK_INBOUND_EARLY_FLUSH'), true) : false;
+  const inboundAppendMerge = inboundEnabled ? parseBoolean(raw('AGENT_LARK_INBOUND_APPEND_MERGE'), true) : false;
 
   return Object.freeze({
     appId,
@@ -952,8 +914,7 @@ export function describeConfig(config) {
     env_file: config.envFile ?? '(none)',
     webhook: config.webhookDisplay || '(not configured)',
     webhook_format: config.webhookFormat ?? 'generic',
-    webhook_max_retries:
-      config.webhookMaxRetries ?? DEFAULT_WEBHOOK_MAX_RETRIES,
+    webhook_max_retries: config.webhookMaxRetries ?? DEFAULT_WEBHOOK_MAX_RETRIES,
     allowed_open_ids: config.allowedOpenIds.length,
     allowed_chat_ids: config.allowedChatIds?.length ?? 0,
     group_require_mention: config.groupRequireMention,

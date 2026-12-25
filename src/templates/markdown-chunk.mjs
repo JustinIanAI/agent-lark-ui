@@ -28,12 +28,7 @@ export function chunkMarkdown(text, limit, { minLimit = 1 } = {}) {
     if (end < text.length) {
       const previous = text.charCodeAt(end - 1);
       const next = text.charCodeAt(end);
-      if (
-        previous >= 0xd800 &&
-        previous <= 0xdbff &&
-        next >= 0xdc00 &&
-        next <= 0xdfff
-      ) {
+      if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
         end -= 1;
       }
       if (end <= start) end = start + 1;

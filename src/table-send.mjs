@@ -5,18 +5,14 @@
 
 import { MAX_UPLOAD_BYTES, MediaError, uploadImage } from './media.mjs';
 import { scrubConfiguredSecrets } from './security/redact.mjs';
-import {
-  normalizeTableSpec,
-  renderTableCard,
-  resolveTableLayoutMode,
-} from './table-card.mjs';
+import { normalizeTableSpec, renderTableCard, resolveTableLayoutMode } from './table-card.mjs';
 
 export class TableSendError extends Error {
   /**
    * @param {string} message
    * @param {{code?: string, cause?: unknown}} [options]
    */
-  constructor(message, { code = 'TABLE_SEND_ERROR', cause } = {}) {
+  constructor(message, { code = 'TABLE_SEND_ERROR', cause = undefined } = {}) {
     super(message, cause ? { cause } : undefined);
     this.name = 'TableSendError';
     this.code = code;
@@ -26,10 +22,10 @@ export class TableSendError extends Error {
 /**
  * Render and send one TableSpec as a Card 2.0 to a chat or as a reply.
  *
- * @param {object} params
- * @param {object} params.client Feishu SDK client
- * @param {{type: 'chat'|'message', id: string}} params.target
- * @param {object} params.table TableSpec (raw or normalized)
+ * @param {object} [params]
+ * @param {object} [params.client] Feishu SDK client
+ * @param {{type: string, id: string}} [params.target]
+ * @param {object} [params.table] TableSpec (raw or normalized)
  * @param {string} [params.title]
  * @param {string} [params.subtitle]
  * @param {string} [params.headerTemplate]
@@ -40,16 +36,16 @@ export class TableSendError extends Error {
  * @param {string[]} [params.secrets]
  */
 export async function sendTableCard({
-  client,
-  target,
-  table,
-  title,
-  subtitle,
-  headerTemplate,
-  imagePath,
+  client = undefined,
+  target = undefined,
+  table = undefined,
+  title = undefined,
+  subtitle = undefined,
+  headerTemplate = undefined,
+  imagePath = undefined,
   maxBytes = MAX_UPLOAD_BYTES,
   imageType = 'message',
-  logger,
+  logger = undefined,
   secrets = [],
 } = {}) {
   if (
@@ -63,10 +59,7 @@ export async function sendTableCard({
       code: 'INVALID_TARGET',
     });
   }
-  const sender =
-    target.type === 'message'
-      ? client?.im?.message?.reply
-      : client?.im?.message?.create;
+  const sender = target.type === 'message' ? client?.im?.message?.reply : client?.im?.message?.create;
   if (typeof sender !== 'function') {
     throw new TableSendError('Feishu SDK client is not available.', {
       code: 'CLIENT_UNAVAILABLE',
@@ -77,10 +70,7 @@ export async function sendTableCard({
   try {
     spec = normalizeTableSpec(table);
   } catch (error) {
-    throw new TableSendError(
-      `Invalid table spec: ${error?.message ?? error}`,
-      { code: 'INVALID_TABLE', cause: error },
-    );
+    throw new TableSendError(`Invalid table spec: ${error?.message ?? error}`, { code: 'INVALID_TABLE', cause: error });
   }
 
   const layoutMode = resolveTableLayoutMode(spec);
@@ -100,9 +90,7 @@ export async function sendTableCard({
       });
     } catch (error) {
       const raw = scrubConfiguredSecrets(error?.message ?? String(error), secrets);
-      const message = /^Failed to upload image/i.test(raw)
-        ? raw
-        : `Failed to upload image: ${raw}`;
+      const message = /^Failed to upload image/i.test(raw) ? raw : `Failed to upload image: ${raw}`;
       throw new TableSendError(message, {
         code: error instanceof MediaError ? error.code : 'UPLOAD_FAILED',
         cause: error,
@@ -146,19 +134,18 @@ export async function sendTableCard({
       });
     }
   } catch (error) {
-    throw new TableSendError(
-      `Failed to send table card: ${scrubConfiguredSecrets(error?.message ?? error, secrets)}`,
-      { code: 'SEND_FAILED', cause: error },
-    );
+    throw new TableSendError(`Failed to send table card: ${scrubConfiguredSecrets(error?.message ?? error, secrets)}`, {
+      code: 'SEND_FAILED',
+      cause: error,
+    });
   }
 
   if (!response || (typeof response.code === 'number' && response.code !== 0)) {
     const code = response?.code ?? 'unknown';
     const msg = scrubConfiguredSecrets(response?.msg ?? 'unknown error', secrets);
-    throw new TableSendError(
-      `Feishu API rejected the table card: code=${code} msg=${msg}`,
-      { code: 'FEISHU_API_ERROR' },
-    );
+    throw new TableSendError(`Feishu API rejected the table card: code=${code} msg=${msg}`, {
+      code: 'FEISHU_API_ERROR',
+    });
   }
 
   const result = {

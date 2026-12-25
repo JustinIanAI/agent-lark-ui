@@ -5,12 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import {
-  LIMITS,
-  MAX_OPTIONS,
-  REQUEST_FIELDS,
-  normalizeDecisionRequest,
-} from '../src/hitl-protocol.mjs';
+import { LIMITS, MAX_OPTIONS, REQUEST_FIELDS, normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
 import { createCardActionHandler } from '../src/hitl-callback.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { formatOrcaInboundPayload } from '../src/adapters/orca-inbound.mjs';
@@ -53,16 +48,8 @@ function tmpDir(t) {
   return dir;
 }
 
-const SECTION_1 = extractSection(
-  PROTOCOL_DOC,
-  '## 1. DecisionRequest schema',
-  '## 2.',
-);
-const SECTION_3 = extractSection(
-  PROTOCOL_DOC,
-  '## 3.',
-  '## 4.',
-);
+const SECTION_1 = extractSection(PROTOCOL_DOC, '## 1. DecisionRequest schema', '## 2.');
+const SECTION_3 = extractSection(PROTOCOL_DOC, '## 3.', '## 4.');
 
 test('protocol contract constants are exported and frozen', () => {
   assert.equal(Array.isArray(REQUEST_FIELDS), true);
@@ -128,9 +115,7 @@ test('docs/protocol.md section 1 documents MAX_OPTIONS, every bound in LIMITS, a
     );
   }
 
-  const allowedApproversRow = SECTION_1.split(/\r?\n/).find((line) =>
-    line.startsWith('| `allowed_approvers` |'),
-  );
+  const allowedApproversRow = SECTION_1.split(/\r?\n/).find((line) => line.startsWith('| `allowed_approvers` |'));
   assert.ok(allowedApproversRow, 'Missing allowed_approvers row in docs/protocol.md section 1');
   assert.match(allowedApproversRow, /`null`/);
   assert.match(allowedApproversRow, /`\[\]`/);
@@ -138,10 +123,7 @@ test('docs/protocol.md section 1 documents MAX_OPTIONS, every bound in LIMITS, a
 });
 
 test('docs/protocol.md section 3 forwarded webhook payload matches live createCardActionHandler payload', async (t) => {
-  const docWebhook = extractFirstJsonBlockAfter(
-    SECTION_3,
-    '### Forwarded payload (default `generic` adapter)',
-  );
+  const docWebhook = extractFirstJsonBlockAfter(SECTION_3, '### Forwarded payload (default `generic` adapter)');
 
   const store = new HitlRequestStore({
     filePath: path.join(tmpDir(t), 'requests.json'),

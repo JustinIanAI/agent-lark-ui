@@ -75,25 +75,18 @@ function snapshotDir(dir) {
 test('MCP exposes 14 tools including exactly three closed-schema inbox tools', async () => {
   const names = MCP_TOOLS.map((tool) => tool.name);
   assert.equal(names.length, 14);
-  assert.deepEqual(
-    names.slice(-3),
-    ['peek_inbound_inbox', 'claim_inbound_batch', 'ack_inbound_messages'],
-  );
+  assert.deepEqual(names.slice(-3), ['peek_inbound_inbox', 'claim_inbound_batch', 'ack_inbound_messages']);
   assert.equal(new Set(names).size, 14);
   const inboxNames = names.filter((name) => /inbox|inbound|ack|claim|peek/.test(name));
-  assert.deepEqual(inboxNames, [
-    'peek_inbound_inbox',
-    'claim_inbound_batch',
-    'ack_inbound_messages',
-  ]);
+  assert.deepEqual(inboxNames, ['peek_inbound_inbox', 'claim_inbound_batch', 'ack_inbound_messages']);
 
   for (const schema of [PEEK_INBOUND_INBOX_SCHEMA, CLAIM_INBOUND_BATCH_SCHEMA, ACK_INBOUND_MESSAGES_SCHEMA]) {
     assert.equal(schema.type, 'object');
     assert.equal(schema.additionalProperties, false);
     assert.equal(Object.isFrozen(schema), true);
   }
-  assert.equal(PEEK_INBOUND_INBOX_SCHEMA.required, undefined);
-  assert.equal(CLAIM_INBOUND_BATCH_SCHEMA.required, undefined);
+  assert.equal(/** @type {any} */ (PEEK_INBOUND_INBOX_SCHEMA).required, undefined);
+  assert.equal(/** @type {any} */ (CLAIM_INBOUND_BATCH_SCHEMA).required, undefined);
   assert.deepEqual(ACK_INBOUND_MESSAGES_SCHEMA.required, ['message_ids']);
   assert.equal(PEEK_INBOUND_INBOX_SCHEMA.properties.limit.minimum, 1);
   assert.equal(PEEK_INBOUND_INBOX_SCHEMA.properties.limit.maximum, 500);
@@ -252,14 +245,7 @@ test('MCP peek_inbound_inbox is pure read-only with ordering, enrichment/claimab
 
   const peek = await callTool(server, 1, 'peek_inbound_inbox', {});
   assert.equal(peek.result.isError, false);
-  assert.deepEqual(Object.keys(peek.payload), [
-    'ok',
-    'configured',
-    'mode',
-    'batches',
-    'total_batches',
-    'truncated',
-  ]);
+  assert.deepEqual(Object.keys(peek.payload), ['ok', 'configured', 'mode', 'batches', 'total_batches', 'truncated']);
   assert.equal(peek.payload.ok, true);
   assert.equal(peek.payload.configured, true);
   assert.equal(peek.payload.mode, 'peek');
@@ -316,13 +302,7 @@ test('MCP claim_inbound_batch claims whole groups under one shared lease and hon
   });
   const unset = await callTool(server, 1, 'claim_inbound_batch', {});
   assert.equal(unset.result.isError, false);
-  assert.deepEqual(Object.keys(unset.payload), [
-    'ok',
-    'configured',
-    'mode',
-    'batches',
-    'claimed_count',
-  ]);
+  assert.deepEqual(Object.keys(unset.payload), ['ok', 'configured', 'mode', 'batches', 'claimed_count']);
   assert.equal(unset.payload.ok, true);
   assert.equal(unset.payload.configured, true);
   assert.equal(unset.payload.mode, 'claim');
@@ -416,7 +396,10 @@ test('MCP concurrent claim_inbound_batch calls converge all-or-nothing', async (
     batch.records.map((rec) => rec.message_id),
   );
   assert.equal(new Set(claimed).size, claimed.length);
-  assert.equal(claimed.length, [r3.payload.claimed_count, r4.payload.claimed_count].reduce((s, n) => s + n, 0));
+  assert.equal(
+    claimed.length,
+    [r3.payload.claimed_count, r4.payload.claimed_count].reduce((s, n) => s + n, 0),
+  );
   assert.ok(claimed.length >= 1 && claimed.length <= 2);
   for (const id of ['om_3', 'om_4']) {
     assert.equal(inbox.recordFor(id).state, 'in_flight');
@@ -468,9 +451,7 @@ test('MCP ack_inbound_messages is lease-fenced, idempotent, deduped and reports 
   assert.equal(noLease.payload.mode, 'ack');
   assert.deepEqual(noLease.payload.acked, []);
   assert.deepEqual(noLease.payload.in_flight, ['om_inflight']);
-  assert.deepEqual(noLease.payload.errors, [
-    { message_id: 'om_inflight', code: 'INBOX_LEASE_REQUIRED' },
-  ]);
+  assert.deepEqual(noLease.payload.errors, [{ message_id: 'om_inflight', code: 'INBOX_LEASE_REQUIRED' }]);
   assert.equal(inbox.recordFor('om_inflight').state, 'in_flight');
 
   const wrongLease = await callTool(server, 4, 'ack_inbound_messages', {
@@ -478,9 +459,7 @@ test('MCP ack_inbound_messages is lease-fenced, idempotent, deduped and reports 
     lease_id: 'wrong-lease',
   });
   assert.equal(wrongLease.payload.ok, false);
-  assert.deepEqual(wrongLease.payload.errors, [
-    { message_id: 'om_inflight', code: 'INBOX_LEASE_MISMATCH' },
-  ]);
+  assert.deepEqual(wrongLease.payload.errors, [{ message_id: 'om_inflight', code: 'INBOX_LEASE_MISMATCH' }]);
 
   clock = t0 + 60_000;
   const expired = await callTool(server, 5, 'ack_inbound_messages', {
@@ -488,9 +467,7 @@ test('MCP ack_inbound_messages is lease-fenced, idempotent, deduped and reports 
     lease_id: lease,
   });
   assert.equal(expired.payload.ok, false);
-  assert.deepEqual(expired.payload.errors, [
-    { message_id: 'om_inflight', code: 'INBOX_LEASE_EXPIRED' },
-  ]);
+  assert.deepEqual(expired.payload.errors, [{ message_id: 'om_inflight', code: 'INBOX_LEASE_EXPIRED' }]);
 
   clock = t0 + 5;
   const mixed = await callTool(server, 6, 'ack_inbound_messages', {
@@ -507,9 +484,7 @@ test('MCP ack_inbound_messages is lease-fenced, idempotent, deduped and reports 
   assert.deepEqual(mixed.payload.in_flight, []);
   assert.deepEqual(mixed.payload.dead_letter, ['om_dead']);
   assert.deepEqual(mixed.payload.unknown, ['om_missing']);
-  assert.deepEqual(mixed.payload.errors, [
-    { message_id: 'om_received', code: 'INBOX_INVALID_TRANSITION' },
-  ]);
+  assert.deepEqual(mixed.payload.errors, [{ message_id: 'om_received', code: 'INBOX_INVALID_TRANSITION' }]);
   assert.equal(inbox.recordFor('om_dispatch').state, 'acked');
   assert.equal(inbox.recordFor('om_inflight').state, 'acked');
   assert.equal(inbox.recordFor('om_dispatch').acked_at, t0 + 5);
@@ -551,7 +526,7 @@ test('S1-N1: inbox read and publish I/O failures never leak absolute paths acros
   try {
     fs.readdirSync = () => {
       const error = new Error(`EACCES: permission denied, scandir '${inboxDir}'`);
-      error.code = 'EACCES';
+      /** @type {any} */ (error).code = 'EACCES';
       throw error;
     };
     const peek = await callTool(server, 1, 'peek_inbound_inbox', {});
@@ -592,10 +567,8 @@ test('S1-N1: inbox read and publish I/O failures never leak absolute paths acros
     fs.linkSync = (existingPath, nextPath) => {
       linkCalls += 1;
       if (linkCalls === 2) {
-        const error = new Error(
-          `ENOSPC: no space left on device, link '${existingPath}' -> '${nextPath}'`,
-        );
-        error.code = 'ENOSPC';
+        const error = new Error(`ENOSPC: no space left on device, link '${existingPath}' -> '${nextPath}'`);
+        /** @type {any} */ (error).code = 'ENOSPC';
         throw error;
       }
       return originalLinkSync(existingPath, nextPath);
@@ -635,10 +608,8 @@ test('S1-N1: inbox read and publish I/O failures never leak absolute paths acros
   const beforeAck = inbox.recordFor('om_a');
   try {
     fs.linkSync = (existingPath, nextPath) => {
-      const error = new Error(
-        `EACCES: permission denied, link '${existingPath}' -> '${nextPath}'`,
-      );
-      error.code = 'EACCES';
+      const error = new Error(`EACCES: permission denied, link '${existingPath}' -> '${nextPath}'`);
+      /** @type {any} */ (error).code = 'EACCES';
       throw error;
     };
     const ackFailure = await callTool(server, 6, 'ack_inbound_messages', {
@@ -650,9 +621,7 @@ test('S1-N1: inbox read and publish I/O failures never leak absolute paths acros
     assert.equal(ackFailure.payload.mode, 'ack');
     assert.deepEqual(ackFailure.payload.acked, []);
     assert.deepEqual(ackFailure.payload.in_flight, ['om_a']);
-    assert.deepEqual(ackFailure.payload.errors, [
-      { message_id: 'om_a', code: 'INBOX_IO_ERROR' },
-    ]);
+    assert.deepEqual(ackFailure.payload.errors, [{ message_id: 'om_a', code: 'INBOX_IO_ERROR' }]);
     assert.equal(ackFailure.raw.includes(inboxDir), false);
     assert.equal(ackFailure.raw.includes(dir), false);
     assert.equal(ackFailure.raw.includes('EACCES'), false);

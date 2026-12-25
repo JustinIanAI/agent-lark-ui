@@ -64,7 +64,12 @@ function captureLogger() {
     level: 'debug',
     now: () => '2026-01-01T00:00:00.000Z',
     secrets: ['app-secret-value', WEBHOOK_URL],
-    sink: { debug: lines.push.bind(lines), info: lines.push.bind(lines), warn: lines.push.bind(lines), error: lines.push.bind(lines) },
+    sink: {
+      debug: lines.push.bind(lines),
+      info: lines.push.bind(lines),
+      warn: lines.push.bind(lines),
+      error: lines.push.bind(lines),
+    },
   });
   return { lines, logger };
 }
@@ -73,6 +78,8 @@ function captureLogger() {
  * REAL-SHAPED im.message.get item: msg_type / body.content / sender.id /
  * upper_message_id. `upper` defaults to the parent id so fixtures read
  * naturally; legacy event-shaped fields are still accepted by the module.
+ *
+ * @param {Record<string, any>} params
  */
 function apiItem({
   id,
@@ -119,9 +126,7 @@ function mergeForwardEvent({ messageOverrides = {}, ...rest } = {}) {
 // --- Pure module tests ---------------------------------------------------
 
 test('normalizeMessageItem maps the real im.message.get field contract', () => {
-  const normalized = normalizeMessageItem(
-    apiItem({ id: 'om_c1', content: { text: 'hello' }, sender: 'ou_alice' }),
-  );
+  const normalized = normalizeMessageItem(apiItem({ id: 'om_c1', content: { text: 'hello' }, sender: 'ou_alice' }));
   assert.equal(normalized.message_id, 'om_c1');
   assert.equal(normalized.message_type, 'text');
   assert.equal(normalized.content, '{"text":"hello"}');
@@ -507,10 +512,7 @@ test('maxTotalChars is strictly enforced on the maxMessages branch, footer inclu
   });
 
   assert.equal(result.ok, true);
-  assert.ok(
-    result.text.length <= 1000,
-    `final string must stay within maxTotalChars (got ${result.text.length})`,
-  );
+  assert.ok(result.text.length <= 1000, `final string must stay within maxTotalChars (got ${result.text.length})`);
   assert.match(result.text, /已截断/);
 });
 
@@ -540,10 +542,7 @@ test('maxTotalChars is strictly enforced on the per-item branch, footer included
   });
 
   assert.equal(result.ok, true);
-  assert.ok(
-    result.text.length <= 600,
-    `final string must stay within maxTotalChars (got ${result.text.length})`,
-  );
+  assert.ok(result.text.length <= 600, `final string must stay within maxTotalChars (got ${result.text.length})`);
   assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(result.text), 'no lone surrogate halves');
   assert.match(result.text, /已截断/);
 });
@@ -717,10 +716,7 @@ test('safeReason redacts configured secrets and truncates surrogate-safely', () 
 });
 
 test('sanitizeControlChars scrubs NUL/C0/C1 control characters but preserves newlines and tabs', () => {
-  assert.equal(
-    sanitizeControlChars('a\u0000b\u0001c\u007fd\u0008e\u001Bf\n\tg'),
-    'abcdef\n\tg',
-  );
+  assert.equal(sanitizeControlChars('a\u0000b\u0001c\u007fd\u0008e\u001Bf\n\tg'), 'abcdef\n\tg');
   // C1 controls (0x80–0x9F) are scrubbed; Unicode line separators are kept.
   assert.equal(sanitizeControlChars('\u0085x'), 'x');
   assert.equal(sanitizeControlChars('a b'), 'a b');
@@ -1108,11 +1104,7 @@ test('Round 2 P2: tiny maxTotalChars 1..5 never exceeds the bound', async () => 
       maxTotalChars: budget,
     });
 
-    assert.equal(
-      result.ok,
-      true,
-      `budget ${budget} must still expand (leaf present)`,
-    );
+    assert.equal(result.ok, true, `budget ${budget} must still expand (leaf present)`);
     assert.ok(
       result.text.length <= budget,
       `final length must never exceed maxTotalChars=${budget} (got ${result.text.length})`,
@@ -1122,26 +1114,18 @@ test('Round 2 P2: tiny maxTotalChars 1..5 never exceeds the bound', async () => 
 
 test('BFS prefetch fetches missing depth-1 siblings and depth-2 cousins concurrently within maxConcurrency', async () => {
   const responses = new Map();
-  const rootItems = [
-    apiItem({ id: 'om_root', msgType: 'merge_forward', content: {}, createTime: 1700000000 }),
-  ];
+  const rootItems = [apiItem({ id: 'om_root', msgType: 'merge_forward', content: {}, createTime: 1700000000 })];
   let ts = 1700000001;
   const expectedIds = [];
   for (let i = 1; i <= 4; i += 1) {
     const bId = `om_B${i}`;
-    rootItems.push(
-      apiItem({ id: bId, msgType: 'merge_forward', content: {}, upper: 'om_root', createTime: ts++ }),
-    );
-    const bItems = [
-      apiItem({ id: bId, msgType: 'merge_forward', content: {}, createTime: ts }),
-    ];
+    rootItems.push(apiItem({ id: bId, msgType: 'merge_forward', content: {}, upper: 'om_root', createTime: ts++ }));
+    const bItems = [apiItem({ id: bId, msgType: 'merge_forward', content: {}, createTime: ts })];
     for (let j = 1; j <= 2; j += 1) {
       const cId = `om_C${i}_${j}`;
       const leafId = `om_L${i}_${j}`;
       expectedIds.push(leafId);
-      bItems.push(
-        apiItem({ id: cId, msgType: 'merge_forward', content: {}, upper: bId, createTime: ts++ }),
-      );
+      bItems.push(apiItem({ id: cId, msgType: 'merge_forward', content: {}, upper: bId, createTime: ts++ }));
       responses.set(cId, [
         apiItem({ id: cId, msgType: 'merge_forward', content: {}, createTime: ts }),
         apiItem({ id: leafId, content: { text: `leaf ${i}.${j}` }, upper: cId, createTime: ts++ }),
@@ -1198,10 +1182,7 @@ test('BFS prefetch fetches missing depth-1 siblings and depth-2 cousins concurre
   );
   // Serial execution of 13 calls * 35ms would take >= 455ms; bounded waves (1 + 2 + 3 = 6 waves)
   // take ~210ms.
-  assert.ok(
-    elapsed < 13 * delayMs,
-    `concurrent prefetch should finish faster than serial sum (took ${elapsed}ms)`,
-  );
+  assert.ok(elapsed < 13 * delayMs, `concurrent prefetch should finish faster than serial sum (took ${elapsed}ms)`);
 });
 
 test('BFS prefetch preserves pre-order [A, B1, C], maxDepth, maxMessages, cycle guards, and partial failure skipping under out-of-order resolution', async () => {
@@ -1315,11 +1296,7 @@ test('BFS prefetch stops scheduling new getMessage calls once timeoutMs budget e
 
   assert.equal(result.ok, true);
   assert.deepEqual(result.messageIds, ['om_A']);
-  assert.deepEqual(
-    calls,
-    ['om_root', 'om_B1'],
-    'expired budget must stop workers from launching om_B2 or om_B3',
-  );
+  assert.deepEqual(calls, ['om_root', 'om_B1'], 'expired budget must stop workers from launching om_B2 or om_B3');
 });
 
 test('BFS prefetch skips already-populated containers while still fetching missing depth-2 descendants', async () => {
@@ -1491,11 +1468,7 @@ test('bridge redacts configured secrets from expansion failure reasons', async (
   assert.equal(result.status, 'forwarded');
   assert.equal(calls.length, 1);
   assert.match(calls[0].body.text, /\[merge_forward: 展开失败 — /);
-  assert.doesNotMatch(
-    calls[0].body.text,
-    /app-secret-value/,
-    'configured secrets must never reach the webhook',
-  );
+  assert.doesNotMatch(calls[0].body.text, /app-secret-value/, 'configured secrets must never reach the webhook');
   assert.match(calls[0].body.text, /\[REDACTED\]/);
 });
 

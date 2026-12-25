@@ -16,11 +16,7 @@ import {
   forwardWebhook,
   resolveWebhookAdapter,
 } from '../src/adapters/webhook.mjs';
-import {
-  buildCardActionText,
-  formatOrcaInboundPayload,
-  orcaInboundAdapter,
-} from '../src/adapters/orca-inbound.mjs';
+import { buildCardActionText, formatOrcaInboundPayload, orcaInboundAdapter } from '../src/adapters/orca-inbound.mjs';
 
 const MESSAGE = {
   chat_id: 'oc_chat',
@@ -138,7 +134,9 @@ test('adapter registry exposes generic and orca-inbound formats', () => {
   assert.equal(orcaInboundAdapter.format, formatOrcaInboundPayload);
   assert.throws(
     () => resolveWebhookAdapter('nope'),
-    (error) => error instanceof WebhookError && /Unknown webhook format/.test(error.message),
+    /** @type {(error: any) => any} */ (
+      (error) => error instanceof WebhookError && /Unknown webhook format/.test(error.message)
+    ),
   );
 });
 
@@ -185,16 +183,18 @@ test('forwardWebhook throws WebhookError on a non-2xx response and scrubs tokens
       fetchImpl,
       sleep: async () => {},
     }),
-    (error) => {
-      assert.ok(error instanceof WebhookError);
-      assert.equal(error.status, 500);
-      assert.match(error.message, /HTTP 500/);
-      assert.match(error.message, /server exploded/);
-      // Neither the full URL nor a token echoed alone may leak.
-      assert.equal(error.message.includes('/hook/top-secret-token'), false);
-      assert.equal(error.message.includes('top-secret-token'), false);
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.ok(error instanceof WebhookError);
+        assert.equal(error.status, 500);
+        assert.match(error.message, /HTTP 500/);
+        assert.match(error.message, /server exploded/);
+        // Neither the full URL nor a token echoed alone may leak.
+        assert.equal(error.message.includes('/hook/top-secret-token'), false);
+        assert.equal(error.message.includes('top-secret-token'), false);
+        return true;
+      }
+    ),
   );
 });
 
@@ -206,12 +206,14 @@ test('forwardWebhook redacts the webhook URL from network errors', async () => {
 
   await assert.rejects(
     forwardWebhook({ url, payload: {}, fetchImpl, sleep: async () => {} }),
-    (error) => {
-      assert.ok(error instanceof WebhookError);
-      assert.equal(error.message.includes('secret-token'), false);
-      assert.match(error.message, /network error|ECONNREFUSED/);
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.ok(error instanceof WebhookError);
+        assert.equal(error.message.includes('secret-token'), false);
+        assert.match(error.message, /network error|ECONNREFUSED/);
+        return true;
+      }
+    ),
   );
 });
 
@@ -229,8 +231,9 @@ test('forwardWebhook maps TimeoutError to a clear message', async () => {
       fetchImpl,
       sleep: async () => {},
     }),
-    (error) =>
-      error instanceof WebhookError && /timed out or was aborted/.test(error.message),
+    /** @type {(error: any) => any} */ (
+      (error) => error instanceof WebhookError && /timed out or was aborted/.test(error.message)
+    ),
   );
 });
 
@@ -374,12 +377,14 @@ test('forwardWebhook never retries HTTP 400, 401, 403 or 404', async () => {
         },
         sleep: async (ms) => delays.push(ms),
       }),
-      (error) => {
-        assert.ok(error instanceof WebhookError, `HTTP ${status}`);
-        assert.equal(error.status, status, `HTTP ${status}`);
-        assert.match(error.message, new RegExp(`HTTP ${status}`));
-        return true;
-      },
+      /** @type {(error: any) => any} */ (
+        (error) => {
+          assert.ok(error instanceof WebhookError, `HTTP ${status}`);
+          assert.equal(error.status, status, `HTTP ${status}`);
+          assert.match(error.message, new RegExp(`HTTP ${status}`));
+          return true;
+        }
+      ),
     );
     assert.equal(attempts, 1, `HTTP ${status}`);
     assert.deepEqual(delays, [], `HTTP ${status}`);
@@ -399,13 +404,15 @@ test('forwardWebhook exhausts bounded retries and throws WebhookError', async ()
       },
       sleep: async (ms) => delays.push(ms),
     }),
-    (error) => {
-      assert.ok(error instanceof WebhookError);
-      assert.equal(error.status, 503);
-      assert.match(error.message, /HTTP 503/);
-      assert.match(error.message, /still down/);
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.ok(error instanceof WebhookError);
+        assert.equal(error.status, 503);
+        assert.match(error.message, /HTTP 503/);
+        assert.match(error.message, /still down/);
+        return true;
+      }
+    ),
   );
   assert.equal(attempts, 3);
   assert.deepEqual(delays, [500, 1000]);
@@ -425,7 +432,7 @@ test('forwardWebhook with maxRetries=0 performs exactly one attempt', async () =
       maxRetries: 0,
       sleep: async (ms) => delays.push(ms),
     }),
-    (error) => error instanceof WebhookError && error.status === 503,
+    /** @type {(error: any) => any} */ ((error) => error instanceof WebhookError && error.status === 503),
   );
   assert.equal(attempts, 1);
   assert.deepEqual(delays, []);
@@ -446,7 +453,7 @@ test('forwardWebhook backoff is exponential and uses custom base delay', async (
       retryDelayMs: 25,
       sleep: async (ms) => delays.push(ms),
     }),
-    (error) => error instanceof WebhookError && /ECONNRESET/.test(error.message),
+    /** @type {(error: any) => any} */ ((error) => error instanceof WebhookError && /ECONNRESET/.test(error.message)),
   );
   assert.equal(attempts, 5);
   assert.deepEqual(delays, [25, 50, 100, 200]);
@@ -463,11 +470,10 @@ test('forwardWebhook rejects invalid maxRetries fail-closed', async () => {
           attempts += 1;
           return okResponse(200);
         },
-        maxRetries: value,
+        maxRetries: /** @type {any} */ (value),
         sleep: async () => {},
       }),
-      (error) =>
-        error instanceof WebhookError && /maxRetries/.test(error.message),
+      /** @type {(error: any) => any} */ ((error) => error instanceof WebhookError && /maxRetries/.test(error.message)),
       `maxRetries=${String(value)}`,
     );
     assert.equal(attempts, 0, `maxRetries=${String(value)}`);
@@ -514,46 +520,37 @@ test('forwardWebhook scrubs short query tokens (<6 chars) from echoed bodies', a
       maxRetries: 0,
       fetchImpl: async () => errorResponse(400, 'echo abc and z9'),
     }),
-    (error) => {
-      assert.ok(error instanceof WebhookError);
-      assert.equal(error.message.includes('abc'), false);
-      assert.equal(error.message.includes('z9'), false);
-      assert.match(error.message, /\[redacted\]/);
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.ok(error instanceof WebhookError);
+        assert.equal(error.message.includes('abc'), false);
+        assert.equal(error.message.includes('z9'), false);
+        assert.match(error.message, /\[redacted\]/);
+        return true;
+      }
+    ),
   );
 });
 
 test('forwardWebhook scrubs raw and decoded percent-encoded query and path secrets', async () => {
-  const url =
-    'https://agent.example.com/api/hooks/secret%20path?token=a%2Fb%3Dc';
+  const url = 'https://agent.example.com/api/hooks/secret%20path?token=a%2Fb%3Dc';
   await assert.rejects(
     forwardWebhook({
       url,
       payload: {},
       maxRetries: 0,
       fetchImpl: async () =>
-        errorResponse(
-          400,
-          'raw=a%2Fb%3Dc decoded=a/b=c pathraw=secret%20path pathdecoded=secret path',
-        ),
+        errorResponse(400, 'raw=a%2Fb%3Dc decoded=a/b=c pathraw=secret%20path pathdecoded=secret path'),
     }),
-    (error) => {
-      assert.ok(error instanceof WebhookError);
-      for (const leaked of [
-        'a%2Fb%3Dc',
-        'a/b=c',
-        'secret%20path',
-        'secret path',
-      ]) {
-        assert.equal(
-          error.message.includes(leaked),
-          false,
-          `leaked ${leaked}`,
-        );
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.ok(error instanceof WebhookError);
+        for (const leaked of ['a%2Fb%3Dc', 'a/b=c', 'secret%20path', 'secret path']) {
+          assert.equal(error.message.includes(leaked), false, `leaked ${leaked}`);
+        }
+        return true;
       }
-      return true;
-    },
+    ),
   );
 });
 
@@ -566,12 +563,14 @@ test('forwardWebhook scrubs URL userinfo username and password', async () => {
       maxRetries: 0,
       fetchImpl: async () => errorResponse(400, 'echo user42 and pass99'),
     }),
-    (error) => {
-      assert.ok(error instanceof WebhookError);
-      assert.equal(error.message.includes('user42'), false);
-      assert.equal(error.message.includes('pass99'), false);
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.ok(error instanceof WebhookError);
+        assert.equal(error.message.includes('user42'), false);
+        assert.equal(error.message.includes('pass99'), false);
+        return true;
+      }
+    ),
   );
 });
 
@@ -586,13 +585,15 @@ test('forwardWebhook scrubs secrets before truncating the 300-char error snippet
       maxRetries: 0,
       fetchImpl: async () => errorResponse(500, body),
     }),
-    (error) => {
-      assert.ok(error instanceof WebhookError);
-      // Truncating first would leave the "abcde" prefix of the token.
-      assert.equal(error.message.includes('abcde'), false);
-      assert.equal(error.message.includes(token), false);
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.ok(error instanceof WebhookError);
+        // Truncating first would leave the "abcde" prefix of the token.
+        assert.equal(error.message.includes('abcde'), false);
+        assert.equal(error.message.includes(token), false);
+        return true;
+      }
+    ),
   );
 });
 
@@ -622,8 +623,7 @@ test('forwardWebhook sends the same Idempotency-Key header on every retry attemp
 });
 
 test('forwardWebhook scrubs equivalent percent-encoding hex-case and +/%20 variants', async () => {
-  const url =
-    'https://agent.example.com/hook?token=a%2Fb%3Dc&q=hello%20world';
+  const url = 'https://agent.example.com/hook?token=a%2Fb%3Dc&q=hello%20world';
   const variants = [
     'a%2Fb%3Dc',
     'a%2fb%3dc',
@@ -641,31 +641,21 @@ test('forwardWebhook scrubs equivalent percent-encoding hex-case and +/%20 varia
       maxRetries: 0,
       fetchImpl: async () => errorResponse(400, `echo ${variants.join(' | ')}`),
     }),
-    (error) => {
-      assert.ok(error instanceof WebhookError);
-      for (const leaked of variants) {
-        assert.equal(
-          error.message.includes(leaked),
-          false,
-          `leaked ${leaked}: ${error.message}`,
-        );
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.ok(error instanceof WebhookError);
+        for (const leaked of variants) {
+          assert.equal(error.message.includes(leaked), false, `leaked ${leaked}: ${error.message}`);
+        }
+        return true;
       }
-      return true;
-    },
+    ),
   );
 });
 
 test('forwardWebhook scrubs encoded forms of an originally decoded token and + as space', async () => {
   const url = 'https://agent.example.com/hook?token=a/b=c&q=hello+world';
-  const variants = [
-    'a%2Fb%3Dc',
-    'a%2fb%3dc',
-    'a/b=c',
-    'hello+world',
-    'hello%20world',
-    'hello%2Bworld',
-    'hello world',
-  ];
+  const variants = ['a%2Fb%3Dc', 'a%2fb%3dc', 'a/b=c', 'hello+world', 'hello%20world', 'hello%2Bworld', 'hello world'];
   await assert.rejects(
     forwardWebhook({
       url,
@@ -673,17 +663,15 @@ test('forwardWebhook scrubs encoded forms of an originally decoded token and + a
       maxRetries: 0,
       fetchImpl: async () => errorResponse(500, `echo ${variants.join(' | ')}`),
     }),
-    (error) => {
-      assert.ok(error instanceof WebhookError);
-      for (const leaked of variants) {
-        assert.equal(
-          error.message.includes(leaked),
-          false,
-          `leaked ${leaked}: ${error.message}`,
-        );
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.ok(error instanceof WebhookError);
+        for (const leaked of variants) {
+          assert.equal(error.message.includes(leaked), false, `leaked ${leaked}: ${error.message}`);
+        }
+        return true;
       }
-      return true;
-    },
+    ),
   );
 });
 
@@ -706,28 +694,25 @@ test('forwardWebhook scrubs mixed-case percent encodings beyond 6 escapes withou
       maxRetries: 0,
       fetchImpl: async () => errorResponse(400, `echo ${variants.join(' | ')}`),
     }),
-    (error) => {
-      assert.ok(error instanceof WebhookError);
-      for (const leaked of variants) {
-        assert.equal(
-          error.message.includes(leaked),
-          false,
-          `leaked ${leaked}: ${error.message}`,
-        );
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.ok(error instanceof WebhookError);
+        for (const leaked of variants) {
+          assert.equal(error.message.includes(leaked), false, `leaked ${leaked}: ${error.message}`);
+        }
+        return true;
       }
-      return true;
-    },
+    ),
   );
 });
 
 test('WebhookError never exposes the raw fetch error via cause or nested fields', async () => {
-  const url =
-    'https://user42:pass99@agent.example.com/hook/token?token=a%2Fb%3Dc&q=hello%20world';
+  const url = 'https://user42:pass99@agent.example.com/hook/token?token=a%2Fb%3Dc&q=hello%20world';
   const rawError = new Error(`connect failed for ${url} token=a%2fb%3dc q=hello+world`);
   rawError.name = 'TypeError';
-  rawError.code = 'ECONNRESET';
+  /** @type {any} */ (rawError).code = 'ECONNRESET';
   rawError.cause = new Error(`inner failure ${url} user42 pass99`);
-  rawError.url = url;
+  /** @type {any} */ (rawError).url = url;
 
   await assert.rejects(
     forwardWebhook({
@@ -738,46 +723,45 @@ test('WebhookError never exposes the raw fetch error via cause or nested fields'
         throw rawError;
       },
     }),
-    (error) => {
-      assert.ok(error instanceof WebhookError);
-      assert.equal(error.status, undefined);
-      const serialized = JSON.stringify({
-        message: error.message,
-        name: error.name,
-        stack: error.stack,
-        cause: error.cause,
-      });
-      for (const leaked of [
-        url,
-        'user42',
-        'pass99',
-        'a%2Fb%3Dc',
-        'a%2fb%3dc',
-        'a/b=c',
-        'hello%20world',
-        'hello+world',
-        'inner failure',
-      ]) {
-        assert.equal(
-          serialized.includes(leaked),
-          false,
-          `leaked ${leaked} in ${serialized}`,
-        );
-      }
-      if (error.cause !== undefined) {
-        assert.equal(error.cause instanceof Error, true);
-        const causeSerialized = JSON.stringify({
-          message: error.cause.message,
-          name: error.cause.name,
-          code: error.cause.code,
-          stack: error.cause.stack,
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.ok(error instanceof WebhookError);
+        assert.equal(error.status, undefined);
+        const serialized = JSON.stringify({
+          message: error.message,
+          name: error.name,
+          stack: error.stack,
+          cause: error.cause,
         });
-        for (const leaked of ['user42', 'pass99', 'a%2Fb%3Dc', url]) {
-          assert.equal(causeSerialized.includes(leaked), false, leaked);
+        for (const leaked of [
+          url,
+          'user42',
+          'pass99',
+          'a%2Fb%3Dc',
+          'a%2fb%3dc',
+          'a/b=c',
+          'hello%20world',
+          'hello+world',
+          'inner failure',
+        ]) {
+          assert.equal(serialized.includes(leaked), false, `leaked ${leaked} in ${serialized}`);
         }
+        if (error.cause !== undefined) {
+          assert.equal(error.cause instanceof Error, true);
+          const cause = /** @type {any} */ (error.cause);
+          const causeSerialized = JSON.stringify({
+            message: cause.message,
+            name: cause.name,
+            code: cause.code,
+            stack: cause.stack,
+          });
+          for (const leaked of ['user42', 'pass99', 'a%2Fb%3Dc', url]) {
+            assert.equal(causeSerialized.includes(leaked), false, leaked);
+          }
+        }
+        return true;
       }
-      return true;
-    },
+    ),
   );
 });
 

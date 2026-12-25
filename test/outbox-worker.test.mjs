@@ -217,7 +217,10 @@ test('B1: maxAttempts=1 claim -> expire -> recover -> drainOnce never delivers',
   const worker = createOutboxWorker({
     store,
     now: () => new Date(NOW_MS + 5000).toISOString(),
-    deliver: async () => { deliverCalls += 1; return { ok: true }; },
+    deliver: async () => {
+      deliverCalls += 1;
+      return { ok: true };
+    },
   });
   const result = await worker.drainOnce();
   assert.equal(deliverCalls, 0);
@@ -363,12 +366,12 @@ test('worker treats CAS_CONFLICT and ALREADY_TERMINAL on markDelivered/markFaile
         },
         markDelivered: () => {
           const err = new Error(`fenced ${code}`);
-          err.code = code;
+          /** @type {any} */ (err).code = code;
           throw err;
         },
         markFailed: () => {
           const err = new Error(`fenced ${code}`);
-          err.code = code;
+          /** @type {any} */ (err).code = code;
           throw err;
         },
         status: () => ({ pending: 0, in_flight: 0, delivered: 0, dead_letter: 0, compacted: 0, corrupt: 0 }),
@@ -427,4 +430,3 @@ test('worker resolves function backoffMs override and forwards per-worker leaseM
   assert.ok(pending);
   assert.equal(pending.next_attempt_at, new Date(NOW_MS + 3_000).toISOString());
 });
-

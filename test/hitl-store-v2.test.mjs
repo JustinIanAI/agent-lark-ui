@@ -9,7 +9,6 @@ import path from 'node:path';
 import {
   COMPACTED_STATUS,
   COMPACT_AFTER_RECORDS,
-  COMPACT_MIN_AGE_MS,
   DEFAULT_PROCESSING_LEASE_MS,
   HitlRequestStore,
   HitlStoreError,
@@ -53,12 +52,7 @@ function normalized(overrides = {}) {
 
 function revPath(file, requestId, revision) {
   const hash = sha256(requestId);
-  return path.join(
-    storeDir(file),
-    'active',
-    hash.slice(0, 2),
-    `r-${hash}.r${String(revision).padStart(6, '0')}.json`,
-  );
+  return path.join(storeDir(file), 'active', hash.slice(0, 2), `r-${hash}.r${String(revision).padStart(6, '0')}.json`);
 }
 
 function tombPath(file, requestId, revision) {
@@ -97,10 +91,7 @@ function findStoreFile(file, filename) {
   const genMatch = /^s-([0-9a-f]{64})\.g\d{6}\.json$/.exec(filename);
   if (genMatch) {
     const shard = genMatch[1].slice(0, 2);
-    for (const candidate of [
-      path.join(dir, 'subjects', shard, filename),
-      path.join(dir, filename),
-    ]) {
+    for (const candidate of [path.join(dir, 'subjects', shard, filename), path.join(dir, filename)]) {
       if (fs.existsSync(candidate)) return candidate;
     }
   }
@@ -275,7 +266,7 @@ function seedTerminalRecords(file, specs) {
   }
 }
 
-function seedManyTerminal(file, count, { status = 'invalidated', baseMs, offsetMs = 1_000 } = {}) {
+function seedManyTerminal(file, count, { status = 'invalidated', baseMs = undefined, offsetMs = 1_000 } = {}) {
   const dir = storeDir(file);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.chmodSync(dir, 0o700);
@@ -434,12 +425,18 @@ test('S1-T1.2 case-folding ids map to distinct files and mismatched payloads are
     }),
     { encoding: 'utf8', mode: 0o600 },
   );
-  assert.throws(() => store.get('req_craft'), (error) => {
-    return error instanceof HitlStoreError && /corrupt/i.test(error.message);
-  });
-  assert.throws(() => store.list(), (error) => {
-    return error instanceof HitlStoreError && /corrupt/i.test(error.message);
-  });
+  assert.throws(
+    () => store.get('req_craft'),
+    (error) => {
+      return error instanceof HitlStoreError && /corrupt/i.test(error.message);
+    },
+  );
+  assert.throws(
+    () => store.list(),
+    (error) => {
+      return error instanceof HitlStoreError && /corrupt/i.test(error.message);
+    },
+  );
 });
 
 test('S1-T1.3 no lock/reclaim/claim artifacts and static source invariants', (t) => {
@@ -451,9 +448,13 @@ test('S1-T1.3 no lock/reclaim/claim artifacts and static source invariants', (t)
   store.beginProcessing('req_1', { choice_id: 'approve' });
   store.rollbackPending('req_1', { reason: 'failed' });
   store.beginProcessing('req_1', { choice_id: 'approve' });
-  store.commitResolved('req_1', { choice_id: 'approve' }, {
-    lease_id: store.get('req_1').processing.lease_id,
-  });
+  store.commitResolved(
+    'req_1',
+    { choice_id: 'approve' },
+    {
+      lease_id: store.get('req_1').processing.lease_id,
+    },
+  );
   store.resolve('req_2', { choice_id: 'reject' });
   store.beginProcessing('req_3', { choice_id: 'approve' });
   store.invalidate('req_3', { reason: 'superseded' });
@@ -565,11 +566,7 @@ test('S1-T2.1 all existing operations and in-memory mode preserve semantics', (t
   assert.equal(mem.get('req_mem').processing.lease_id, started.record.processing.lease_id);
   const wrong = mem.commitResolved('req_mem', { choice_id: 'approve' }, { lease_id: 'nope' });
   assert.equal(wrong.reason, 'lease_mismatch');
-  const ok = mem.commitResolved(
-    'req_mem',
-    { choice_id: 'approve' },
-    { lease_id: started.record.processing.lease_id },
-  );
+  const ok = mem.commitResolved('req_mem', { choice_id: 'approve' }, { lease_id: started.record.processing.lease_id });
   assert.equal(ok.ok, true);
   assert.equal(mem.get('req_mem').status, 'resolved');
   assert.equal(mem.list().length, 1);
@@ -637,19 +634,20 @@ test('S1-T2.2 post-link re-scan rejects dominated publishes as compacted/revisio
       if (destination === target && !injected) {
         injected = true;
         const extraTemp = path.join(storeDir(file), `.tmp-higher-${randomUUID()}`);
-        const envelope = variant === 'tombstone'
-          ? {
-              store_version: 2,
-              revision: 3,
-              write_id: 'higher-tombstone',
-              record: { request_id: 'req_dom', status: COMPACTED_STATUS, compacted_at: NOW_ISO },
-            }
-          : {
-              store_version: 2,
-              revision: 3,
-              write_id: 'higher-active',
-              record: { ...rawRecord('req_dom', 'pending'), updated_at: NOW_ISO },
-            };
+        const envelope =
+          variant === 'tombstone'
+            ? {
+                store_version: 2,
+                revision: 3,
+                write_id: 'higher-tombstone',
+                record: { request_id: 'req_dom', status: COMPACTED_STATUS, compacted_at: NOW_ISO },
+              }
+            : {
+                store_version: 2,
+                revision: 3,
+                write_id: 'higher-active',
+                record: { ...rawRecord('req_dom', 'pending'), updated_at: NOW_ISO },
+              };
         fs.writeFileSync(extraTemp, JSON.stringify(envelope), { encoding: 'utf8', mode: 0o600 });
         originalLink(extraTemp, higher);
         fs.unlinkSync(extraTemp);
@@ -740,7 +738,10 @@ test('S1-T3.1 stale lease_expires_at allows takeover and fences old lease', (t) 
   assert.equal(takeover.ok, true);
   assert.notEqual(takeover.record.processing.lease_id, oldLease);
   assert.notEqual(takeover.record.processing.lease_expires_at, oldExpiry);
-  assert.equal(store.commitResolved('req_stale', { choice_id: 'approve' }, { lease_id: oldLease }).reason, 'lease_mismatch');
+  assert.equal(
+    store.commitResolved('req_stale', { choice_id: 'approve' }, { lease_id: oldLease }).reason,
+    'lease_mismatch',
+  );
   assert.equal(revFiles(file, 'req_stale').length, 3);
   assertNoLockArtifacts(path.dirname(file));
 });
@@ -762,11 +763,7 @@ test('S1-T3.1 orphan .tmp files are ignored on read and partial revisions never 
 // ---------------------------------------------------------------------------
 
 function writeLegacyFile(file, requests) {
-  fs.writeFileSync(
-    file,
-    `${JSON.stringify({ version: 1, updated_at: NOW_ISO, requests }, null, 2)}\n`,
-    'utf8',
-  );
+  fs.writeFileSync(file, `${JSON.stringify({ version: 1, updated_at: NOW_ISO, requests }, null, 2)}\n`, 'utf8');
 }
 
 test('S1-T4.1 pure reads perform zero disk writes on legacy-only, empty and v2 stores', (t) => {
@@ -959,12 +956,8 @@ test('S1-T5.1 sequential subject generations: register-first, bind, invalidate o
   assert.equal(rev1.record.subject_generation, null);
   assert.equal(rev2.record.status, 'pending');
   assert.equal(rev2.record.subject_generation, 1);
-  assert.deepEqual(subjectGenFiles(file, subject), [
-    `s-${sha256(subject)}.g000001.json`,
-  ]);
-  const genEnvelope = readEnvelope(
-    subjectGenPath(file, subject, 1),
-  );
+  assert.deepEqual(subjectGenFiles(file, subject), [`s-${sha256(subject)}.g000001.json`]);
+  const genEnvelope = readEnvelope(subjectGenPath(file, subject, 1));
   assert.equal(genEnvelope.store_version, 2);
   assert.equal(genEnvelope.generation, 1);
   assert.equal(genEnvelope.subject_id, subject);
@@ -982,7 +975,10 @@ test('S1-T5.1 sequential subject generations: register-first, bind, invalidate o
   );
   assert.equal(second.ok, true);
   assert.equal(second.created, true);
-  assert.deepEqual(second.superseded.map((entry) => entry.request_id), ['req_g1']);
+  assert.deepEqual(
+    second.superseded.map((entry) => entry.request_id),
+    ['req_g1'],
+  );
   assert.equal(second.superseded[0].record.status, 'invalidated');
   assert.equal(second.superseded[0].record.superseded_by, 'req_g2');
   assert.equal(store.get('req_g1').status, 'invalidated');
@@ -1016,10 +1012,7 @@ test('S1-T5.1 sequential subject generations: register-first, bind, invalidate o
   assert.equal(duplicate.record.subject_generation, 2);
   assert.deepEqual(duplicate.superseded, []);
   assert.deepEqual(
-    subjectGenFiles(file, subject).map((name) => [
-      name,
-      fs.readFileSync(findStoreFile(file, name), 'utf8'),
-    ]),
+    subjectGenFiles(file, subject).map((name) => [name, fs.readFileSync(findStoreFile(file, name), 'utf8')]),
     genSnapshot,
   );
   assert.deepEqual(revFiles(file, 'req_g2'), g2Revs);
@@ -1174,11 +1167,16 @@ test('S1-T5.1 CP1, CP2, CP3 crash-point retries converge idempotently', (t) => {
       subject_generation: 1,
     }),
   );
-  writeRawRevision(cp3File, 'req_old3', 1, rawRecord('req_old3', 'pending', {
-    request: normalized({ request_id: 'req_old3', subject_id: subject, subject_revision: 'rev1' }),
-    subject_id: subject,
-    subject_generation: null,
-  }));
+  writeRawRevision(
+    cp3File,
+    'req_old3',
+    1,
+    rawRecord('req_old3', 'pending', {
+      request: normalized({ request_id: 'req_old3', subject_id: subject, subject_revision: 'rev1' }),
+      subject_id: subject,
+      subject_generation: null,
+    }),
+  );
   const cp3 = new HitlRequestStore({ filePath: cp3File, now: () => new Date(NOW_ISO) });
   const cp3Result = cp3.registerAndSupersede(
     normalized({ request_id: 'req_cp3', subject_id: subject, subject_revision: 'rev3' }),
@@ -1188,7 +1186,10 @@ test('S1-T5.1 CP1, CP2, CP3 crash-point retries converge idempotently', (t) => {
   assert.equal(cp3Result.ok, true);
   assert.equal(cp3Result.created, false);
   assert.equal(cp3Result.record.status, 'pending');
-  assert.deepEqual(cp3Result.superseded.map((entry) => entry.request_id), ['req_old3']);
+  assert.deepEqual(
+    cp3Result.superseded.map((entry) => entry.request_id),
+    ['req_old3'],
+  );
   assert.equal(cp3.get('req_old3').status, 'invalidated');
   assert.equal(cp3.get('req_old3').superseded_by, 'req_cp3');
   const genFilesBeforeRetry = subjectGenFiles(cp3File, subject);
@@ -1392,7 +1393,10 @@ test('S1-T6.1 mixed 1500 pending + 1000 terminal does not compact or tombstone',
   assert.equal(store.get('req_term_0000').status, 'resolved');
   assert.equal(store.get('req_term_0001').status, 'invalidated');
   const names = listAllStoreFiles(file);
-  assert.equal(names.some((name) => name.endsWith('.r000002.json')), false);
+  assert.equal(
+    names.some((name) => name.endsWith('.r000002.json')),
+    false,
+  );
   assert.equal(names.filter((name) => REVISION_RE.test(name)).length, 2501);
 });
 
@@ -1401,25 +1405,45 @@ test('S1-T6.1 compaction threshold, eligibility/grace and exact enumerated unlin
   const dir = storeDir(file);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   // Non-terminal old records must never be candidates nor count as terminal.
-  writeRawRevision(file, 'req_old_pending', 1, rawRecord('req_old_pending', 'pending', {
-    updated_at: new Date(NOW_MS - 72 * 3600_000).toISOString(),
-  }));
-  writeRawRevision(file, 'req_old_processing', 1, rawRecord('req_old_processing', 'processing', {
-    updated_at: new Date(NOW_MS - 72 * 3600_000).toISOString(),
-  }));
+  writeRawRevision(
+    file,
+    'req_old_pending',
+    1,
+    rawRecord('req_old_pending', 'pending', {
+      updated_at: new Date(NOW_MS - 72 * 3600_000).toISOString(),
+    }),
+  );
+  writeRawRevision(
+    file,
+    'req_old_processing',
+    1,
+    rawRecord('req_old_processing', 'processing', {
+      updated_at: new Date(NOW_MS - 72 * 3600_000).toISOString(),
+    }),
+  );
   // 3 expired oldest (eligible), 2000 invalidated older than 24h, 2 resolved younger than 24h (ineligible).
   for (let i = 0; i < 3; i += 1) {
     const id = `req_exp_${i}`;
-    writeRawRevision(file, id, 1, rawRecord(id, 'expired', {
-      updated_at: new Date(NOW_MS - 72 * 3600_000 + i * 1000).toISOString(),
-    }));
+    writeRawRevision(
+      file,
+      id,
+      1,
+      rawRecord(id, 'expired', {
+        updated_at: new Date(NOW_MS - 72 * 3600_000 + i * 1000).toISOString(),
+      }),
+    );
   }
   const invBase = NOW_MS - 48 * 3600_000;
   for (let i = 0; i < 2000; i += 1) {
     const id = `req_inv_${String(i).padStart(4, '0')}`;
-    writeRawRevision(file, id, 1, rawRecord(id, 'invalidated', {
-      updated_at: new Date(invBase + i * 1000).toISOString(),
-    }));
+    writeRawRevision(
+      file,
+      id,
+      1,
+      rawRecord(id, 'invalidated', {
+        updated_at: new Date(invBase + i * 1000).toISOString(),
+      }),
+    );
   }
   const resolvedYoung = new Date(NOW_MS - 12 * 3600_000).toISOString();
   for (let i = 0; i < 2; i += 1) {
@@ -1450,13 +1474,7 @@ test('S1-T6.1 compaction threshold, eligibility/grace and exact enumerated unlin
   store.register(normalized({ request_id: 'req_trigger' }), { message_id: 'om', chat_id: 'oc' });
 
   // terminalCount = 3 expired + 2000 invalidated + 2 resolved = 2005; excess = 5.
-  const expectedCompacted = [
-    'req_exp_0',
-    'req_exp_1',
-    'req_exp_2',
-    'req_inv_0000',
-    'req_inv_0001',
-  ];
+  const expectedCompacted = ['req_exp_0', 'req_exp_1', 'req_exp_2', 'req_inv_0000', 'req_inv_0001'];
   for (const id of expectedCompacted) {
     const tomb = readEnvelope(tombPath(file, id, 2));
     assert.equal(tomb.revision, 2);
@@ -1468,9 +1486,15 @@ test('S1-T6.1 compaction threshold, eligibility/grace and exact enumerated unlin
     assert.equal(fs.existsSync(revPath(file, id, 2)), false, `${id} active tombstone copy removed`);
     assert.equal(store.get(id), null);
     assert.equal(store.getStatus(id).found, false);
-    assert.equal(store.list().some((record) => record.request_id === id), false);
+    assert.equal(
+      store.list().some((record) => record.request_id === id),
+      false,
+    );
     assert.equal(store.resolve(id, { choice_id: 'approve' }).reason, 'compacted');
-    assert.equal(store.register(normalized({ request_id: id }), { message_id: 'om', chat_id: 'oc' }).reason, 'compacted');
+    assert.equal(
+      store.register(normalized({ request_id: id }), { message_id: 'om', chat_id: 'oc' }).reason,
+      'compacted',
+    );
   }
   // Retained non-compacted records stay present with original revisions.
   assert.equal(store.get('req_inv_0002').status, 'invalidated');
@@ -1484,7 +1508,10 @@ test('S1-T6.1 compaction threshold, eligibility/grace and exact enumerated unlin
   assert.equal(fs.existsSync(path.join(dir, genName)), true);
   assert.equal(fs.readFileSync(path.join(dir, genName), 'utf8'), genBefore);
   // No wildcard/temporary debris.
-  assert.equal(fs.readdirSync(dir).some((name) => name.startsWith('.tmp-')), false);
+  assert.equal(
+    fs.readdirSync(dir).some((name) => name.startsWith('.tmp-')),
+    false,
+  );
 });
 
 test('S1-T6.1 re-verify race skips changed candidate with zero over-pruning', (t) => {
@@ -1500,7 +1527,7 @@ test('S1-T6.1 re-verify race skips changed candidate with zero over-pruning', (t
   const candidatePath = revPath(file, candidate, 1);
   const originalRead = fs.readFileSync;
   let candidateReads = 0;
-  fs.readFileSync = (target, ...rest) => {
+  /** @type {any} */ (fs).readFileSync = (target, ...rest) => {
     if (path.resolve(String(target)) === path.resolve(candidatePath)) {
       candidateReads += 1;
       if (candidateReads >= 2) {
@@ -1538,7 +1565,7 @@ test('S1-T6.1 atomic tombstone fence aborts on EEXIST receipt race and never unl
   const originalLink = fs.linkSync;
   let injected = false;
   fs.linkSync = (temp, destination) => {
-    if (path.resolve(destination) === path.resolve(tombstonePath) && !injected) {
+    if (path.resolve(String(destination)) === path.resolve(tombstonePath) && !injected) {
       injected = true;
       const receiptTemp = path.join(storeDir(file), `.tmp-receipt-${randomUUID()}`);
       const envelope = {
@@ -1547,7 +1574,15 @@ test('S1-T6.1 atomic tombstone fence aborts on EEXIST receipt race and never unl
         write_id: 'receipt-winner',
         record: rawRecord(candidate, 'applied', {
           updated_at: NOW_ISO,
-          execution: { outcome: 'applied', summary: null, execution_id: null, reported_by: null, reported_at: NOW_ISO, card_patched_at: null, card_patch_error: null },
+          execution: {
+            outcome: 'applied',
+            summary: null,
+            execution_id: null,
+            reported_by: null,
+            reported_at: NOW_ISO,
+            card_patched_at: null,
+            card_patch_error: null,
+          },
         }),
       };
       fs.writeFileSync(receiptTemp, JSON.stringify(envelope), 'utf8');
@@ -1587,7 +1622,7 @@ test('S1-T6.1 tombstone post-link re-scan aborts without unlink when higher revi
   let injected = false;
   fs.linkSync = (temp, destination) => {
     const result = originalLink(temp, destination);
-    if (path.resolve(destination) === path.resolve(tombstonePath) && !injected) {
+    if (path.resolve(String(destination)) === path.resolve(tombstonePath) && !injected) {
       injected = true;
       const higherTemp = path.join(storeDir(file), `.tmp-higher-${randomUUID()}`);
       const envelope = {
@@ -1637,7 +1672,7 @@ test('S1-T6.1 lagging writer recreating lower slot after compaction fails closed
   const tombShard = path.dirname(tombPath(file, candidate, 2));
   const originalReaddir = fs.readdirSync;
   let hid = false;
-  fs.readdirSync = (target, ...rest) => {
+  /** @type {any} */ (fs).readdirSync = (target, ...rest) => {
     if (!hid && path.resolve(String(target)) === path.resolve(tombShard)) {
       hid = true;
       return [];
@@ -1665,9 +1700,14 @@ test('S1-T6.1 crash between tombstone and unlink: reads absent, next write clean
   const dir = tmpDir(t);
   const file = path.join(dir, 'requests.json');
   const candidate = 'req_crash_tomb';
-  writeRawRevision(file, candidate, 1, rawRecord(candidate, 'invalidated', {
-    updated_at: new Date(NOW_MS - 10 * 3600_000).toISOString(),
-  }));
+  writeRawRevision(
+    file,
+    candidate,
+    1,
+    rawRecord(candidate, 'invalidated', {
+      updated_at: new Date(NOW_MS - 10 * 3600_000).toISOString(),
+    }),
+  );
   writeRawRevision(file, candidate, 2, {
     request_id: candidate,
     status: COMPACTED_STATUS,
@@ -1809,7 +1849,9 @@ console.log(JSON.stringify({ registered: registered.ok, resolved: resolved.ok, s
 `,
   }));
   const results = await runBarrierChildren(dir, children);
-  assert.ok(results.every((entry) => entry.registered === true && entry.resolved === true && entry.status === 'resolved'));
+  assert.ok(
+    results.every((entry) => entry.registered === true && entry.resolved === true && entry.status === 'resolved'),
+  );
   const file = path.join(dir, 'requests.json');
   const store = new HitlRequestStore({ filePath: file });
   for (let index = 0; index < 4; index += 1) {
@@ -1948,16 +1990,12 @@ test('S1-T8 docs/protocol.md documents v2 layout, bound-only Gmax, compaction an
     'downgrade',
     'terminalCount',
   ]) {
-    assert.ok(
-      doc.toLowerCase().includes(needle.toLowerCase()),
-      `docs/protocol.md must document ${needle}`,
-    );
+    assert.ok(doc.toLowerCase().includes(needle.toLowerCase()), `docs/protocol.md must document ${needle}`);
   }
   const source = fs.readFileSync(path.join(ROOT, 'src/hitl-store.mjs'), 'utf8');
-  assert.throws(
-    () => { throw new Error(source.includes('STORE_VERSION = 2') ? 'v2' : 'missing'); },
-    /v2/,
-  );
+  assert.throws(() => {
+    throw new Error(source.includes('STORE_VERSION = 2') ? 'v2' : 'missing');
+  }, /v2/);
 });
 
 // ---------------------------------------------------------------------------
@@ -2069,10 +2107,7 @@ function writeRawSubjectGeneration(file, subject, generation, requestId, revisio
   const dir = storeDir(file);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.chmodSync(dir, 0o700);
-  const target = path.join(
-    dir,
-    `s-${sha256(subject)}.g${String(generation).padStart(6, '0')}.json`,
-  );
+  const target = path.join(dir, `s-${sha256(subject)}.g${String(generation).padStart(6, '0')}.json`);
   fs.writeFileSync(
     target,
     JSON.stringify({
@@ -2105,12 +2140,7 @@ test('S1-T5.1 regression: premature lower-generation invalidation is normalized 
   // Simulate a candidate whose rev2 was prematurely invalidated by a lower
   // generation before it could bind (unbound candidate with invalidation
   // fields + a stale processing payload).
-  writeRawRevision(
-    file,
-    'req_candidate',
-    1,
-    rawSubjectRecord('req_candidate', 'pending', subject, 'rev2', null),
-  );
+  writeRawRevision(file, 'req_candidate', 1, rawSubjectRecord('req_candidate', 'pending', subject, 'rev2', null));
   writeRawRevision(
     file,
     'req_candidate',
@@ -2145,7 +2175,10 @@ test('S1-T5.1 regression: premature lower-generation invalidation is normalized 
   assert.equal('invalidated_at' in result.record, false);
   assert.equal('invalidated_reason' in result.record, false);
   assert.equal('superseded_by' in result.record, false);
-  assert.deepEqual(result.superseded.map((entry) => entry.request_id), ['req_g1']);
+  assert.deepEqual(
+    result.superseded.map((entry) => entry.request_id),
+    ['req_g1'],
+  );
 
   const g1 = store.get('req_g1');
   assert.equal(g1.status, 'invalidated');
@@ -2154,10 +2187,10 @@ test('S1-T5.1 regression: premature lower-generation invalidation is normalized 
   assert.equal(pending.length, 1);
   assert.equal(pending[0].request_id, 'req_candidate');
   assert.equal(pending[0].subject_generation, 2);
-  assert.deepEqual(
-    subjectGenFiles(file, subject),
-    [`s-${sha256(subject)}.g000001.json`, `s-${sha256(subject)}.g000002.json`],
-  );
+  assert.deepEqual(subjectGenFiles(file, subject), [
+    `s-${sha256(subject)}.g000001.json`,
+    `s-${sha256(subject)}.g000002.json`,
+  ]);
   assert.equal(revFiles(file, 'req_candidate').length, 3);
   const boundRev = readEnvelope(revPath(file, 'req_candidate', 3)).record;
   assert.equal(boundRev.status, 'pending');
@@ -2198,9 +2231,7 @@ test('S1-T5.1 regression: Rule B normalizes pending unbound candidates and remov
     assert.equal('invalidated_reason' in result.record, false, status);
     assert.equal('superseded_by' in result.record, false, status);
     assert.equal(store.get('req_unbound').status, 'pending', status);
-    assert.deepEqual(subjectGenFiles(file, subject), [
-      `s-${sha256(subject)}.g000001.json`,
-    ]);
+    assert.deepEqual(subjectGenFiles(file, subject), [`s-${sha256(subject)}.g000001.json`]);
   }
 });
 
@@ -2241,9 +2272,7 @@ test('S1-T5.1 regression: processing status and payload are preserved verbatim a
   assert.deepEqual(storedDisk.processing, processing);
   assert.equal(revFiles(file, 'req_proc').length, 2);
   assert.deepEqual(readEnvelope(revPath(file, 'req_proc', 2)).record.processing, processing);
-  assert.deepEqual(subjectGenFiles(file, subject), [
-    `s-${sha256(subject)}.g000001.json`,
-  ]);
+  assert.deepEqual(subjectGenFiles(file, subject), [`s-${sha256(subject)}.g000001.json`]);
 
   // Memory path: beginProcessing then bind preserves processing verbatim.
   const mem = new HitlRequestStore({ filePath: null, now: () => new Date(NOW_ISO) });
@@ -2328,12 +2357,7 @@ test('S1-T5.1 regression: Rule A preserves crash-window higher allocated orphan,
   // Crash window: generation 2 envelope allocated for req_orphan, but the
   // binder crashed before publishing the bound record (still unbound pending
   // rev1). A lower-generation binder must NOT invalidate it.
-  writeRawRevision(
-    file,
-    'req_orphan',
-    1,
-    rawSubjectRecord('req_orphan', 'pending', subject, 'rev2', null),
-  );
+  writeRawRevision(file, 'req_orphan', 1, rawSubjectRecord('req_orphan', 'pending', subject, 'rev2', null));
   writeRawSubjectGeneration(file, subject, 2, 'req_orphan', 'rev2');
   const lowerBinder = store.registerAndSupersede(
     normalized({ request_id: 'req_g1', subject_id: subject, subject_revision: 'rev1' }),
@@ -2351,10 +2375,7 @@ test('S1-T5.1 regression: Rule A preserves crash-window higher allocated orphan,
     `s-${sha256(subject)}.g000002.json`,
   ]);
   // Safety over liveness: two pending records may coexist during crash window.
-  assert.equal(
-    store.list().filter((record) => record.status === 'pending').length,
-    2,
-  );
+  assert.equal(store.list().filter((record) => record.status === 'pending').length, 2);
 
   // Retry allocates the next generation (never reusing g2), binds, and
   // invalidates the older bound G1 record.
@@ -2367,7 +2388,10 @@ test('S1-T5.1 regression: Rule A preserves crash-window higher allocated orphan,
   assert.equal(retry.created, false);
   assert.equal(retry.record.status, 'pending');
   assert.equal(retry.record.subject_generation, 3);
-  assert.deepEqual(retry.superseded.map((entry) => entry.request_id), ['req_g1']);
+  assert.deepEqual(
+    retry.superseded.map((entry) => entry.request_id),
+    ['req_g1'],
+  );
   const g1 = store.get('req_g1');
   assert.equal(g1.status, 'invalidated');
   assert.equal(g1.superseded_by, 'req_orphan');
@@ -2423,9 +2447,7 @@ test('S1-T5.1 regression: terminal non-invalidation candidates abort bind untouc
     assert.equal(result.record.status, status, status);
     assert.equal(result.record.subject_generation, null, status);
     assert.deepEqual(result.superseded, [], status);
-    assert.deepEqual(revFiles(file, 'req_terminal'), [
-      `r-${sha256('req_terminal')}.r000001.json`,
-    ], status);
+    assert.deepEqual(revFiles(file, 'req_terminal'), [`r-${sha256('req_terminal')}.r000001.json`], status);
     assert.equal(fs.readFileSync(revPath(file, 'req_terminal', 1), 'utf8'), before, status);
     assert.deepEqual(subjectGenFiles(file, subject), [], status);
     assert.equal(store.get('req_terminal').status, status, status);

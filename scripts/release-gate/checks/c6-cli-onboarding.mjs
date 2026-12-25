@@ -28,7 +28,7 @@ const DOCTOR_ORDER = [
   'webhook_url',
 ];
 
-export async function runC6({ repoRoot, packageDir, keep = false, protectedRoots = [] } = {}) {
+export async function runC6({ repoRoot = undefined, packageDir = undefined, keep = false, protectedRoots = [] } = {}) {
   const sandbox = createSandbox({ prefix: 'agent-lark-ui-gate-c6-', keep });
   const stage = createStageCollector({
     id: 'c6',
@@ -82,15 +82,13 @@ export async function runC6({ repoRoot, packageDir, keep = false, protectedRoots
       const missing = path.join(sandbox.root, 'missing.env');
       const res = await runUi(['doctor', '--env-file', missing, '--json']);
       const expectedStderr = `agent-lark-ui doctor: Env file not found: ${missing}\n`;
-      const ok =
-        res.code === 2 &&
-        res.stdout === '' &&
-        res.stderr === expectedStderr &&
-        defaultAbsent();
+      const ok = res.code === 2 && res.stdout === '' && res.stderr === expectedStderr && defaultAbsent();
       addCheck(
         'doctor_missing_env',
         ok,
-        ok ? 'exit 2 with exact error line and empty stdout' : `code=${res.code} stdoutBytes=${res.stdout.length} stderr=${redact(res.stderr.trim())}`,
+        ok
+          ? 'exit 2 with exact error line and empty stdout'
+          : `code=${res.code} stdoutBytes=${res.stdout.length} stderr=${redact(res.stderr.trim())}`,
         'C6_DOCTOR_CONFIG_ERROR',
       );
     }
@@ -119,7 +117,9 @@ export async function runC6({ repoRoot, packageDir, keep = false, protectedRoots
       addCheck(
         'doctor_unconfigured_env',
         ok,
-        ok ? 'exit 1 with exact 9 statuses and zero writes' : `code=${res.code} keys=${sortedKeys(payload).join(',')} order=${orderOk} statuses=${statusesOk}`,
+        ok
+          ? 'exit 1 with exact 9 statuses and zero writes'
+          : `code=${res.code} keys=${sortedKeys(payload).join(',')} order=${orderOk} statuses=${statusesOk}`,
         'C6_DOCTOR_CONTRACT_MISMATCH',
       );
     }
@@ -148,12 +148,17 @@ export async function runC6({ repoRoot, packageDir, keep = false, protectedRoots
       const parentMode = fs.existsSync(path.dirname(envPath)) ? fs.statSync(path.dirname(envPath)).mode & 0o777 : null;
       const keysOk =
         Array.isArray(payload?.keys) &&
-        ['LARK_APP_ID', 'LARK_APP_SECRET', 'FEISHU_CHAT_ID', 'AGENT_WEBHOOK_URL'].every((key) => payload.keys.includes(key));
-      const ok = res.code === 0 && payload?.ok === true && exists && fileMode === 0o600 && parentMode === 0o700 && keysOk;
+        ['LARK_APP_ID', 'LARK_APP_SECRET', 'FEISHU_CHAT_ID', 'AGENT_WEBHOOK_URL'].every((key) =>
+          payload.keys.includes(key),
+        );
+      const ok =
+        res.code === 0 && payload?.ok === true && exists && fileMode === 0o600 && parentMode === 0o700 && keysOk;
       addCheck(
         'init_create',
         ok,
-        ok ? 'env created mode 0600 in 0700 parent' : `code=${res.code} exists=${exists} fileMode=${fileMode?.toString(8)} parentMode=${parentMode?.toString(8)}`,
+        ok
+          ? 'env created mode 0600 in 0700 parent'
+          : `code=${res.code} exists=${exists} fileMode=${fileMode?.toString(8)} parentMode=${parentMode?.toString(8)}`,
         'C6_INIT_FAILED',
       );
     }
@@ -176,7 +181,9 @@ export async function runC6({ repoRoot, packageDir, keep = false, protectedRoots
       addCheck(
         'init_refuse_existing',
         ok,
-        ok ? 'existing env refused with ENV_FILE_EXISTS; bytes/mtime unchanged' : `code=${res.code} payloadCode=${payload?.code} bytesSame=${beforeBytes?.equals(afterBytes)} mtimeSame=${beforeMtime === afterMtime}`,
+        ok
+          ? 'existing env refused with ENV_FILE_EXISTS; bytes/mtime unchanged'
+          : `code=${res.code} payloadCode=${payload?.code} bytesSame=${beforeBytes?.equals(afterBytes)} mtimeSame=${beforeMtime === afterMtime}`,
         'C6_INIT_FAILED',
       );
     }
@@ -184,23 +191,72 @@ export async function runC6({ repoRoot, packageDir, keep = false, protectedRoots
     // init_dry_run
     {
       const beforeBytes = fs.existsSync(envPath) ? fs.readFileSync(envPath) : null;
-      const args = ['init', '--env-file', envPath, '--app-id', C6_SENTINELS.changedAppId, '--app-secret', C6_SENTINELS.secret, '--chat-id', C6_SENTINELS.chatId, '--webhook-url', C6_SENTINELS.webhookUrl, '--dry-run', '--force', '--json'];
+      const args = [
+        'init',
+        '--env-file',
+        envPath,
+        '--app-id',
+        C6_SENTINELS.changedAppId,
+        '--app-secret',
+        C6_SENTINELS.secret,
+        '--chat-id',
+        C6_SENTINELS.chatId,
+        '--webhook-url',
+        C6_SENTINELS.webhookUrl,
+        '--dry-run',
+        '--force',
+        '--json',
+      ];
       const res = await runUi(args);
       const payload = parseJson(res);
       const afterBytes = fs.existsSync(envPath) ? fs.readFileSync(envPath) : null;
-      const ok = res.code === 0 && payload?.ok === true && payload?.dry_run === true && beforeBytes && afterBytes && beforeBytes.equals(afterBytes);
-      addCheck('init_dry_run', ok, ok ? 'dry-run wrote nothing' : `code=${res.code} payload=${redact(res.stdout.slice(0, 160))}`, 'C6_INIT_FAILED');
+      const ok =
+        res.code === 0 &&
+        payload?.ok === true &&
+        payload?.dry_run === true &&
+        beforeBytes &&
+        afterBytes &&
+        beforeBytes.equals(afterBytes);
+      addCheck(
+        'init_dry_run',
+        ok,
+        ok ? 'dry-run wrote nothing' : `code=${res.code} payload=${redact(res.stdout.slice(0, 160))}`,
+        'C6_INIT_FAILED',
+      );
     }
 
     // init_force
     {
-      const args = ['init', '--env-file', envPath, '--app-id', C6_SENTINELS.changedAppId, '--app-secret', C6_SENTINELS.secret, '--chat-id', C6_SENTINELS.chatId, '--webhook-url', C6_SENTINELS.webhookUrl, '--force', '--json'];
+      const args = [
+        'init',
+        '--env-file',
+        envPath,
+        '--app-id',
+        C6_SENTINELS.changedAppId,
+        '--app-secret',
+        C6_SENTINELS.secret,
+        '--chat-id',
+        C6_SENTINELS.chatId,
+        '--webhook-url',
+        C6_SENTINELS.webhookUrl,
+        '--force',
+        '--json',
+      ];
       const res = await runUi(args);
       const payload = parseJson(res);
       const text = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8') : '';
       const mode = fs.existsSync(envPath) ? fs.statSync(envPath).mode & 0o777 : null;
-      const ok = res.code === 0 && payload?.ok === true && text.includes(`LARK_APP_ID=${C6_SENTINELS.changedAppId}`) && mode === 0o600;
-      addCheck('init_force', ok, ok ? 'atomic --force update ok' : `code=${res.code} mode=${mode?.toString(8)}`, 'C6_INIT_FAILED');
+      const ok =
+        res.code === 0 &&
+        payload?.ok === true &&
+        text.includes(`LARK_APP_ID=${C6_SENTINELS.changedAppId}`) &&
+        mode === 0o600;
+      addCheck(
+        'init_force',
+        ok,
+        ok ? 'atomic --force update ok' : `code=${res.code} mode=${mode?.toString(8)}`,
+        'C6_INIT_FAILED',
+      );
     }
 
     // doctor_ok
@@ -226,7 +282,9 @@ export async function runC6({ repoRoot, packageDir, keep = false, protectedRoots
       addCheck(
         'doctor_ok',
         ok,
-        ok ? 'doctor ok with exact 9 statuses and zero writes' : `code=${res.code} order=${orderOk} statuses=${statusesOk} storeAbsent=${storeAbsent}`,
+        ok
+          ? 'doctor ok with exact 9 statuses and zero writes'
+          : `code=${res.code} order=${orderOk} statuses=${statusesOk} storeAbsent=${storeAbsent}`,
         storeAbsent ? 'C6_DOCTOR_CONTRACT_MISMATCH' : 'C6_DOCTOR_WROTE_STORE',
       );
     }
@@ -303,7 +361,12 @@ export async function runC6({ repoRoot, packageDir, keep = false, protectedRoots
           payload?.dry_run === true &&
           !fs.existsSync(defaultPath) &&
           !fs.existsSync(skillPath);
-        addCheck(`setup_${client}_dry_run`, ok, ok ? 'dry-run wrote nothing' : `code=${res.code} payload=${redact(res.stdout.slice(0, 180))}`, 'C6_SETUP_FAILED');
+        addCheck(
+          `setup_${client}_dry_run`,
+          ok,
+          ok ? 'dry-run wrote nothing' : `code=${res.code} payload=${redact(res.stdout.slice(0, 180))}`,
+          'C6_SETUP_FAILED',
+        );
         if (!ok) setupOk = false;
       }
       // first
@@ -319,11 +382,21 @@ export async function runC6({ repoRoot, packageDir, keep = false, protectedRoots
           Array.isArray(payload?.skill_files) &&
           payload.skill_files.length === 10 &&
           deepEqual([...payload.skill_files].sort(), [...expectedSkillFiles].sort());
-        const ok = res.code === 0 && payload?.ok === true && exists && mode === 0o600 && configOk && skillOk && skillFilesOk && payload?.skill_path === skillPath;
+        const ok =
+          res.code === 0 &&
+          payload?.ok === true &&
+          exists &&
+          mode === 0o600 &&
+          configOk &&
+          skillOk &&
+          skillFilesOk &&
+          payload?.skill_path === skillPath;
         addCheck(
           `setup_${client}_first`,
           ok,
-          ok ? 'canonical config 0600 and 10 skill files installed' : `code=${res.code} mode=${mode?.toString(8)} configOk=${configOk} skillOk=${skillOk}`,
+          ok
+            ? 'canonical config 0600 and 10 skill files installed'
+            : `code=${res.code} mode=${mode?.toString(8)} configOk=${configOk} skillOk=${skillOk}`,
           skillOk ? 'C6_SETUP_FAILED' : 'C6_SKILL_COPY_MISMATCH',
         );
         if (!ok) {
@@ -353,7 +426,9 @@ export async function runC6({ repoRoot, packageDir, keep = false, protectedRoots
         addCheck(
           `setup_${client}_second`,
           ok,
-          ok ? 'idempotent already_configured; bytes/mtime unchanged' : `code=${res.code} status=${payload?.status} changed=${payload?.config_changed} mtimeSame=${beforeMtime === afterMtime}`,
+          ok
+            ? 'idempotent already_configured; bytes/mtime unchanged'
+            : `code=${res.code} status=${payload?.status} changed=${payload?.config_changed} mtimeSame=${beforeMtime === afterMtime}`,
           'C6_SETUP_FAILED',
         );
         if (!ok) setupOk = false;
@@ -374,7 +449,9 @@ export async function runC6({ repoRoot, packageDir, keep = false, protectedRoots
         addCheck(
           `setup_${client}_out`,
           ok,
-          ok ? '--out honored with canonical config' : `code=${res.code} configPathOk=${payload?.config_path === outPath} canonical=${canonicalOk(outPath)}`,
+          ok
+            ? '--out honored with canonical config'
+            : `code=${res.code} configPathOk=${payload?.config_path === outPath} canonical=${canonicalOk(outPath)}`,
           'C6_SETUP_FAILED',
         );
         if (!ok) setupOk = false;
@@ -397,7 +474,12 @@ export async function runC6({ repoRoot, packageDir, keep = false, protectedRoots
       ];
       const combined = outputs.join('\n');
       const leaked = sentinels.some((value) => combined.includes(value));
-      addCheck('secret_zero', !leaked, leaked ? 'a sentinel value appeared in command output' : 'zero sentinel echo', 'C6_SECRET_ECHOED');
+      addCheck(
+        'secret_zero',
+        !leaked,
+        leaked ? 'a sentinel value appeared in command output' : 'zero sentinel echo',
+        'C6_SECRET_ECHOED',
+      );
     }
     // env_isolated
     {

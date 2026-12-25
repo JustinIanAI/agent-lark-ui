@@ -8,9 +8,6 @@ import { fileURLToPath } from 'node:url';
 
 import { createFeedDedup, FeedDedupError } from '../src/feed-dedup.mjs';
 import { sendDecisionRequest } from '../src/decision-send.mjs';
-import { main } from '../src/decision-send-cli.mjs';
-import { HitlRequestStore } from '../src/hitl-store.mjs';
-
 
 const NOW = '2026-12-18T00:00:00.000Z';
 const HOUR = 3_600_000;
@@ -128,13 +125,21 @@ test('S2-T3: canonical key normalization is trim + NFC + case-sensitive', () => 
   const upper = guard.decide({
     chatId: 'oc_chat_1',
     dedupKey: 'ou_ABC123',
-    priority: 'normal', urgency: 'normal', subjectId: null, eventType: 'run', at: NOW,
+    priority: 'normal',
+    urgency: 'normal',
+    subjectId: null,
+    eventType: 'run',
+    at: NOW,
   });
   upper && null;
   const lower = guard.decide({
     chatId: 'oc_chat_1',
     dedupKey: 'ou_abc123',
-    priority: 'normal', urgency: 'normal', subjectId: null, eventType: 'run', at: NOW,
+    priority: 'normal',
+    urgency: 'normal',
+    subjectId: null,
+    eventType: 'run',
+    at: NOW,
   });
   assert.equal(lower.action, 'send', 'ou_A and ou_a are different keys (case-sensitive)');
 });
@@ -200,13 +205,19 @@ console.log(JSON.stringify(decision));`,
   );
   // Two concurrent child processes on the same path: exactly one may send.
   const results = [];
-  const children = [0, 1, 2, 3].map((id) =>
-    new Promise((resolve) => {
-      const child = spawn(process.execPath, [childScript], { stdio: ['ignore', 'pipe', 'pipe'] });
-      let out = '';
-      child.stdout.on('data', (chunk) => { out += chunk; });
-      child.on('exit', () => { results[id] = JSON.parse(out.trim()); resolve(); });
-    }),
+  const children = [0, 1, 2, 3].map(
+    (id) =>
+      new Promise((resolve) => {
+        const child = spawn(process.execPath, [childScript], { stdio: ['ignore', 'pipe', 'pipe'] });
+        let out = '';
+        child.stdout.on('data', (chunk) => {
+          out += chunk;
+        });
+        child.on('exit', () => {
+          results[id] = JSON.parse(out.trim());
+          resolve();
+        });
+      }),
   );
   await Promise.all(children);
   const sends = results.filter((r) => r.action === 'send').length;
@@ -245,7 +256,9 @@ console.log(JSON.stringify(d));`,
   await new Promise((resolve) => a.on('exit', resolve));
   const b = spawn(process.execPath, [bScript], { stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
-  b.stdout.on('data', (chunk) => { out += chunk; });
+  b.stdout.on('data', (chunk) => {
+    out += chunk;
+  });
   await new Promise((resolve) => b.on('exit', resolve));
   const decision = JSON.parse(out.trim());
   assert.notEqual(decision.action, 'send', 'active state survived compaction (no state lost)');
@@ -484,14 +497,7 @@ fs.appendFileSync(outcomeFile, JSON.stringify({ dedupKey, action: guard.decide({
   );
   const children = [];
   for (let i = 0; i < 4; i += 1) {
-    children.push(
-      spawn(process.execPath, [
-        childScript,
-        feedPath,
-        `key-${i}`,
-        outcomeFile,
-      ]),
-    );
+    children.push(spawn(process.execPath, [childScript, feedPath, `key-${i}`, outcomeFile]));
   }
   // Register every close handler BEFORE awaiting: a child that exits while
   // we are still awaiting an earlier sibling never fires a handler attached
@@ -506,7 +512,11 @@ fs.appendFileSync(outcomeFile, JSON.stringify({ dedupKey, action: guard.decide({
     ),
   );
   const sends = [];
-  const raw = fs.readFileSync(outcomeFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  const raw = fs
+    .readFileSync(outcomeFile, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
   for (const entry of raw) sends.push(entry.action);
   const sendsCount = sends.filter((action) => action === 'send').length;
   const coalescesCount = sends.filter((action) => action === 'coalesce').length;

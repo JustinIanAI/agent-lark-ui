@@ -38,7 +38,11 @@ export const AUDIT_EVENT_KINDS = new Set([
 ]);
 
 export class AuditLogError extends Error {
-  constructor(message, { cause } = {}) {
+  /**
+   * @param {string} message
+   * @param {{ cause?: unknown }} [options]
+   */
+  constructor(message, { cause = undefined } = {}) {
     super(message, cause !== undefined ? { cause } : undefined);
     this.name = 'AuditLogError';
   }
@@ -59,7 +63,15 @@ function maskedDisplayForm(openId) {
   return `${text.slice(0, 4)}****${text.slice(-4)}`;
 }
 
-export function computeDecisionMetrics({ events, outboxStatus, now, corruptLinesSkipped } = {}) {
+/**
+ * @param {{ events?: any[]; outboxStatus?: any; now?: any; corruptLinesSkipped?: number }} [options]
+ */
+export function computeDecisionMetrics({
+  events = undefined,
+  outboxStatus = undefined,
+  now = undefined,
+  corruptLinesSkipped = undefined,
+} = {}) {
   const list = Array.isArray(events) ? events : [];
   const counts = {
     sent: 0,
@@ -128,8 +140,7 @@ export function computeDecisionMetrics({ events, outboxStatus, now, corruptLines
     if (latest.event === 'decision_applied') appliedSet.add(id);
     else if (latest.event === 'decision_failed') failedSet.add(id);
   }
-  const closed_loop_rate =
-    resolvedCount === 0 ? null : (appliedSet.size + failedSet.size) / resolvedCount;
+  const closed_loop_rate = resolvedCount === 0 ? null : (appliedSet.size + failedSet.size) / resolvedCount;
 
   // Latency samples: response latency dedupes STRICTLY by request_id
   // (resolved + applied for one request_id = one sample); execution
@@ -187,13 +198,13 @@ export function computeDecisionMetrics({ events, outboxStatus, now, corruptLines
     counts_by_state: counts,
     closed_loop_rate,
     response_latency_ms: {
-      p50: percentile(responseSamples, 0.50),
+      p50: percentile(responseSamples, 0.5),
       p95: percentile(responseSamples, 0.95),
       avg: avgOf(responseSamples),
       samples: responseSamples.length,
     },
     execution_latency_ms: {
-      p50: percentile(executionSamples, 0.50),
+      p50: percentile(executionSamples, 0.5),
       p95: percentile(executionSamples, 0.95),
       avg: avgOf(executionSamples),
       samples: executionSamples.length,
@@ -212,7 +223,10 @@ export function computeDecisionMetrics({ events, outboxStatus, now, corruptLines
   };
 }
 
-export function reconcileFromStore({ store, auditLog, now } = {}) {
+/**
+ * @param {{ store?: any; auditLog?: any; now?: () => string }} [options]
+ */
+export function reconcileFromStore({ store = undefined, auditLog = undefined, now = undefined } = {}) {
   if (!store || typeof store.list !== 'function') {
     throw new AuditLogError('store must expose list().');
   }
@@ -233,16 +247,25 @@ export function reconcileFromStore({ store, auditLog, now } = {}) {
     if (typeof requestId !== 'string' || requestId === '') continue;
     const status = record?.status;
     const terminal =
-      status === 'resolved' || status === 'applied' || status === 'failed' ||
-      status === 'expired' || status === 'cancelled' || status === 'invalidated';
+      status === 'resolved' ||
+      status === 'applied' ||
+      status === 'failed' ||
+      status === 'expired' ||
+      status === 'cancelled' ||
+      status === 'invalidated';
     if (!terminal) continue;
     const kind =
-      status === 'resolved' ? 'decision_resolved'
-      : status === 'applied' ? 'decision_applied'
-      : status === 'failed' ? 'decision_failed'
-      : status === 'expired' ? 'decision_expired'
-      : status === 'cancelled' ? 'decision_cancelled'
-      : 'decision_invalidated';
+      status === 'resolved'
+        ? 'decision_resolved'
+        : status === 'applied'
+          ? 'decision_applied'
+          : status === 'failed'
+            ? 'decision_failed'
+            : status === 'expired'
+              ? 'decision_expired'
+              : status === 'cancelled'
+                ? 'decision_cancelled'
+                : 'decision_invalidated';
     const key = `${kind}:${requestId}`;
     if (existing.has(key)) continue;
     const resolution = record?.resolution ?? null;
@@ -256,16 +279,10 @@ export function reconcileFromStore({ store, auditLog, now } = {}) {
       created_at: record?.created_at ?? null,
       resolved_at: resolution?.resolved_at ?? null,
       reported_at: execution?.reported_at ?? null,
-      outcome: status === 'resolved' ? 'resolved'
-        : status === 'applied' ? 'applied'
-        : status === 'failed' ? 'failed'
-        : status,
-      actor_hash: resolution?.operator_id
-        ? auditLog.hashActor(resolution.operator_id)
-        : null,
-      actor_open_id_display: resolution?.operator_id
-        ? auditLog.displayActor(resolution.operator_id)
-        : null,
+      outcome:
+        status === 'resolved' ? 'resolved' : status === 'applied' ? 'applied' : status === 'failed' ? 'failed' : status,
+      actor_hash: resolution?.operator_id ? auditLog.hashActor(resolution.operator_id) : null,
+      actor_open_id_display: resolution?.operator_id ? auditLog.displayActor(resolution.operator_id) : null,
       kind: record?.request?.kind ?? null,
       choice_id: resolution?.choice_id ?? null,
       data: {},
@@ -276,11 +293,14 @@ export function reconcileFromStore({ store, auditLog, now } = {}) {
   return { backfilled };
 }
 
+/**
+ * @param {{ filePath?: string | null; now?: () => string; scrubber?: ((text: unknown) => string) | null; salt?: string; maxFileBytes?: number }} [options]
+ */
 export function createAuditLog({
   filePath = null,
   now = () => new Date().toISOString(),
   scrubber = null,
-  salt,
+  salt = undefined,
   maxFileBytes = AUDIT_MAX_FILE_BYTES,
 } = {}) {
   const resolvedPath = filePath ? path.resolve(filePath) : null;
@@ -831,7 +851,11 @@ export function createAuditLog({
       if (!stillOurs()) return;
       // Fresh empty active file for the winner's append.
       try {
-        const fd = fs.openSync(resolvedPath, fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_TRUNC, 0o600);
+        const fd = fs.openSync(
+          resolvedPath,
+          fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_TRUNC,
+          0o600,
+        );
         fs.closeSync(fd);
       } catch {
         // best-effort; append will surface real errors
@@ -846,9 +870,10 @@ export function createAuditLog({
     let fd = null;
     let lastIno = null;
     for (let attempt = 0; attempt < 100; attempt += 1) {
+      let fdIno = null;
       try {
         fd = fs.openSync(activePath(), 'a');
-        const fdIno = fs.fstatSync(fd).ino;
+        fdIno = fs.fstatSync(fd).ino;
         const pathIno = fs.statSync(activePath()).ino;
         if (fdIno === pathIno) return fd;
         // Rotated out from under the fd: close and retry on the new active.

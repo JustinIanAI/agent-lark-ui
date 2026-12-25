@@ -49,48 +49,57 @@ function parseSignoff(text) {
   for (const rawLine of block.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (line === '') continue;
-    let match;
-    if ((match = /^-\s+Tarball SHA-256:\s*`?([0-9a-fA-F]{64})`?\s*$/.exec(line))) {
+    let match = /^-\s+Tarball SHA-256:\s*`?([0-9a-fA-F]{64})`?\s*$/.exec(line);
+    if (match) {
       result.sha = match[1].toLowerCase();
       continue;
     }
-    if ((match = /^-\s+Tarball source commit:\s*`?([0-9a-fA-F]{40})`?\s*$/.exec(line))) {
+    match = /^-\s+Tarball source commit:\s*`?([0-9a-fA-F]{40})`?\s*$/.exec(line);
+    if (match) {
       result.commit = match[1].toLowerCase();
       continue;
     }
-    if ((match = /^-\s+Sign-off date \(UTC\):\s*`?(\d{4}-\d{2}-\d{2})`?\s*$/.exec(line))) {
+    match = /^-\s+Sign-off date \(UTC\):\s*`?(\d{4}-\d{2}-\d{2})`?\s*$/.exec(line);
+    if (match) {
       result.date = match[1];
       continue;
     }
-    if ((match = /^-\s+Operator role:\s*`?([A-Za-z]+)`?\s*$/.exec(line))) {
+    match = /^-\s+Operator role:\s*`?([A-Za-z]+)`?\s*$/.exec(line);
+    if (match) {
       result.role = match[1];
       continue;
     }
-    if ((match = /^-\s+Checkpoint 1 \(Card 2\.0 live delivery\):\s*(PASS|FAIL)\s*$/.exec(line))) {
+    match = /^-\s+Checkpoint 1 \(Card 2\.0 live delivery\):\s*(PASS|FAIL)\s*$/.exec(line);
+    if (match) {
       result.checkpoints[1] = match[1];
       continue;
     }
-    if ((match = /^-\s+Checkpoint 2 \(Interactive callback zero 200672\):\s*(PASS|FAIL)\s*$/.exec(line))) {
+    match = /^-\s+Checkpoint 2 \(Interactive callback zero 200672\):\s*(PASS|FAIL)\s*$/.exec(line);
+    if (match) {
       result.checkpoints[2] = match[1];
       continue;
     }
-    if ((match = /^-\s+Checkpoint 3 \(Wave 3\.5 pr-review fidelity and store readback\):\s*(PASS|FAIL)\s*$/.exec(line))) {
+    match = /^-\s+Checkpoint 3 \(Wave 3\.5 pr-review fidelity and store readback\):\s*(PASS|FAIL)\s*$/.exec(line);
+    if (match) {
       result.checkpoints[3] = match[1];
       continue;
     }
-    if ((match = /^-\s+Checkpoint 4 \(Busy-period Pull drain zero loss, N=(\d+)\):\s*(PASS|FAIL)\s*$/.exec(line))) {
+    match = /^-\s+Checkpoint 4 \(Busy-period Pull drain zero loss, N=(\d+)\):\s*(PASS|FAIL)\s*$/.exec(line);
+    if (match) {
       result.n = Number.parseInt(match[1], 10);
       result.checkpoints[4] = match[2];
       continue;
     }
-    if ((match = /^-\s+Checkpoint 4 accounting:\s*(.+)$/.exec(line))) {
+    match = /^-\s+Checkpoint 4 accounting:\s*(.+)$/.exec(line);
+    if (match) {
       for (const part of match[1].split(',')) {
         const pair = /^\s*([a-z_]+)=(\d+)\s*$/.exec(part);
         if (pair) result.accounting[pair[1]] = Number.parseInt(pair[2], 10);
       }
       continue;
     }
-    if ((match = /^-\s+Sanitization confirmation:\s*(.+)$/.exec(line))) {
+    match = /^-\s+Sanitization confirmation:\s*(.+)$/.exec(line);
+    if (match) {
       result.sanitization = match[1].trim();
       continue;
     }
@@ -186,7 +195,7 @@ async function detectPostReleaseBranch(repoRoot, version, releaseNotesRel) {
 }
 
 export async function runC9({
-  repoRoot,
+  repoRoot = undefined,
   final = false,
   checkEvidence = false,
   expectTarballSha256 = null,
@@ -300,7 +309,12 @@ export async function runC9({
   if (blockUsable) {
     if (expectedSha) {
       const equal = result.sha === expectedSha;
-      addCheck('tarball_sha_matches_expected', equal, equal ? 'recorded SHA-256 equals expected' : 'recorded tarball SHA-256 differs from expected', 'C9_TARBALL_SHA_MISMATCH');
+      addCheck(
+        'tarball_sha_matches_expected',
+        equal,
+        equal ? 'recorded SHA-256 equals expected' : 'recorded tarball SHA-256 differs from expected',
+        'C9_TARBALL_SHA_MISMATCH',
+      );
       if (!equal) {
         status = 'FAIL';
         code = code ?? 'C9_TARBALL_SHA_MISMATCH';
@@ -308,7 +322,12 @@ export async function runC9({
     }
     if (expectedCommit) {
       const equal = result.commit === expectedCommit;
-      addCheck('source_commit_matches_expected', equal, equal ? 'H1 equals expected commit' : 'H1 differs from expected commit', 'C9_COMMIT_MISMATCH');
+      addCheck(
+        'source_commit_matches_expected',
+        equal,
+        equal ? 'H1 equals expected commit' : 'H1 differs from expected commit',
+        'C9_COMMIT_MISMATCH',
+      );
       if (!equal) {
         status = 'FAIL';
         code = code ?? 'C9_COMMIT_MISMATCH';
@@ -338,7 +357,14 @@ export async function runC9({
           addCheck('delta_scope', true, 'H1 equals HEAD; no delta');
         } else {
           const diff = await git(repoRoot, ['diff', '--name-only', `${result.commit}..HEAD`]);
-          const changed = diff.code === 0 ? diff.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).sort() : null;
+          const changed =
+            diff.code === 0
+              ? diff.stdout
+                  .split(/\r?\n/)
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+                  .sort()
+              : null;
           const deltaOk = diff.code === 0 && changed !== null && changed.length === 1 && changed[0] === releaseNotesRel;
           const deltaDetail = deltaOk
             ? `H1..HEAD touches only ${releaseNotesRel}`
@@ -364,13 +390,20 @@ export async function runC9({
         try {
           packed = await packTarball({ repoRoot, destDir: sandbox.pack, env });
         } catch (error) {
-          addCheck('fresh_pack', false, `fresh pack failed: ${redact(String(error?.message ?? error))}`, 'C9_PUBLISH_TARBALL_MISMATCH');
+          addCheck(
+            'fresh_pack',
+            false,
+            `fresh pack failed: ${redact(String(error?.message ?? error))}`,
+            'C9_PUBLISH_TARBALL_MISMATCH',
+          );
           status = 'FAIL';
           code = code ?? 'C9_PUBLISH_TARBALL_MISMATCH';
         }
         if (packed) {
           const entries = Array.isArray(packed.files) ? packed.files : [];
-          const notesPacked = entries.some((entry) => (typeof entry === 'string' ? entry : entry?.path) === releaseNotesRel);
+          const notesPacked = entries.some(
+            (entry) => (typeof entry === 'string' ? entry : entry?.path) === releaseNotesRel,
+          );
           const equal = packed.sha256 === targetSha && !notesPacked;
           addCheck(
             'fresh_pack',
@@ -388,7 +421,12 @@ export async function runC9({
           }
         }
       } catch (error) {
-        addCheck('fresh_pack', false, `fresh pack setup failed: ${redact(String(error?.message ?? error))}`, 'C9_PUBLISH_TARBALL_MISMATCH');
+        addCheck(
+          'fresh_pack',
+          false,
+          `fresh pack setup failed: ${redact(String(error?.message ?? error))}`,
+          'C9_PUBLISH_TARBALL_MISMATCH',
+        );
         status = 'FAIL';
         code = code ?? 'C9_PUBLISH_TARBALL_MISMATCH';
       } finally {

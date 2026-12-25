@@ -5,13 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import {
-  createAuditLog,
-  computeDecisionMetrics,
-  reconcileFromStore,
-  AuditLogError,
-  AUDIT_SALT_FILE,
-} from '../src/audit-metrics.mjs';
+import { createAuditLog, computeDecisionMetrics, reconcileFromStore, AUDIT_SALT_FILE } from '../src/audit-metrics.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 
 const NOW_ISO = '2026-12-18T00:00:00.000Z';
@@ -115,7 +109,7 @@ test('S1-T4: string fields are scrubbed', async (t) => {
   const log = createAuditLog({
     filePath: path.join(dir, 'audit.jsonl'),
     now: () => NOW_ISO,
-    scrubber: (text) => text.replace('hunter2', '[REDACTED]'),
+    scrubber: (/** @type {string} */ text) => text.replace('hunter2', '[REDACTED]'),
   });
   log.record(
     event({
@@ -134,9 +128,7 @@ test('S1-T4: actor_hash is HMAC-SHA256 keyed from salt, never raw open_id', asyn
     now: () => NOW_ISO,
     salt: 'test-salt',
   });
-  log.record(
-    event({ actor_open_id: 'ou_abcdefghijklmnop', actor_hash: null }),
-  );
+  log.record(event({ actor_open_id: 'ou_abcdefghijklmnop', actor_hash: null }));
   const [stored] = log.readEvents();
   assert.ok(stored.actor_hash);
   assert.match(stored.actor_hash, /^[0-9a-f]{64}$/);
@@ -163,7 +155,13 @@ test('S1-T4: closed_loop_rate set formula with worked truth-table examples', asy
   const resolvedThenApplied = computeDecisionMetrics({
     events: [
       event({ request_id: 'r1' }),
-      event({ request_id: 'r1', event: 'decision_applied', outcome: 'applied', resolved_at: NOW_ISO, reported_at: '2026-12-18T01:00:00.000Z' }),
+      event({
+        request_id: 'r1',
+        event: 'decision_applied',
+        outcome: 'applied',
+        resolved_at: NOW_ISO,
+        reported_at: '2026-12-18T01:00:00.000Z',
+      }),
     ],
     outboxStatus: null,
   });
@@ -171,10 +169,7 @@ test('S1-T4: closed_loop_rate set formula with worked truth-table examples', asy
   assert.equal(resolvedThenApplied.closed_loop_rate, 1);
 
   const resolvedThenFailed = computeDecisionMetrics({
-    events: [
-      event({ request_id: 'r2' }),
-      event({ request_id: 'r2', event: 'decision_failed', outcome: 'failed' }),
-    ],
+    events: [event({ request_id: 'r2' }), event({ request_id: 'r2', event: 'decision_failed', outcome: 'failed' })],
     outboxStatus: null,
   });
   assert.equal(resolvedThenFailed.closed_loop_rate, 1);
@@ -276,13 +271,17 @@ test('S1-T4: reconcileFromStore backfills missing terminal events idempotently',
     created_at: NOW_ISO,
   });
   store.beginProcessing('rec_1', { choice_id: 'approve' });
-  store.commitResolved('rec_1', {
-    choice_id: 'approve',
-    choice_label: 'Approve',
-    operator_id: 'ou_x',
-    resolved_at: NOW_ISO,
-    event_id: 'ev_1',
-  }, { lease_id: store.get('rec_1').processing.lease_id });
+  store.commitResolved(
+    'rec_1',
+    {
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      operator_id: 'ou_x',
+      resolved_at: NOW_ISO,
+      event_id: 'ev_1',
+    },
+    { lease_id: store.get('rec_1').processing.lease_id },
+  );
 
   // Audit has NO events yet; reconcileFromStore backfills resolved.
   const result = reconcileFromStore({ store, auditLog: log, now: () => NOW_ISO });
@@ -306,7 +305,7 @@ test('B3: normalizeEvent scrubs ALL string fields including top-level ones', asy
   const log = createAuditLog({
     filePath: path.join(dir, 'audit.jsonl'),
     now: () => NOW_ISO,
-    scrubber: (text) => text.replace('hunter2', '[REDACTED]'),
+    scrubber: (/** @type {string} */ text) => text.replace('hunter2', '[REDACTED]'),
   });
   log.record({
     event: 'decision_resolved',
@@ -421,10 +420,70 @@ test('B3: in-memory readEvents returns recorded events', async (t) => {
 
 test('B4: resolved -> applied, 2 unauthorized, corrupt=3 exact truth table', async (t) => {
   const events = [
-    { event: 'decision_resolved', event_ts: NOW_ISO, request_id: 'req_x', subject_id: null, execution_id: null, created_at: '2026-12-17T00:00:00.000Z', resolved_at: NOW_ISO, reported_at: null, outcome: null, actor_hash: 'a'.repeat(64), actor_open_id_display: 'ou_***', kind: 'approval', choice_id: null, data: {} },
-    { event: 'decision_applied', event_ts: NOW_ISO, request_id: 'req_x', subject_id: null, execution_id: null, created_at: '2026-12-17T00:00:00.000Z', resolved_at: NOW_ISO, reported_at: NOW_ISO, outcome: 'applied', actor_hash: 'a'.repeat(64), actor_open_id_display: 'ou_***', kind: 'approval', choice_id: null, data: {} },
-    { event: 'unauthorized_attempt', event_ts: NOW_ISO, request_id: 'req_y', subject_id: null, execution_id: null, created_at: null, resolved_at: null, reported_at: null, outcome: null, actor_hash: null, actor_open_id_display: null, kind: null, choice_id: null, data: {} },
-    { event: 'unauthorized_attempt', event_ts: NOW_ISO, request_id: 'req_z', subject_id: null, execution_id: null, created_at: null, resolved_at: null, reported_at: null, outcome: null, actor_hash: null, actor_open_id_display: null, kind: null, choice_id: null, data: {} },
+    {
+      event: 'decision_resolved',
+      event_ts: NOW_ISO,
+      request_id: 'req_x',
+      subject_id: null,
+      execution_id: null,
+      created_at: '2026-12-17T00:00:00.000Z',
+      resolved_at: NOW_ISO,
+      reported_at: null,
+      outcome: null,
+      actor_hash: 'a'.repeat(64),
+      actor_open_id_display: 'ou_***',
+      kind: 'approval',
+      choice_id: null,
+      data: {},
+    },
+    {
+      event: 'decision_applied',
+      event_ts: NOW_ISO,
+      request_id: 'req_x',
+      subject_id: null,
+      execution_id: null,
+      created_at: '2026-12-17T00:00:00.000Z',
+      resolved_at: NOW_ISO,
+      reported_at: NOW_ISO,
+      outcome: 'applied',
+      actor_hash: 'a'.repeat(64),
+      actor_open_id_display: 'ou_***',
+      kind: 'approval',
+      choice_id: null,
+      data: {},
+    },
+    {
+      event: 'unauthorized_attempt',
+      event_ts: NOW_ISO,
+      request_id: 'req_y',
+      subject_id: null,
+      execution_id: null,
+      created_at: null,
+      resolved_at: null,
+      reported_at: null,
+      outcome: null,
+      actor_hash: null,
+      actor_open_id_display: null,
+      kind: null,
+      choice_id: null,
+      data: {},
+    },
+    {
+      event: 'unauthorized_attempt',
+      event_ts: NOW_ISO,
+      request_id: 'req_z',
+      subject_id: null,
+      execution_id: null,
+      created_at: null,
+      resolved_at: null,
+      reported_at: null,
+      outcome: null,
+      actor_hash: null,
+      actor_open_id_display: null,
+      kind: null,
+      choice_id: null,
+      data: {},
+    },
   ];
   const metrics = computeDecisionMetrics({
     events,
@@ -443,7 +502,14 @@ test('B4: readEventsWithStats propagates corrupt_lines_skipped into metrics', as
   const dir = tmpDir(t);
   const file = path.join(dir, 'audit.jsonl');
   const log = createAuditLog({ filePath: file, now: () => NOW_ISO });
-  log.record({ event: 'decision_resolved', event_ts: NOW_ISO, request_id: 'c1', created_at: '2026-12-17T00:00:00.000Z', resolved_at: NOW_ISO, data: {} });
+  log.record({
+    event: 'decision_resolved',
+    event_ts: NOW_ISO,
+    request_id: 'c1',
+    created_at: '2026-12-17T00:00:00.000Z',
+    resolved_at: NOW_ISO,
+    data: {},
+  });
   fs.appendFileSync(file, 'corrupt-line\n');
   const stats = log.readEventsWithStats();
   assert.equal(stats.events.length, 1);
@@ -466,7 +532,7 @@ test('R2-B3: actor_hash and actor_open_id_display are scrubbed like every other 
     filePath: path.join(dir, 'audit.jsonl'),
     now: () => NOW_ISO,
     salt: 'r2salt',
-    scrubber: (text) => text.replace('r2secret', '[REDACTED]'),
+    scrubber: (/** @type {string} */ text) => text.replace('r2secret', '[REDACTED]'),
   });
   log.record({
     event: 'decision_resolved',
@@ -653,18 +719,13 @@ for (let i = 0; i < 80; i += 1) {
   assert.equal(new Set(requestIds).size, 320, 'all 320 unique, zero loss');
 });
 
-
 // ---------------------------------------------------------------------------
 // R4 (Codex Round 4): token-fenced rotation claim + delayed-rotator fencing
 // ---------------------------------------------------------------------------
 
 function seedClaim(t, file, { pid, token, ageMs }) {
   const claimPath = `${file}.rotate`;
-  fs.writeFileSync(
-    claimPath,
-    JSON.stringify({ pid, token, created_at: Date.now() - ageMs }),
-    { mode: 0o600 },
-  );
+  fs.writeFileSync(claimPath, JSON.stringify({ pid, token, created_at: Date.now() - ageMs }), { mode: 0o600 });
   fs.utimesSync(claimPath, new Date(Date.now() - ageMs), new Date(Date.now() - ageMs));
   return claimPath;
 }
@@ -682,11 +743,8 @@ test('R4: stale .rotate claim whose pid is ALIVE is never stolen — no rotation
   const log = createAuditLog({ filePath: file, now: () => NOW_ISO, maxFileBytes: 200 });
   // Seed the active file above maxFileBytes so rotation would be attempted.
   log.record({ event: 'decision_resolved', event_ts: NOW_ISO, request_id: 'pre', data: {} });
-  assert.ok(fs.existsSync(claimPath), 'the live process\'s claim must never be stolen');
-  assert.ok(
-    fs.readFileSync(claimPath, 'utf8').includes('foreign-token'),
-    'claim contents must remain untouched',
-  );
+  assert.ok(fs.existsSync(claimPath), "the live process's claim must never be stolen");
+  assert.ok(fs.readFileSync(claimPath, 'utf8').includes('foreign-token'), 'claim contents must remain untouched');
   // Active file must keep its events: rotation must not have clobbered it.
   const events = log.readEvents();
   assert.deepEqual(
@@ -707,12 +765,12 @@ test('R4-BLOCK: stale claim whose pid is dead (ESRCH) is reclaimed, rotation pro
   fs.writeFileSync(file, seedLine('pre-0') + seedLine('pre-1') + seedLine('pre-2'), 'utf8');
   const log = createAuditLog({ filePath: file, now: () => NOW_ISO, maxFileBytes: 200 });
   log.record({ event: 'decision_resolved', event_ts: NOW_ISO, request_id: 'after-reclaim', data: {} });
-  assert.ok(
-    fs.existsSync(`${file}.1`),
-    'dead-owner claim must be reclaimed and rotation must complete',
-  );
+  assert.ok(fs.existsSync(`${file}.1`), 'dead-owner claim must be reclaimed and rotation must complete');
   const events = log.readEvents();
-  assert.ok(events.some((e) => e.request_id === 'after-reclaim'), 'events intact after reclaim');
+  assert.ok(
+    events.some((e) => e.request_id === 'after-reclaim'),
+    'events intact after reclaim',
+  );
 });
 
 test('R4-BLOCK: delayed rotator whose claim was superseded aborts — zero renameSync, prior events preserved', async (t) => {
@@ -765,22 +823,18 @@ log.record({ event: 'decision_resolved', event_ts: '2026-12-18T00:00:00.000Z', r
   // Parent performs the rotation ITSELF (the fast rotator's claim is foreign
   // to every audit log here, so we drive the shift steps directly):
   // shift .1 -> .2, active -> .1, fresh empty active file.
-  try { fs.renameSync(`${file}.1`, `${file}.2`); } catch (error) { if (error?.code !== 'ENOENT') throw error; }
+  try {
+    fs.renameSync(`${file}.1`, `${file}.2`);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
   fs.renameSync(file, `${file}.1`);
   const fastFd = fs.openSync(file, fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_TRUNC, 0o600);
   fs.closeSync(fastFd);
   // Write the fast rotator's own event into the fresh active file.
-  fs.appendFileSync(
-    file,
-    seedLine('fast-event'),
-    'utf8',
-  );
+  fs.appendFileSync(file, seedLine('fast-event'), 'utf8');
   assert.ok(fs.existsSync(`${file}.1`), 'fast rotator completed rotation');
-  assert.notEqual(
-    fs.statSync(file).ino,
-    activeInoBefore,
-    'rotation changed the active inode',
-  );
+  assert.notEqual(fs.statSync(file).ino, activeInoBefore, 'rotation changed the active inode');
 
   // Phase 3: resume the stalled slow rotator WHILE the fast rotator's claim
   // still exists. Its own claim token no longer matches and the active inode
@@ -800,10 +854,7 @@ log.record({ event: 'decision_resolved', event_ts: '2026-12-18T00:00:00.000Z', r
   const final = createAuditLog({ filePath: file, now: () => NOW_ISO });
   const events = final.readEvents();
   const requestIds = events.map((e) => e.request_id);
-  assert.ok(
-    requestIds.includes('fast-event'),
-    'fast rotator\'s event survived — active file not clobbered',
-  );
+  assert.ok(requestIds.includes('fast-event'), "fast rotator's event survived — active file not clobbered");
   assert.ok(
     requestIds.includes('pre-0') || requestIds.includes('pre-1'),
     'pre-rotation events preserved across generations',
@@ -816,6 +867,6 @@ log.record({ event: 'decision_resolved', event_ts: '2026-12-18T00:00:00.000Z', r
   // rotator's release is token-gated and must leave it alone).
   assert.ok(
     fs.readFileSync(claimPath, 'utf8').includes('fast-rotator-token'),
-    'the aborted slow rotator never unlinked the fast rotator\'s claim',
+    "the aborted slow rotator never unlinked the fast rotator's claim",
   );
 });

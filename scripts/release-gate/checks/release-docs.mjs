@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import process from 'node:process';
 
 import { runCommand, redact } from '../lib/exec.mjs';
 import { createSandbox, sandboxEnv, assertIsolatedEnv, readHostAccessLog } from '../lib/sandbox.mjs';
@@ -89,7 +88,10 @@ const PENDING_MARKER = '<!-- W4-T12:PENDING -->';
 const USER_DOCS = ['README.md', 'docs/QUICKSTART.md', 'docs/INTEGRATIONS.md', 'docs/AGENT-ONBOARDING.md'];
 const WAVE36_RE = /INB-00[123]|Message Recall|Message Append|Priority Interrupt/i;
 const SANITIZATION_PATTERNS = [
-  { name: 'secret_assignment', re: /\b(?:LARK_APP_SECRET|FEISHU_APP_SECRET)\s*=\s*["']?(?!<|\.\.\.|your|[A-Z_]+=)[A-Za-z0-9._-]{8,}/ },
+  {
+    name: 'secret_assignment',
+    re: /\b(?:LARK_APP_SECRET|FEISHU_APP_SECRET)\s*=\s*["']?(?!<|\.\.\.|your|[A-Z_]+=)[A-Za-z0-9._-]{8,}/,
+  },
   { name: 'sentinel_secret', re: /secret-sentinel/i },
   { name: 'bearer_token', re: /Bearer\s+[A-Za-z0-9._-]{8,}/ },
   { name: 'live_app_id', re: /\bcli_[0-9a-f]{12,}/i },
@@ -142,7 +144,9 @@ async function dryRunPack(repoRoot, { protectedRoots = [], keep = false } = {}) 
       return { ok: false, error: redact(res.stderr.trim() || res.stdout.trim()), blockedAccesses };
     }
     const parsed = JSON.parse(res.stdout);
-    const files = Array.isArray(parsed?.[0]?.files) ? parsed[0].files.map((entry) => (typeof entry === 'string' ? entry : entry.path)) : [];
+    const files = Array.isArray(parsed?.[0]?.files)
+      ? parsed[0].files.map((entry) => (typeof entry === 'string' ? entry : entry.path))
+      : [];
     blockedAccesses = readHostAccessLog(sandbox).length;
     return { ok: true, files, entry: parsed?.[0] ?? null, blockedAccesses };
   } catch (error) {
@@ -154,12 +158,7 @@ async function dryRunPack(repoRoot, { protectedRoots = [], keep = false } = {}) 
   }
 }
 
-export async function runReleaseDocs({
-  repoRoot,
-  final = false,
-  keep = false,
-  protectedRoots = [],
-} = {}) {
+export async function runReleaseDocs({ repoRoot = undefined, final = false, keep = false, protectedRoots = [] } = {}) {
   const checks = [];
   const failures = [];
   const addCheck = (name, ok, detail = '', code = 'RELEASE_NOTES_SECTION_MISSING') => {
@@ -192,7 +191,9 @@ export async function runReleaseDocs({
     addCheck(
       'changelog_version_heading',
       headingOk,
-      headingOk ? `${heading} directly under Unreleased` : `missing topmost [${version}] heading directly under ## Unreleased`,
+      headingOk
+        ? `${heading} directly under Unreleased`
+        : `missing topmost [${version}] heading directly under ## Unreleased`,
       'CHANGELOG_WHY_MISSING',
     );
     let section = '';
@@ -204,10 +205,13 @@ export async function runReleaseDocs({
     }
     const whyOk =
       /Why|主要目的|目的（Why）/.test(section) &&
-      section
-        .split(/\r?\n/)
-        .some((line) => /Why|本次发版的主要目的/.test(line) && line.trim().length > 8);
-    addCheck('changelog_why', whyOk, whyOk ? 'Why paragraph present' : `Why paragraph missing from [${version}]`, 'CHANGELOG_WHY_MISSING');
+      section.split(/\r?\n/).some((line) => /Why|本次发版的主要目的/.test(line) && line.trim().length > 8);
+    addCheck(
+      'changelog_why',
+      whyOk,
+      whyOk ? 'Why paragraph present' : `Why paragraph missing from [${version}]`,
+      'CHANGELOG_WHY_MISSING',
+    );
     const whatOk =
       /What|修改了什么/.test(section) &&
       /^\s*[-*]\s+\S/m.test(section) &&
@@ -216,7 +220,9 @@ export async function runReleaseDocs({
     addCheck(
       'changelog_what',
       whatOk,
-      whatOk ? 'What summary present without detailed verification logs' : 'What summary missing or detailed logs embedded in CHANGELOG',
+      whatOk
+        ? 'What summary present without detailed verification logs'
+        : 'What summary missing or detailed logs embedded in CHANGELOG',
       'CHANGELOG_WHAT_MISSING',
     );
   } catch (error) {
@@ -252,13 +258,16 @@ export async function runReleaseDocs({
     const missingHeadings = contract.notesHeadings.filter((heading) => headingIndex(notesText, heading) === -1);
     const orderOk =
       missingHeadings.length === 0 &&
-      contract.notesHeadings.every((heading, index) =>
-        index === 0 || headingIndex(notesText, heading) > headingIndex(notesText, contract.notesHeadings[index - 1]),
+      contract.notesHeadings.every(
+        (heading, index) =>
+          index === 0 || headingIndex(notesText, heading) > headingIndex(notesText, contract.notesHeadings[index - 1]),
       );
     addCheck(
       'release_notes_sections',
       missingHeadings.length === 0 && orderOk,
-      missingHeadings.length === 0 && orderOk ? 'all required headings present in order' : `missing: ${missingHeadings.join(', ') || '(order)'}`,
+      missingHeadings.length === 0 && orderOk
+        ? 'all required headings present in order'
+        : `missing: ${missingHeadings.join(', ') || '(order)'}`,
       'RELEASE_NOTES_SECTION_MISSING',
     );
     const matrixOk = (() => {
@@ -280,9 +289,12 @@ export async function runReleaseDocs({
           const raw = cell.replace(/<!--.*?-->/g, '').trim();
           statuses[id] = raw;
           if (raw === '') return { ok: false, detail: `row ${id} has empty status` };
-          if (!/^(PASS|SKIP|MANUAL_PENDING|PENDING)$/.test(raw)) return { ok: false, detail: `row ${id} has invalid status ${raw}` };
-          if (final && id !== 'C9' && raw !== 'PASS') return { ok: false, detail: `row ${id} is ${raw}, expected PASS` };
-          if (final && id === 'C9' && !['PASS', 'MANUAL_PENDING', 'PENDING'].includes(raw)) return { ok: false, detail: `row C9 is ${raw}` };
+          if (!/^(PASS|SKIP|MANUAL_PENDING|PENDING)$/.test(raw))
+            return { ok: false, detail: `row ${id} has invalid status ${raw}` };
+          if (final && id !== 'C9' && raw !== 'PASS')
+            return { ok: false, detail: `row ${id} is ${raw}, expected PASS` };
+          if (final && id === 'C9' && !['PASS', 'MANUAL_PENDING', 'PENDING'].includes(raw))
+            return { ok: false, detail: `row C9 is ${raw}` };
         }
         return { ok: true, detail: '10 matrix rows C1-C10 with statuses' };
       }
@@ -301,7 +313,8 @@ export async function runReleaseDocs({
           }
           const raw = cell.replace(/<!--.*?-->/g, '').trim();
           if (raw === '') return { ok: false, detail: `row ${id} has empty status` };
-          if (!/^(PASS|SKIP|MANUAL_PENDING|PENDING)$/.test(raw)) return { ok: false, detail: `row ${id} has invalid status ${raw}` };
+          if (!/^(PASS|SKIP|MANUAL_PENDING|PENDING)$/.test(raw))
+            return { ok: false, detail: `row ${id} has invalid status ${raw}` };
           if (final && raw !== 'PASS') return { ok: false, detail: `row ${id} is ${raw}, expected PASS` };
         }
         return { ok: true, detail: '6 matrix rows V11-T1..V11-T6 with statuses' };
@@ -312,25 +325,40 @@ export async function runReleaseDocs({
 
     const upgrade = sectionBetween(notesText, contract.upgradeHeading, contract.notesHeadings);
     const upgradeOk = upgrade !== null && /^\s*1\.\s+\S/m.test(upgrade) && /^\s*2\.\s+\S/m.test(upgrade);
-    addCheck('upgrade_notes', upgradeOk, upgradeOk ? 'numbered upgrade steps present' : 'numbered upgrade steps missing', 'RELEASE_NOTES_SECTION_MISSING');
+    addCheck(
+      'upgrade_notes',
+      upgradeOk,
+      upgradeOk ? 'numbered upgrade steps present' : 'numbered upgrade steps missing',
+      'RELEASE_NOTES_SECTION_MISSING',
+    );
 
     const verification = sectionBetween(notesText, '## Verification', contract.notesHeadings);
     const noSecretsNote = /no-secrets note/i.test(notesText);
     addCheck(
       'verification_and_no_secrets_note',
       verification !== null && verification.trim().length > 0 && noSecretsNote,
-      verification !== null && verification.trim().length > 0 && noSecretsNote ? 'verification list and no-secrets note present' : 'verification section or no-secrets note missing',
+      verification !== null && verification.trim().length > 0 && noSecretsNote
+        ? 'verification list and no-secrets note present'
+        : 'verification section or no-secrets note missing',
       'RELEASE_NOTES_SECTION_MISSING',
     );
 
-    const hasC9Markers = notesText.includes('<!-- C9-SIGNOFF:START -->') && notesText.includes('<!-- C9-SIGNOFF:END -->');
-    addCheck('c9_signoff_markers', hasC9Markers, hasC9Markers ? 'C9 sign-off markers present' : 'C9 sign-off markers missing', 'RELEASE_NOTES_SECTION_MISSING');
+    const hasC9Markers =
+      notesText.includes('<!-- C9-SIGNOFF:START -->') && notesText.includes('<!-- C9-SIGNOFF:END -->');
+    addCheck(
+      'c9_signoff_markers',
+      hasC9Markers,
+      hasC9Markers ? 'C9 sign-off markers present' : 'C9 sign-off markers missing',
+      'RELEASE_NOTES_SECTION_MISSING',
+    );
 
     const pendingMarkers = notesText.split(PENDING_MARKER).length - 1;
     addCheck(
       'release_notes_pending_markers',
       !final || pendingMarkers === 0,
-      pendingMarkers === 0 ? 'zero W4-T12 pending markers' : `${pendingMarkers} W4-T12 pending marker(s)${final ? '' : ' (allowed before final)'}`,
+      pendingMarkers === 0
+        ? 'zero W4-T12 pending markers'
+        : `${pendingMarkers} W4-T12 pending marker(s)${final ? '' : ' (allowed before final)'}`,
       'RELEASE_NOTES_SECTION_MISSING',
     );
 
@@ -340,7 +368,12 @@ export async function runReleaseDocs({
         dualTz.includes('TZ=UTC') &&
         dualTz.includes('TZ=Asia/Shanghai') &&
         /\d+\s*(?:\/\s*\d+)?\s*(?:pass|通过)/i.test(dualTz);
-      addCheck('dual_tz_measured', dualOk, dualOk ? 'dual-TZ counts present' : 'dual-TZ sections lack measured counts', 'RELEASE_NOTES_SECTION_MISSING');
+      addCheck(
+        'dual_tz_measured',
+        dualOk,
+        dualOk ? 'dual-TZ counts present' : 'dual-TZ sections lack measured counts',
+        'RELEASE_NOTES_SECTION_MISSING',
+      );
       const manifest = sectionBetween(notesText, '## Tarball manifest', contract.notesHeadings) ?? '';
       const manifestOk =
         manifest.includes(`agent-lark-ui-${version}.tgz`) &&
@@ -349,7 +382,12 @@ export async function runReleaseDocs({
         /sha512-/i.test(manifest) &&
         /packed/i.test(manifest) &&
         /unpacked/i.test(manifest);
-      addCheck('tarball_manifest_measured', manifestOk, manifestOk ? 'tarball metadata recorded' : 'tarball manifest lacks filename/SHA-256/integrity/sizes', 'RELEASE_NOTES_SECTION_MISSING');
+      addCheck(
+        'tarball_manifest_measured',
+        manifestOk,
+        manifestOk ? 'tarball metadata recorded' : 'tarball manifest lacks filename/SHA-256/integrity/sizes',
+        'RELEASE_NOTES_SECTION_MISSING',
+      );
     }
   }
 
@@ -387,13 +425,21 @@ export async function runReleaseDocs({
     addCheck(
       'release_process_preflight_rollback',
       preflightOk,
-      preflightOk ? 'pre-flight, post-publish, and rollback tokens present' : 'required pre-flight/post-publish/rollback content missing',
+      preflightOk
+        ? 'pre-flight, post-publish, and rollback tokens present'
+        : 'required pre-flight/post-publish/rollback content missing',
       'RELEASE_PROCESS_SECTION_MISSING',
     );
     const scope = sectionBetween(processText, processContract.scopeHeading, processContract.headings) ?? '';
     if (processContract.scopeKind === 'deferred') {
-      const scopeOk = /deferred/i.test(scope) && /INB-001/.test(scope) && /INB-002/.test(scope) && /INB-003/.test(scope);
-      addCheck('release_process_wave36_deferral', scopeOk, scopeOk ? 'Wave 3.6 deferral recorded' : 'Wave 3.6 deferral statement incomplete', 'RELEASE_PROCESS_SECTION_MISSING');
+      const scopeOk =
+        /deferred/i.test(scope) && /INB-001/.test(scope) && /INB-002/.test(scope) && /INB-003/.test(scope);
+      addCheck(
+        'release_process_wave36_deferral',
+        scopeOk,
+        scopeOk ? 'Wave 3.6 deferral recorded' : 'Wave 3.6 deferral statement incomplete',
+        'RELEASE_PROCESS_SECTION_MISSING',
+      );
     } else {
       const shippedOk =
         /\bships\b|\bshipped\b/i.test(scope) &&
@@ -421,7 +467,9 @@ export async function runReleaseDocs({
     addCheck(
       'release_process_packed',
       packedEntry,
-      packedEntry ? 'docs/release-process.md included in pack manifest' : `pack manifest missing entry (packOk=${packResult.ok}${packResult.error ? `: ${packResult.error}` : ''})`,
+      packedEntry
+        ? 'docs/release-process.md included in pack manifest'
+        : `pack manifest missing entry (packOk=${packResult.ok}${packResult.error ? `: ${packResult.error}` : ''})`,
       'RELEASE_PROCESS_SECTION_MISSING',
     );
   }

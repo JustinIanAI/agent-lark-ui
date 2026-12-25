@@ -44,7 +44,7 @@ test('built-in template names and global registry expose eight built-ins', () =>
     'tech-decision',
   ]);
 
-  for (const [name, moduleTemplate, version] of [
+  for (const [name, moduleTemplate, version] of /** @type {any[]} */ ([
     ['pr-review', prReviewTemplate, undefined],
     ['contract-change', contractChangeTemplate, '1.0'],
     ['tech-decision', techDecisionTemplate, '1.0'],
@@ -53,7 +53,7 @@ test('built-in template names and global registry expose eight built-ins', () =>
     ['risk-authorization', riskAuthorizationTemplate, '1.0'],
     ['info-request', infoRequestTemplate, '1.0'],
     ['resource-coordination', resourceCoordinationTemplate, '1.0'],
-  ]) {
+  ])) {
     const template = getTemplate(name);
     assert.ok(template);
     assert.equal(template.name, name);
@@ -66,7 +66,7 @@ test('built-in template names and global registry expose eight built-ins', () =>
     assert.notEqual(template.getSchema, moduleTemplate.getSchema);
   }
   assert.equal(getTemplate('missing-template'), null);
-  assert.equal(getTemplate(123), null);
+  assert.equal(getTemplate(/** @type {any} */ (123)), null);
 });
 
 test('built-in schemas are available through registry and direct helpers', () => {
@@ -104,40 +104,34 @@ test('registerTemplate duplicate name conflict and invalid definitions', () => {
   for (const name of BUILTIN_TEMPLATE_NAMES) {
     assert.throws(
       () => registerTemplate({ name, compile: () => ({ ok: true }) }),
-      (error) => {
-        assert.ok(error instanceof TemplateRegistryError);
-        assert.equal(error.name, 'TemplateRegistryError');
-        assert.equal(error.code, 'TEMPLATE_NAME_CONFLICT');
-        assert.match(error.message, /already registered/);
-        return true;
-      },
+      /** @type {(error: any) => any} */ (
+        (error) => {
+          assert.ok(error instanceof TemplateRegistryError);
+          assert.equal(error.name, 'TemplateRegistryError');
+          assert.equal(error.code, 'TEMPLATE_NAME_CONFLICT');
+          assert.match(error.message, /already registered/);
+          return true;
+        }
+      ),
     );
   }
 
-  assert.throws(
-    () => registerTemplate({ name: 'Bad Name', compile: () => ({ ok: true }) }),
-    TemplateRegistryError,
-  );
+  assert.throws(() => registerTemplate({ name: 'Bad Name', compile: () => ({ ok: true }) }), TemplateRegistryError);
   assert.throws(() => registerTemplate({ name: 'no-compile' }), TemplateRegistryError);
   assert.throws(
     () => registerTemplate({ name: 'bad-validate', compile: () => {}, validate: 1 }),
     TemplateRegistryError,
   );
+  assert.throws(() => registerTemplate({ name: 'bad-schema', compile: () => {}, getSchema: 1 }), TemplateRegistryError);
   assert.throws(
-    () => registerTemplate({ name: 'bad-schema', compile: () => {}, getSchema: 1 }),
-    TemplateRegistryError,
-  );
-  assert.throws(
+    // biome-ignore lint/suspicious/noSparseArray: intentional sparse array test fixture
     () => registerTemplate({ name: 'sparse', compile: () => {}, list: [1, , 3] }),
     /sparse/,
   );
   const sparse = { name: 'sparse2', compile: () => {} };
   sparse.arr = new Array(2);
   assert.throws(() => registerTemplate(sparse), /sparse/);
-  assert.throws(
-    () => registerTemplate({ name: 'forbidden', compile: () => {}, ['__proto__']: {} }),
-    /forbidden/i,
-  );
+  assert.throws(() => registerTemplate({ name: 'forbidden', compile: () => {}, ['__proto__']: {} }), /forbidden/i);
 });
 
 test('programmatic custom template is compiled and post-sanitized fail-closed', () => {
@@ -247,11 +241,7 @@ test('programmatic custom template is compiled and post-sanitized fail-closed', 
   assert.equal(failCard.code, 'TEMPLATE_COMPILE_ERROR');
   assert.equal(failCard.errors[0].code, 'SANITIZED_BOUNDS_ERROR');
 
-  const thrown = compileTemplate(
-    'registry-test-custom',
-    { throwSecret: secret },
-    { secrets: [secret] },
-  );
+  const thrown = compileTemplate('registry-test-custom', { throwSecret: secret }, { secrets: [secret] });
   assert.equal(thrown.ok, false);
   assert.equal(thrown.code, 'TEMPLATE_COMPILE_ERROR');
   assert.equal(JSON.stringify(thrown).includes(secret), false);
@@ -412,13 +402,15 @@ test('createTemplateCatalog collision checks and snapshot behavior', () => {
   for (const name of ['contract-change', 'pr-review', 'registry-test-custom']) {
     assert.throws(
       () => createTemplateCatalog({ external: [externalTemplate(name)] }),
-      (error) => {
-        assert.ok(error instanceof TemplateRegistryError);
-        assert.equal(error.code, 'TEMPLATE_NAME_CONFLICT');
-        assert.equal(error.errors[0].field, 'external[0].name');
-        assert.equal(error.errors[0].code, 'TEMPLATE_NAME_CONFLICT');
-        return true;
-      },
+      /** @type {(error: any) => any} */ (
+        (error) => {
+          assert.ok(error instanceof TemplateRegistryError);
+          assert.equal(error.code, 'TEMPLATE_NAME_CONFLICT');
+          assert.equal(error.errors[0].field, 'external[0].name');
+          assert.equal(error.errors[0].code, 'TEMPLATE_NAME_CONFLICT');
+          return true;
+        }
+      ),
     );
   }
 
@@ -427,30 +419,20 @@ test('createTemplateCatalog collision checks and snapshot behavior', () => {
       createTemplateCatalog({
         external: [externalTemplate('registry-test-dup'), externalTemplate('registry-test-dup')],
       }),
-    (error) => {
-      assert.equal(error.code, 'TEMPLATE_NAME_CONFLICT');
-      assert.equal(error.errors[0].field, 'external[1].name');
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.equal(error.code, 'TEMPLATE_NAME_CONFLICT');
+        assert.equal(error.errors[0].field, 'external[1].name');
+        return true;
+      }
+    ),
   );
-  assert.throws(
-    () => createTemplateCatalog({ external: 'not-array' }),
-    TemplateRegistryError,
-  );
-  assert.throws(
-    () => createTemplateCatalog({ external: [{ name: 'Bad', compile: () => {} }] }),
-    TemplateRegistryError,
-  );
-  assert.throws(
-    () => createTemplateCatalog({ external: [{ name: 'no-compile' }] }),
-    TemplateRegistryError,
-  );
+  assert.throws(() => createTemplateCatalog({ external: /** @type {any} */ ('not-array') }), TemplateRegistryError);
+  assert.throws(() => createTemplateCatalog({ external: [{ name: 'Bad', compile: () => {} }] }), TemplateRegistryError);
+  assert.throws(() => createTemplateCatalog({ external: [{ name: 'no-compile' }] }), TemplateRegistryError);
   const sparseExternal = [externalTemplate('sparse-ext')];
   delete sparseExternal[0];
-  assert.throws(
-    () => createTemplateCatalog({ external: sparseExternal }),
-    /sparse/i,
-  );
+  assert.throws(() => createTemplateCatalog({ external: sparseExternal }), /sparse/i);
 
   const snapshot = createTemplateCatalog();
   registerTemplate({
@@ -461,8 +443,5 @@ test('createTemplateCatalog collision checks and snapshot behavior', () => {
   assert.equal(snapshot.listTemplates().includes('registry-test-late'), false);
   assert.equal(snapshot.getTemplate('registry-test-late'), null);
   assert.equal(listTemplates().includes('registry-test-late'), true);
-  assert.equal(
-    createTemplateCatalog().listTemplates().includes('registry-test-late'),
-    true,
-  );
+  assert.equal(createTemplateCatalog().listTemplates().includes('registry-test-late'), true);
 });

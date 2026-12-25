@@ -7,10 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { BLOCKS_SCHEMA } from '../src/blocks.mjs';
 import { getTemplate } from '../src/index.mjs';
 
-const ROOT = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '..',
-);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 test('Skill index is minimal progressive disclosure and references match runtime sources', () => {
   const skillPath = path.join(ROOT, 'skills', 'agent-lark-ui', 'SKILL.md');
@@ -52,22 +49,10 @@ test('Skill index is minimal progressive disclosure and references match runtime
   }
 
   const prReviewDisk = JSON.parse(
-    fs.readFileSync(
-      path.join(ROOT, 'skills', 'agent-lark-ui', 'references', 'pr-review.json'),
-      'utf8',
-    ),
+    fs.readFileSync(path.join(ROOT, 'skills', 'agent-lark-ui', 'references', 'pr-review.json'), 'utf8'),
   );
   const blocksDisk = JSON.parse(
-    fs.readFileSync(
-      path.join(
-        ROOT,
-        'skills',
-        'agent-lark-ui',
-        'references',
-        'blocks-schema.json',
-      ),
-      'utf8',
-    ),
+    fs.readFileSync(path.join(ROOT, 'skills', 'agent-lark-ui', 'references', 'blocks-schema.json'), 'utf8'),
   );
 
   assert.deepEqual(prReviewDisk, getTemplate('pr-review').getSchema());
@@ -82,13 +67,7 @@ test('Skill index is minimal progressive disclosure and references match runtime
     'risk-authorization',
     'info-request',
   ]) {
-    const filePath = path.join(
-      ROOT,
-      'skills',
-      'agent-lark-ui',
-      'references',
-      `${name}.json`,
-    );
+    const filePath = path.join(ROOT, 'skills', 'agent-lark-ui', 'references', `${name}.json`);
     const raw = fs.readFileSync(filePath, 'utf8');
     assert.equal(raw.endsWith('\n'), true, `${name}.json must end with newline`);
     const disk = JSON.parse(raw);
@@ -100,8 +79,5 @@ test('Skill index is minimal progressive disclosure and references match runtime
     'utf8',
   );
   assert.equal(prReviewRaw.endsWith('\n'), true);
-  assert.equal(
-    prReviewRaw,
-    `${JSON.stringify(getTemplate('pr-review').getSchema(), null, 2)}\n`,
-  );
+  assert.equal(prReviewRaw, `${JSON.stringify(getTemplate('pr-review').getSchema(), null, 2)}\n`);
 });

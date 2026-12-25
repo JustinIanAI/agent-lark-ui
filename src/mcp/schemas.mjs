@@ -2,6 +2,7 @@
  * Static JSON Schemas and tool descriptors for the local MCP server.
  */
 
+import { LAYOUT_HINTS } from '../decision-send-service.mjs';
 import {
   WAIT_FOR_DECISION_DEFAULT_POLL_INTERVAL_MS,
   WAIT_FOR_DECISION_DEFAULT_TIMEOUT_MS,
@@ -17,7 +18,7 @@ export const EMPTY_ARGUMENTS_SCHEMA = Object.freeze({
 });
 
 // Slice 2 (REQ-CU-012): closed layout enum shared with the composer.
-export const LAYOUT_HINTS = Object.freeze(['compact', 'executive', 'detailed']);
+export { LAYOUT_HINTS };
 
 const RUNTIME_ROOT_CONTAINMENT_NOTE =
   'Must stay within the server-allowed runtime root (dirname of the configured store path, AGENT_HITL_STORE / FEISHU_HITL_STORE, or <cwd>/.runtime); path traversal, symlinks escaping the root, and non-regular files fail closed with INVALID_TOOL_ARGUMENTS.';

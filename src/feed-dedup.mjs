@@ -143,6 +143,20 @@ export function createFeedDedup({
     return entries;
   }
 
+  function parseFirstValidRevision(items, parser) {
+    for (const item of items) {
+      const file = path.join(storeDir, item.name);
+      const read = readText(file);
+      if (read.quarantined || read.text === null) continue;
+      try {
+        return parser(read.text, file);
+      } catch {
+        // corrupt revision: fall back to next lower revision
+      }
+    }
+    return null;
+  }
+
   function parseVersionedEnvelope(text, file, label, hashField) {
     let parsed;
     try {
@@ -184,23 +198,20 @@ export function createFeedDedup({
     return parseVersionedEnvelope(text, file, 'Feed chat file', 'chat_hash');
   }
 
-  function readChatRevisions(chat) {
-    if (!storeDir) return [];
+  function highestChatRevision(chat, dirNames = null) {
     const chatHash = chatHashOf(chat);
-    const items =
-      groupRevisionFiles(readDirNames(), FEED_CHAT_RE, { filterKey: (k) => k === chatHash }).get(chatHash) ?? [];
-    return parseRevisionItems(items, parseChatEnvelope);
-  }
-
-  function highestChatRevision(chat) {
     if (!storeDir) {
-      const memory = memoryChatWindows.get(chatHashOf(chat));
+      const memory = memoryChatWindows.get(chatHash);
       return memory ? { revision: memory.revision, entry: memory.entry } : { revision: 0, entry: null };
     }
-    const entries = readChatRevisions(chat);
-    return entries.length
-      ? { revision: entries[entries.length - 1].revision, entry: entries[entries.length - 1] }
-      : { revision: 0, entry: null };
+    const names = dirNames ?? readDirNames();
+    const items =
+      groupRevisionFiles(names, FEED_CHAT_RE, {
+        filterKey: (k) => k === chatHash,
+        sortOrder: 'desc',
+      }).get(chatHash) ?? [];
+    const entry = parseFirstValidRevision(items, parseChatEnvelope);
+    return entry ? { revision: entry.revision, entry } : { revision: 0, entry: null };
   }
 
   function buildChatEnvelope(chatHash, revision, { chatId, window, type = 'chat' }) {
@@ -224,16 +235,16 @@ export function createFeedDedup({
    * winner either already counted this key (we won the race) or holds a full
    * window (we coalesce). Bounded retries reconcile against the winning revision.
    */
-  function reserveChatWindow(chat, canonicalKey, atMs, subjectId) {
+  function reserveChatWindow(chat, canonicalKey, atMs, subjectId, dirNames = null) {
     const chatHash = chatHashOf(chat);
     const liveWindow = [];
-    const current = highestChatRevision(chat);
+    const current = highestChatRevision(chat, dirNames);
     const window = current.entry?.window ?? [];
     for (const item of window) {
       if (Date.parse(item.at) > atMs - burstWindowMs) liveWindow.push(item);
     }
     if (liveWindow.length >= burstCapPerWindow) {
-      return { allowed: false, reason: 'burst_cap_exceeded' };
+      return { allowed: false, reason: 'burst_cap_exceeded', count: liveWindow.length };
     }
     const candidate = buildChatEnvelope(chatHash, (current.revision || 0) + 1, {
       chatId: chat,
@@ -246,8 +257,9 @@ export function createFeedDedup({
     if (published.ok) {
       return { allowed: true, revision: published.revision };
     }
-    // CAS conflict: reconcile against the winning revision (bounded).
-    const winner = highestChatRevision(chat);
+    // CAS conflict: refresh directory listing and reconcile against the winning revision (bounded).
+    const freshNames = storeDir ? readDirNames() : null;
+    const winner = highestChatRevision(chat, freshNames);
     const winnerWindow = winner.entry?.window ?? [];
     const liveWinner = winnerWindow.filter((item) => Date.parse(item.at) > atMs - burstWindowMs);
     for (const item of liveWinner) {
@@ -256,9 +268,9 @@ export function createFeedDedup({
       }
     }
     if (liveWinner.length >= burstCapPerWindow) {
-      return { allowed: false, reason: 'burst_cap_exceeded' };
+      return { allowed: false, reason: 'burst_cap_exceeded', count: liveWinner.length };
     }
-    return reserveChatWindow(chat, canonicalKey, atMs, subjectId);
+    return reserveChatWindow(chat, canonicalKey, atMs, subjectId, freshNames);
   }
 
   function publishChat(envelope) {
@@ -316,24 +328,27 @@ export function createFeedDedup({
     };
   }
 
-  function readRevisions(canonicalKey, preGroupedItems = null) {
+  function readRevisions(canonicalKey) {
     if (!storeDir) return [];
     const items =
-      preGroupedItems ??
       groupRevisionFiles(readDirNames(), FEED_ENTRY_RE, { filterKey: (k) => k === canonicalKey }).get(canonicalKey) ??
       [];
     return parseRevisionItems(items, parseEnvelope);
   }
 
-  function highestRevision(canonicalKey) {
+  function highestRevision(canonicalKey, dirNames = null) {
     if (!storeDir) {
       const memory = memoryWindows.get(canonicalKey);
       return memory ? { revision: memory.revision, entry: memory.entry } : { revision: 0, entry: null };
     }
-    const entries = readRevisions(canonicalKey);
-    return entries.length
-      ? { revision: entries[entries.length - 1].revision, entry: entries[entries.length - 1] }
-      : { revision: 0, entry: null };
+    const names = dirNames ?? readDirNames();
+    const items =
+      groupRevisionFiles(names, FEED_ENTRY_RE, {
+        filterKey: (k) => k === canonicalKey,
+        sortOrder: 'desc',
+      }).get(canonicalKey) ?? [];
+    const entry = parseFirstValidRevision(items, parseEnvelope);
+    return entry ? { revision: entry.revision, entry } : { revision: 0, entry: null };
   }
 
   function buildEnvelope(canonicalKey, revision, { chatId, lastSentAt, window, type = 'entry' }) {
@@ -379,8 +394,10 @@ export function createFeedDedup({
     const atMs = Date.parse(at ?? clock());
 
     // 3. Cooldown (read-only reporting; the atomic reservation below is the
-    // authority).
-    const current = highestRevision(canonicalKey);
+    // authority). Reuse one directory listing across key lookup, chat lookup,
+    // and orphan temp sweep; CAS retries refresh the listing.
+    const dirNames = storeDir ? readDirNames() : null;
+    const current = highestRevision(canonicalKey, dirNames);
     const live = current.entry?.window?.filter((item) => Date.parse(item.at) > atMs - burstWindowMs) ?? [];
     const lastSent = live.length ? Math.max(...live.map((item) => Date.parse(item.at))) : null;
 
@@ -398,13 +415,12 @@ export function createFeedDedup({
     // pass the burst cap with different keys. A non-allowed reservation
     // (full chat window, or our key already reserved by a racing winner)
     // coalesces; an allowed reservation then publishes the key envelope.
-    const preScan = /** @type {{ count: number, names: string[] | null }} */ (countChatWideSends(chat, atMs, true));
-    const reservation = reserveChatWindow(chat, canonicalKey, atMs, subjectId);
+    const reservation = reserveChatWindow(chat, canonicalKey, atMs, subjectId, dirNames);
     if (!reservation.allowed) {
       return {
         action: 'coalesce',
         reason: 'burst_cap_exceeded',
-        suppressed_count: Math.max(preScan.count, 1),
+        suppressed_count: Math.max(reservation.count ?? 0, 1),
         next_allowed_at: isoNow(atMs + cooldownMs),
       };
     }
@@ -422,8 +438,8 @@ export function createFeedDedup({
       // last_sent_at now enforces our cooldown, so this terminates).
       return decide({ chatId, dedupKey, priority, urgency, subjectId, eventType, at });
     }
-    if (storeDir && preScan.names) {
-      sweepOrphanTemps(storeDir, preScan.names, {
+    if (storeDir && dirNames) {
+      sweepOrphanTemps(storeDir, dirNames, {
         prefixes: [TMP_FILE_PREFIX, CHAT_TMP_PREFIX],
         nowMs: atMs,
         maxAgeMs: DEFAULT_ORPHAN_TMP_MAX_AGE_MS,
@@ -435,36 +451,6 @@ export function createFeedDedup({
       suppressed_count: 0,
       next_allowed_at: null,
     };
-  }
-
-  /**
-   * Chat-wide send count within burstWindowMs (excluding priority-bypassed
-   * sends, which never consume budget): single-pass directory scan across
-   * all keys of THIS chat.
-   */
-  function countChatWideSends(chat, atMs, withNames = false) {
-    if (!storeDir) {
-      let count = 0;
-      for (const memory of memoryWindows.values()) {
-        if (memory.entry.chat_id !== chat) continue;
-        const window = memory.entry.window ?? [];
-        for (const item of window) {
-          if (Date.parse(item.at) > atMs - burstWindowMs) count += 1;
-        }
-      }
-      return withNames ? { count, names: null } : count;
-    }
-    const names = readDirNames();
-    let count = 0;
-    for (const [key, items] of groupRevisionFiles(names, FEED_ENTRY_RE).entries()) {
-      const entries = readRevisions(key, items);
-      const newest = entries[entries.length - 1];
-      if (!newest || newest.chat_id !== chat) continue;
-      for (const item of newest.window ?? []) {
-        if (Date.parse(item.at) > atMs - burstWindowMs) count += 1;
-      }
-    }
-    return withNames ? { count, names } : count;
   }
 
   /**
@@ -483,11 +469,11 @@ export function createFeedDedup({
     });
     let compacted = 0;
     for (const [key, items] of groupRevisionFiles(names, FEED_ENTRY_RE).entries()) {
+      if (items.length < FEED_COMPACT_AFTER_REVISIONS) continue;
       const highest = items[items.length - 1];
       const entry = parseRevisionItems([highest], parseEnvelope)[0];
       if (!entry) continue;
       if (entry.type === 'snapshot') continue;
-      if (items.length < FEED_COMPACT_AFTER_REVISIONS) continue;
       // Snapshot FIRST (linkSync CAS), then unlink the old revisions.
       const snapshot = buildEnvelope(key, highest.revision + 1, {
         chatId: entry.chat_id,
@@ -496,6 +482,23 @@ export function createFeedDedup({
         type: 'snapshot',
       });
       const published = publish(highest.revision + 1, snapshot);
+      if (!published.ok) continue;
+      for (const item of items) unlinkBestEffort(path.join(storeDir, item.name));
+      compacted += 1;
+    }
+    for (const [chatHash, items] of groupRevisionFiles(names, FEED_CHAT_RE).entries()) {
+      if (items.length < FEED_COMPACT_AFTER_REVISIONS) continue;
+      const highest = items[items.length - 1];
+      const entry = parseRevisionItems([highest], parseChatEnvelope)[0];
+      if (!entry) continue;
+      if (entry.type === 'chat_snapshot') continue;
+      // Snapshot FIRST (linkSync CAS), then unlink the old revisions.
+      const snapshot = buildChatEnvelope(chatHash, highest.revision + 1, {
+        chatId: entry.chat_id,
+        window: entry.window ?? [],
+        type: 'chat_snapshot',
+      });
+      const published = publishChat(snapshot);
       if (!published.ok) continue;
       for (const item of items) unlinkBestEffort(path.join(storeDir, item.name));
       compacted += 1;

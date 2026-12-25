@@ -8,7 +8,7 @@
  *     `INVALID_TEMPLATE_INPUT` diagnostic structure generation
  *   - the standard sync & async compilation lifecycle: input redaction and
  *     sanitization, `layoutHint` validation, sync/async surface composition
- *     (`composeDecisionSurface` / `composeBlockSurface`), invoking subclass
+ *     (`composeBlockSurfaceSync` / `composeBlockSurface`), invoking subclass
  *     `buildContentBlocks` for semantic `blocks[]` IR, Card 2.0 building and
  *     `fitsCardBudget` checking, and outward `sanitizeTemplatePayload`
  *   - common envelope JSON Schema composition (`buildEnvelopeJsonSchema`) and
@@ -22,14 +22,7 @@ import { fitsCardBudget, measureCardBudget } from '../card-budget.mjs';
 import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
 import { sanitizeL4Warnings } from '../l4-pipeline.mjs';
 import { validateDecisionRequest } from '../hitl-protocol.mjs';
-import {
-  ComposerError,
-  LAYOUT_HINTS,
-  composeBlockSurface,
-  composeBlockSurfaceSync,
-  composeDecisionSurface,
-  composeDecisionSurfaceSync,
-} from '../ui-composer.mjs';
+import { ComposerError, LAYOUT_HINTS, composeBlockSurface, composeBlockSurfaceSync } from '../ui-composer.mjs';
 import {
   normalizeTemplateSecrets,
   sanitizeProtocolDiagnostic,
@@ -289,7 +282,6 @@ export class BaseDecisionTemplate {
     this.sanitizeInputKeys = config.sanitizeInputKeys ?? false;
     this.sourceBotCheckOwnProperty = config.sourceBotCheckOwnProperty ?? true;
     this.optionsErrorsAsMissing = config.optionsErrorsAsMissing ?? false;
-    this.useDecisionSurfaceComposer = config.useDecisionSurfaceComposer ?? false;
     this.tableErrorField = config.tableErrorField ?? null;
     this.tableErrorValueLabel = config.tableErrorValueLabel ?? null;
     this.jsonSchema = config.jsonSchema ?? null;
@@ -369,9 +361,10 @@ export class BaseDecisionTemplate {
    * automatically if absent).
    *
    * @param {object} _prepared
+   * @param {{ profile?: object, layoutHint?: string }} [_options]
    * @returns {object[]}
    */
-  buildContentBlocks(_prepared) {
+  buildContentBlocks(_prepared, _options) {
     throw new Error(`${this.constructor.name} must implement buildContentBlocks(prepared).`);
   }
 
@@ -839,10 +832,14 @@ export class BaseDecisionTemplate {
    * append the trailing `actions` block if not already included.
    *
    * @param {object} prepared
+   * @param {{ activeProfile?: object, layoutHint?: string }} [options]
    * @returns {object[]}
    */
-  _assembleBlocks(prepared) {
-    const contentBlocks = this.buildContentBlocks(prepared);
+  _assembleBlocks(prepared, { activeProfile = FEISHU_CARD_V2_PROFILE, layoutHint = 'detailed' } = {}) {
+    const contentBlocks = this.buildContentBlocks(prepared, {
+      profile: activeProfile,
+      layoutHint,
+    });
     if (!Array.isArray(contentBlocks)) {
       throw new TypeError('buildContentBlocks() must return an array of blocks.');
     }
@@ -1036,27 +1033,7 @@ export class BaseDecisionTemplate {
    * @returns {{ ok: true, blocks: object[] } | { ok: false, error: object }}
    */
   _composeBlocksSync(prepared, { activeProfile, layoutHint, secrets }) {
-    if (this.useDecisionSurfaceComposer) {
-      const blocks = composeDecisionSurfaceSync(prepared, {
-        profile: activeProfile,
-        layoutHint,
-      }).blocks;
-      if (blocks.length > MAX_BLOCKS) {
-        return {
-          ok: false,
-          error: compileError(
-            this.name,
-            secrets,
-            `compiled card exceeds the maximum of ${MAX_BLOCKS} blocks`,
-            'MAX_BLOCKS_EXCEEDED',
-            '$',
-            { redactTemplate: this.redactTemplate },
-          ),
-        };
-      }
-      return { ok: true, blocks };
-    }
-    const rawBlocks = this._assembleBlocks(prepared);
+    const rawBlocks = this._assembleBlocks(prepared, { activeProfile, layoutHint });
     if (rawBlocks.length > MAX_BLOCKS) {
       return {
         ok: false,
@@ -1111,26 +1088,21 @@ export class BaseDecisionTemplate {
       adapter,
       ...(composerTimeoutMs !== undefined ? { timeoutMs: composerTimeoutMs } : {}),
     };
-    let composed;
-    if (this.useDecisionSurfaceComposer) {
-      composed = await composeDecisionSurface(prepared, composeOpts);
-    } else {
-      const rawBlocks = this._assembleBlocks(prepared);
-      if (rawBlocks.length > MAX_BLOCKS) {
-        return {
-          ok: false,
-          error: compileError(
-            this.name,
-            secrets,
-            `compiled card exceeds the maximum of ${MAX_BLOCKS} blocks`,
-            'MAX_BLOCKS_EXCEEDED',
-            '$',
-            { redactTemplate: this.redactTemplate },
-          ),
-        };
-      }
-      composed = await composeBlockSurface(rawBlocks, composeOpts);
+    const rawBlocks = this._assembleBlocks(prepared, { activeProfile, layoutHint });
+    if (rawBlocks.length > MAX_BLOCKS) {
+      return {
+        ok: false,
+        error: compileError(
+          this.name,
+          secrets,
+          `compiled card exceeds the maximum of ${MAX_BLOCKS} blocks`,
+          'MAX_BLOCKS_EXCEEDED',
+          '$',
+          { redactTemplate: this.redactTemplate },
+        ),
+      };
     }
+    const composed = await composeBlockSurface(rawBlocks, composeOpts);
     if (composed.warnings.length > 0) {
       guardWarnings.push(...composed.warnings);
     }
@@ -1230,7 +1202,7 @@ export class BaseDecisionTemplate {
 
   /**
    * Asynchronous compilation lifecycle supporting async composer adapters
-   * via `composeDecisionSurface` / `composeBlockSurface` with timeout/fallback.
+   * via `composeBlockSurface` with timeout/fallback.
    *
    * `ComposerError` (e.g. invalid `layoutHint`) rejects the promise; genuine
    * compilation errors degrade to structured `TEMPLATE_COMPILE_ERROR` envelopes.

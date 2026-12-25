@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 import { validateBlocks } from '../src/blocks.mjs';
 import { FEISHU_CARD_V2_PROFILE } from '../src/im-capability.mjs';
-import { composeDecisionSurface, composeDecisionSurfaceSync } from '../src/ui-composer.mjs';
+import { composeDecisionSurface, composeDecisionSurfaceSync } from '../src/index.mjs';
 
 const modulePath = fileURLToPath(new URL('../src/ui-composer.mjs', import.meta.url));
 

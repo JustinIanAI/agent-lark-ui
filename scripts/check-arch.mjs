@@ -85,6 +85,15 @@ const FORBIDDEN_EDGES = [
       'MCP handlers must resolve channels via ctx / createChannelRegistry, not import src/sdk.mjs or src/channels/feishu.mjs directly',
   },
   {
+    from: (rel) =>
+      rel === 'src/ui-composer.mjs' ||
+      rel === 'src/blocks.mjs' ||
+      rel === 'src/review-blocks.mjs' ||
+      rel === 'src/blocks-guarded.mjs',
+    to: (rel) => rel.startsWith('src/templates/'),
+    reason: 'Card rendering primitives (src/ui-composer.mjs, src/blocks.mjs) must not import from src/templates/*',
+  },
+  {
     from: (rel) => rel.startsWith('src/internal/'),
     to: (rel) => rel.startsWith('src/'),
     reason: 'src/internal/* modules must remain zero-dependency leaves with no internal src/ imports',

@@ -219,9 +219,11 @@ export function buildEnvelopeJsonSchema(spec) {
   });
 }
 
-function resolveActiveProfile(ctx) {
-  if (ctx.capabilityProfile !== undefined) return ctx.capabilityProfile;
-  if (ctx.profile !== undefined) return ctx.profile;
+export function resolveActiveProfile(ctx) {
+  if (ctx && typeof ctx === 'object') {
+    if (ctx.capabilityProfile !== undefined) return ctx.capabilityProfile;
+    if (ctx.profile !== undefined) return ctx.profile;
+  }
   return FEISHU_CARD_V2_PROFILE;
 }
 

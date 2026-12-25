@@ -11,7 +11,7 @@ import { renderL4Blocks, sanitizeL4Warnings } from '../l4-pipeline.mjs';
 import { normalizeMarkdownForCard } from '../markdown-normalize.mjs';
 import { headerTemplateFor } from '../hitl-card.mjs';
 import { DECISION_KINDS, validateDecisionRequest } from '../hitl-protocol.mjs';
-import { buildEnvelopeJsonSchema } from './base-template.mjs';
+import { buildEnvelopeJsonSchema, resolveActiveProfile } from './base-template.mjs';
 import {
   normalizeTemplateSecrets,
   sanitizeProtocolDiagnostic,
@@ -21,14 +21,16 @@ import {
 } from './sanitize.mjs';
 import {
   TemplateValidationError,
+  compileError,
   contextSecrets,
   deepFreeze,
   errorEntry,
-  isDenseArray as sharedIsDenseArray,
+  isDenseArray,
   isPlainObject,
-  missingEntry as sharedMissingEntry,
+  missingEntry,
   normalizeMultiline,
-  protocolHint as sharedProtocolHint,
+  protocolHint,
+  scanForbiddenKeys,
   truncateText,
 } from './shared.mjs';
 
@@ -100,7 +102,6 @@ export const RESERVED_FIELD_NAMES = Object.freeze([
   'subject_revision',
 ]);
 
-const FORBIDDEN_KEY_SET = new Set(FORBIDDEN_KEYS);
 const RESERVED_FIELD_SET = new Set(RESERVED_FIELD_NAMES);
 const DECLARED_FIELD_TYPES = Object.freeze(['string', 'string_list']);
 const BLOCK_TYPES = Object.freeze([
@@ -159,7 +160,6 @@ const TEMPLATE_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z._-]{0,31}$/;
 const FIELD_NAME_RE = /^[a-z][a-z0-9_]{0,39}$/;
 const PLACEHOLDER_NAME_RE = /^[a-z][a-z0-9_]{0,39}$/;
-const SAFE_PATH_SEGMENT_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
 const IMG_KEY_RE = /^img_[A-Za-z0-9._-]{1,252}$/;
 const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
@@ -202,33 +202,14 @@ function readArraySlot(array, index) {
   return { present: true, value: desc.value };
 }
 
-function isDenseArray(array) {
-  return sharedIsDenseArray(array, { rejectAccessors: true });
-}
-
 function compareStrings(left, right) {
   if (left < right) return -1;
   if (left > right) return 1;
   return 0;
 }
 
-function childPathSafe(base, key) {
-  if (typeof key === 'string' && SAFE_PATH_SEGMENT_RE.test(key)) return `${base}.${key}`;
-  return `${base}.[?]`;
-}
-
 function containsPlaceholder(value) {
   return typeof value === 'string' && (value.includes('{{') || value.includes('}}'));
-}
-
-function deepClone(value) {
-  if (value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map((item) => deepClone(item));
-  const clone = {};
-  for (const key of Object.keys(value)) {
-    clone[key] = deepClone(value[key]);
-  }
-  return clone;
 }
 
 const issue = errorEntry;
@@ -268,40 +249,6 @@ function safeRawTemplateName(raw) {
   if (!desc || !Object.hasOwn(desc, 'value')) return null;
   if (typeof desc.value !== 'string' || !TEMPLATE_NAME_RE.test(desc.value)) return null;
   return desc.value;
-}
-
-function scanForbiddenDeclaration(value, path, errors, seen, depth) {
-  if (value === null || typeof value !== 'object') return;
-  if (depth > 64 || seen.has(value)) return;
-  seen.add(value);
-  if (Array.isArray(value)) {
-    for (let index = 0; index < value.length; index += 1) {
-      const desc = Object.getOwnPropertyDescriptor(value, String(index));
-      if (!desc || !Object.hasOwn(desc, 'value')) continue;
-      scanForbiddenDeclaration(desc.value, `${path}[${index}]`, errors, seen, depth + 1);
-    }
-    seen.delete(value);
-    return;
-  }
-  let names;
-  try {
-    names = Object.getOwnPropertyNames(value);
-  } catch {
-    seen.delete(value);
-    return;
-  }
-  for (const name of names) {
-    if (FORBIDDEN_KEY_SET.has(name)) {
-      errors.push(
-        issue(path, 'FORBIDDEN_KEY', 'contains a forbidden key', 'Remove forbidden keys from template declarations.'),
-      );
-      continue;
-    }
-    const desc = Object.getOwnPropertyDescriptor(value, name);
-    if (!desc || !Object.hasOwn(desc, 'value')) continue;
-    scanForbiddenDeclaration(desc.value, childPathSafe(path, name), errors, seen, depth + 1);
-  }
-  seen.delete(value);
 }
 
 function scrubStaticSingleLine(value, field, errors, secrets, max, min) {
@@ -476,14 +423,10 @@ function sanitizeOptionsClone(options, secrets) {
   });
 }
 
-function protocolHint(field) {
-  if (field === 'options') {
-    return 'Provide static options with unique ids and valid styles for this template kind.';
-  }
-  return sharedProtocolHint(field, {
-    allowInputHint: 'Use a boolean allow_input value.',
-  });
-}
+const EXTERNAL_PROTOCOL_HINT_OPTS = Object.freeze({
+  allowInputHint: 'Use a boolean allow_input value.',
+  optionsHint: 'Provide static options with unique ids and valid styles for this template kind.',
+});
 
 function topProtocolField(field) {
   if (typeof field !== 'string' || field.length === 0) return '$';
@@ -511,7 +454,15 @@ function validateExternalDeclaration(rawInput, secrets) {
   }
 
   const forbiddenErrors = [];
-  scanForbiddenDeclaration(rawInput, '$', forbiddenErrors, new WeakSet(), 0);
+  scanForbiddenKeys(rawInput, '$', forbiddenErrors, new WeakSet(), {
+    includeNonEnumerable: true,
+    ownDataOnly: true,
+    maxDepth: 64,
+    safePath: true,
+    why: 'contains a forbidden key',
+    hint: 'Remove forbidden keys from template declarations.',
+    backtrackSeen: true,
+  });
   if (forbiddenErrors.length > 0) {
     return { ok: false, errors: finalizeErrors(forbiddenErrors, secrets) };
   }
@@ -663,7 +614,7 @@ function validateExternalDeclaration(rawInput, secrets) {
         `Provide between 1 and ${MAX_EXTERNAL_FIELDS} field definitions.`,
       ),
     );
-  } else if (!isDenseArray(fieldsDesc.value)) {
+  } else if (!isDenseArray(fieldsDesc.value, { rejectAccessors: true })) {
     errors.push(
       issue('fields', 'INVALID_TYPE', 'must be a dense array of field definitions', 'Remove empty array slots.'),
     );
@@ -994,7 +945,7 @@ function validateExternalDeclaration(rawInput, secrets) {
       );
       optionsValid = false;
       optionsStructuralError = true;
-    } else if (!isDenseArray(rawOptions)) {
+    } else if (!isDenseArray(rawOptions, { rejectAccessors: true })) {
       errors.push(issue('options', 'INVALID_OPTION', 'must be a dense array', 'Remove empty array slots.'));
       optionsValid = false;
       optionsStructuralError = true;
@@ -1072,7 +1023,7 @@ function validateExternalDeclaration(rawInput, secrets) {
       for (const entry of probeResult.errors) {
         const diag = sanitizeProtocolDiagnostic(entry);
         const field = diag.field === '$' ? 'options' : diag.field;
-        errors.push(issue(field, 'INVALID_OPTION', diag.why, protocolHint('options')));
+        errors.push(issue(field, 'INVALID_OPTION', diag.why, protocolHint('options', EXTERNAL_PROTOCOL_HINT_OPTS)));
       }
     }
   }
@@ -1095,7 +1046,7 @@ function validateExternalDeclaration(rawInput, secrets) {
         `Provide between 1 and ${MAX_EXTERNAL_BLOCKS} block definitions.`,
       ),
     );
-  } else if (!isDenseArray(blocksDesc.value)) {
+  } else if (!isDenseArray(blocksDesc.value, { rejectAccessors: true })) {
     errors.push(
       issue('blocks', 'INVALID_TYPE', 'must be a dense array of block definitions', 'Remove empty array slots.'),
     );
@@ -1428,7 +1379,7 @@ function validateExternalDeclaration(rawInput, secrets) {
           ...(subject.idTokens !== null ? { id_template: frozenTokens(subject.idTokens) } : {}),
           ...(subject.revisionTokens !== null ? { revision_template: frozenTokens(subject.revisionTokens) } : {}),
         });
-  const frozenExample = deepFreeze(deepClone(minimalExample));
+  const frozenExample = deepFreeze(structuredClone(minimalExample));
 
   const definition = deepFreeze({
     template_schema_version: EXTERNAL_TEMPLATE_SCHEMA_VERSION,
@@ -1467,7 +1418,7 @@ function validateExternalDeclaration(rawInput, secrets) {
         if (entry.markdownTokens) entry.markdownTokens = frozenTokens(entry.markdownTokens);
         if (entry.titleTokens) entry.titleTokens = frozenTokens(entry.titleTokens);
         if (entry.altTokens) entry.altTokens = frozenTokens(entry.altTokens);
-        if (entry.raw) entry.raw = deepClone(entry.raw);
+        if (entry.raw) entry.raw = structuredClone(entry.raw);
         return Object.freeze(entry);
       }),
     ),
@@ -1500,44 +1451,6 @@ function hasValue(value) {
 function fieldHint(field) {
   if (typeof field.hint === 'string' && field.hint.length > 0) return field.hint;
   return `Provide a valid value for "${field.name}".`;
-}
-
-function missingEntry(field, why, hint) {
-  return { ...sharedMissingEntry(field, why, hint), code: 'MISSING_FIELD' };
-}
-
-function scanInputForbidden(value, path, depth, seen, state) {
-  if (value === null || typeof value !== 'object') return;
-  if (depth > MAX_EXTERNAL_INPUT_DEPTH) {
-    state.tooDeep = true;
-    return;
-  }
-  if (state.found || state.tooDeep) return;
-  if (seen.has(value)) return;
-  seen.add(value);
-  let names;
-  try {
-    names = Object.getOwnPropertyNames(value);
-  } catch {
-    seen.delete(value);
-    throw ACCESSOR_SENTINEL;
-  }
-  for (const name of names) {
-    if (Array.isArray(value) && name === 'length') continue;
-    if (FORBIDDEN_KEY_SET.has(name)) {
-      state.found = true;
-      state.path = path;
-      seen.delete(value);
-      return;
-    }
-    const desc = Object.getOwnPropertyDescriptor(value, name);
-    if (!desc) continue;
-    if (!Object.hasOwn(desc, 'value')) continue;
-    const nextPath = Array.isArray(value) ? `${path}[${name}]` : childPathSafe(path, name);
-    scanInputForbidden(desc.value, nextPath, depth + 1, seen, state);
-    if (state.found || state.tooDeep) break;
-  }
-  seen.delete(value);
 }
 
 function rawBudgetExceeded(input, prepared) {
@@ -1900,11 +1813,13 @@ function mapBlockErrorPath(path) {
 function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_PROFILE) {
   if (!isPlainObject(input)) {
     const missing = [
-      missingEntry('request_id', 'template input must be a plain object', HINT_REQUEST_ID_MISSING),
-      missingEntry('source_bot', 'template input must be a plain object', HINT_SOURCE_MISSING),
+      missingEntry('request_id', 'template input must be a plain object', HINT_REQUEST_ID_MISSING, 'MISSING_FIELD'),
+      missingEntry('source_bot', 'template input must be a plain object', HINT_SOURCE_MISSING, 'MISSING_FIELD'),
       ...prepared.fields
         .filter((field) => field.required)
-        .map((field) => missingEntry(field.name, 'template input must be a plain object', fieldHint(field))),
+        .map((field) =>
+          missingEntry(field.name, 'template input must be a plain object', fieldHint(field), 'MISSING_FIELD'),
+        ),
     ];
     return sanitizeEnvelope(
       { ok: false, code: 'MISSING_REQUIRED_EVIDENCE', template: prepared.name, missing },
@@ -1912,8 +1827,15 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
     );
   }
 
-  const forbiddenState = { found: false, tooDeep: false, path: '$' };
-  scanInputForbidden(input, '$', 0, new WeakSet(), forbiddenState);
+  const forbiddenState = scanForbiddenKeys(input, '$', null, new WeakSet(), {
+    includeNonEnumerable: true,
+    ownDataOnly: true,
+    maxDepth: MAX_EXTERNAL_INPUT_DEPTH,
+    safePath: true,
+    stopOnFirst: true,
+    throwOnProxyError: true,
+    backtrackSeen: true,
+  });
   if (forbiddenState.found) {
     return sanitizeEnvelope(
       {
@@ -2012,13 +1934,14 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
   let requestId = null;
   const requestIdDesc = readInputOwn(input, 'request_id');
   if (!requestIdDesc.present || !hasValue(requestIdDesc.value)) {
-    missing.push(missingEntry('request_id', 'is required', HINT_REQUEST_ID_MISSING));
+    missing.push(missingEntry('request_id', 'is required', HINT_REQUEST_ID_MISSING, 'MISSING_FIELD'));
   } else if (typeof requestIdDesc.value !== 'string') {
     missing.push(
       missingEntry(
         'request_id',
         'must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric',
         HINT_REQUEST_ID_INVALID,
+        'MISSING_FIELD',
       ),
     );
   } else {
@@ -2029,6 +1952,7 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
           'request_id',
           'must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric',
           HINT_REQUEST_ID_INVALID,
+          'MISSING_FIELD',
         ),
       );
     } else {
@@ -2048,13 +1972,15 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
     if (alias === sourceField) chosenSourceScrubbed = scrubbed;
   }
   if (chosenSourceScrubbed === null) {
-    missing.push(missingEntry(sourceField, 'is required', HINT_SOURCE_MISSING));
+    missing.push(missingEntry(sourceField, 'is required', HINT_SOURCE_MISSING, 'MISSING_FIELD'));
   } else if (chosenSourceScrubbed.trim().length === 0) {
-    missing.push(missingEntry(sourceField, 'must not be blank', HINT_SOURCE_INVALID));
+    missing.push(missingEntry(sourceField, 'must not be blank', HINT_SOURCE_INVALID, 'MISSING_FIELD'));
   } else if (chosenSourceScrubbed.length > 64) {
-    missing.push(missingEntry(sourceField, 'must be at most 64 characters', HINT_SOURCE_SHORT));
+    missing.push(missingEntry(sourceField, 'must be at most 64 characters', HINT_SOURCE_SHORT, 'MISSING_FIELD'));
   } else if (SINGLE_LINE_CONTROL_RE.test(chosenSourceScrubbed)) {
-    missing.push(missingEntry(sourceField, 'must not contain control characters', HINT_SOURCE_CONTROL));
+    missing.push(
+      missingEntry(sourceField, 'must not contain control characters', HINT_SOURCE_CONTROL, 'MISSING_FIELD'),
+    );
   } else {
     sourceBot = chosenSourceScrubbed.trim();
   }
@@ -2082,11 +2008,11 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
     const present = desc.present && hasValue(desc.value);
     if (field.type === 'string') {
       if (!present) {
-        if (field.required) missing.push(missingEntry(field.name, 'is required', hint));
+        if (field.required) missing.push(missingEntry(field.name, 'is required', hint, 'MISSING_FIELD'));
         continue;
       }
       if (typeof desc.value !== 'string') {
-        if (field.required) missing.push(missingEntry(field.name, 'must be a string', hint));
+        if (field.required) missing.push(missingEntry(field.name, 'must be a string', hint, 'MISSING_FIELD'));
         else errors.push(errorEntry(field.name, 'INVALID_TYPE', 'must be a string', hint));
         continue;
       }
@@ -2098,7 +2024,7 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
         : MULTILINE_DISALLOWED_RE.test(scrubbed);
       if (badControl) {
         if (field.required) {
-          missing.push(missingEntry(field.name, 'must not contain control characters', hint));
+          missing.push(missingEntry(field.name, 'must not contain control characters', hint, 'MISSING_FIELD'));
         } else {
           errors.push(errorEntry(field.name, 'INVALID_CONTENT', 'must not contain control characters', hint));
         }
@@ -2106,12 +2032,12 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
       }
       const trimmed = scrubbed.trim();
       if (trimmed.length === 0) {
-        if (field.required) missing.push(missingEntry(field.name, 'must not be blank', hint));
+        if (field.required) missing.push(missingEntry(field.name, 'must not be blank', hint, 'MISSING_FIELD'));
         continue;
       }
       if (trimmed.length > field.max_length) {
         const why = `must be at most ${field.max_length} characters`;
-        if (field.required) missing.push(missingEntry(field.name, why, hint));
+        if (field.required) missing.push(missingEntry(field.name, why, hint, 'MISSING_FIELD'));
         else errors.push(errorEntry(field.name, 'INVALID_LENGTH', why, hint));
         continue;
       }
@@ -2121,22 +2047,23 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
 
     // string_list
     if (!present) {
-      if (field.required) missing.push(missingEntry(field.name, 'is required', hint));
+      if (field.required) missing.push(missingEntry(field.name, 'is required', hint, 'MISSING_FIELD'));
       continue;
     }
     if (!Array.isArray(desc.value)) {
-      if (field.required) missing.push(missingEntry(field.name, 'must be an array of strings', hint));
+      if (field.required) missing.push(missingEntry(field.name, 'must be an array of strings', hint, 'MISSING_FIELD'));
       else errors.push(errorEntry(field.name, 'INVALID_TYPE', 'must be an array of strings', hint));
       continue;
     }
     const list = desc.value;
     if (list.length === 0) {
-      if (field.required) missing.push(missingEntry(field.name, 'must contain at least one item', hint));
+      if (field.required)
+        missing.push(missingEntry(field.name, 'must contain at least one item', hint, 'MISSING_FIELD'));
       continue;
     }
     if (list.length > MAX_EXTERNAL_LIST_ITEMS) {
       const why = `must contain at most ${MAX_EXTERNAL_LIST_ITEMS} items`;
-      if (field.required) missing.push(missingEntry(field.name, why, hint));
+      if (field.required) missing.push(missingEntry(field.name, why, hint, 'MISSING_FIELD'));
       else errors.push(errorEntry(field.name, 'INVALID_LENGTH', why, hint));
       continue;
     }
@@ -2210,11 +2137,11 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
     for (const entry of probeResult.errors) {
       const diag = sanitizeProtocolDiagnostic(entry);
       const top = topProtocolField(diag.field);
-      const hint = protocolHint(top);
+      const hint = protocolHint(top, EXTERNAL_PROTOCOL_HINT_OPTS);
       if (top === 'options' || (diag.code !== 'MISSING_FIELD' && diag.code !== 'MISSING_OPTIONS')) {
         errors.push(errorEntry(diag.field, diag.code, diag.why, hint));
       } else if (top !== 'options') {
-        missing.push(missingEntry(diag.field, diag.why, hint));
+        missing.push(missingEntry(diag.field, diag.why, hint, 'MISSING_FIELD'));
       }
     }
   }
@@ -2563,9 +2490,9 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
     for (const entry of protocolResult.errors) {
       const diag = sanitizeProtocolDiagnostic(entry);
       const top = topProtocolField(diag.field);
-      const hint = protocolHint(top);
+      const hint = protocolHint(top, EXTERNAL_PROTOCOL_HINT_OPTS);
       if (diag.code === 'MISSING_FIELD' && top !== 'options') {
-        protocolMissing.push(missingEntry(diag.field, diag.why, hint));
+        protocolMissing.push(missingEntry(diag.field, diag.why, hint, 'MISSING_FIELD'));
       } else {
         protocolErrors.push(errorEntry(diag.field, diag.code, diag.why, hint));
       }
@@ -2799,47 +2726,26 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
   };
 }
 
-function compileErrorEnvelope(preparedName, secrets) {
-  return sanitizeEnvelope(
-    {
-      ok: false,
-      code: 'TEMPLATE_COMPILE_ERROR',
-      template: preparedName,
-      missing: [],
-      errors: [
-        errorEntry(
-          '$',
-          'TEMPLATE_COMPILE_ERROR',
-          'template compilation failed unexpectedly',
-          'Check the template definitions and input shape, then try again.',
-        ),
-      ],
-    },
-    secrets,
-  );
-}
-
-function activeCompileProfile(context) {
-  if (context && typeof context === 'object') {
-    if (context.capabilityProfile !== undefined) return context.capabilityProfile;
-    if (context.profile !== undefined) return context.profile;
-  }
-  return FEISHU_CARD_V2_PROFILE;
-}
-
 function runCompile(prepared, input, context) {
   const secrets = contextSecrets(context);
   try {
-    return compileWithPrepared(prepared, input, secrets, activeCompileProfile(context));
+    return compileWithPrepared(prepared, input, secrets, resolveActiveProfile(context));
   } catch {
-    return compileErrorEnvelope(prepared.name, secrets);
+    return compileError(
+      prepared.name,
+      secrets,
+      'template compilation failed unexpectedly',
+      'TEMPLATE_COMPILE_ERROR',
+      '$',
+      { hint: 'Check the template definitions and input shape, then try again.' },
+    );
   }
 }
 
 function runValidate(prepared, input, context) {
   const secrets = contextSecrets(context);
   try {
-    const compiled = compileWithPrepared(prepared, input, secrets, activeCompileProfile(context));
+    const compiled = compileWithPrepared(prepared, input, secrets, resolveActiveProfile(context));
     if (compiled.ok) {
       return {
         ok: true,
@@ -2850,7 +2756,14 @@ function runValidate(prepared, input, context) {
     }
     return compiled;
   } catch {
-    return compileErrorEnvelope(prepared.name, secrets);
+    return compileError(
+      prepared.name,
+      secrets,
+      'template compilation failed unexpectedly',
+      'TEMPLATE_COMPILE_ERROR',
+      '$',
+      { hint: 'Check the template definitions and input shape, then try again.' },
+    );
   }
 }
 
@@ -2929,7 +2842,7 @@ export function buildExternalTemplate(input, options = {}) {
   }
 
   const baseSchema = deepFreeze(
-    deepClone({
+    structuredClone({
       template: prepared.name,
       schema_version: EXTERNAL_TEMPLATE_SCHEMA_VERSION,
       json_schema: baseJsonSchema(prepared),
@@ -2939,7 +2852,7 @@ export function buildExternalTemplate(input, options = {}) {
 
   const getSchema = (context = {}) => {
     const runtimeSecrets = contextSecrets(context);
-    const clone = deepClone(baseSchema);
+    const clone = structuredClone(baseSchema);
     return sanitizeTemplatePayload(clone, runtimeSecrets);
   };
 

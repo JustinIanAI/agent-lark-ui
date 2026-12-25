@@ -59,16 +59,11 @@ export const MAX_REQUEST_ID = 128;
 export const MAX_IMAGES = 5;
 export const MAX_TABLES = 3;
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-export const ENVELOPE_PREFIX_FIELDS = Object.freeze([
-  'request_id',
-  'source_bot',
-  'source_agent',
-  'goal_id',
-  'item_id',
-]);
+export const ENVELOPE_PREFIX_FIELDS = Object.freeze(['request_id', 'source_bot', 'source_agent', 'goal_id', 'item_id']);
 
 export const ENVELOPE_SUFFIX_FIELDS = Object.freeze([
   'images',
@@ -79,28 +74,28 @@ export const ENVELOPE_SUFFIX_FIELDS = Object.freeze([
   'allow_input',
 ]);
 
-export const COMMON_ENVELOPE_FIELDS = Object.freeze([
-  ...ENVELOPE_PREFIX_FIELDS,
-  ...ENVELOPE_SUFFIX_FIELDS,
-]);
+export const COMMON_ENVELOPE_FIELDS = Object.freeze([...ENVELOPE_PREFIX_FIELDS, ...ENVELOPE_SUFFIX_FIELDS]);
 
-const DEFAULT_ALLOW_INPUT_HINT =
-  'Use a boolean; true opts into the remark form on desktop.';
+const DEFAULT_ALLOW_INPUT_HINT = 'Use a boolean; true opts into the remark form on desktop.';
 
 /**
  * Compose a frozen Draft 2020-12 JSON Schema by merging the standard
  * `agent_hitl_v1` envelope fields with template-specific domain properties.
  *
  * @param {{
- *   $id: string,
+ *   $id?: string,
  *   title: string,
  *   description: string,
  *   required?: string[],
  *   properties?: Record<string, object>,
- *   defaultOptions?: object[],
+ *   propertyOrder?: string[],
+ *   defaultOptions?: readonly object[],
  *   optionsDescription?: string,
  *   allowInputDefault?: boolean,
  *   allowInputDescription?: string,
+ *   includeImages?: boolean,
+ *   includeTables?: boolean,
+ *   includeOptions?: boolean,
  * }} spec
  * @returns {object} deep-frozen JSON Schema
  */
@@ -121,20 +116,14 @@ export function buildEnvelopeJsonSchema(spec) {
     includeOptions = true,
   } = spec;
 
-  const mergedRequired = required.includes('request_id')
-    ? [...required]
-    : ['request_id', ...required];
+  const mergedRequired = required.includes('request_id') ? [...required] : ['request_id', ...required];
 
   const optionsSchema = {
     type: 'array',
     minItems: 2,
     maxItems: 4,
-    ...(defaultOptions.length > 0
-      ? { default: defaultOptions.map((option) => ({ ...option })) }
-      : {}),
-    ...(optionsDescription !== undefined
-      ? { description: optionsDescription }
-      : {}),
+    ...(defaultOptions.length > 0 ? { default: defaultOptions.map((option) => ({ ...option })) } : {}),
+    ...(optionsDescription !== undefined ? { description: optionsDescription } : {}),
     items: {
       type: 'object',
       additionalProperties: false,
@@ -154,9 +143,7 @@ export function buildEnvelopeJsonSchema(spec) {
   const allowInputSchema = {
     type: 'boolean',
     default: allowInputDefault,
-    ...(allowInputDescription !== undefined
-      ? { description: allowInputDescription }
-      : {}),
+    ...(allowInputDescription !== undefined ? { description: allowInputDescription } : {}),
   };
 
   const mergedProperties = {
@@ -210,6 +197,7 @@ export function buildEnvelopeJsonSchema(spec) {
     allow_input: allowInputSchema,
   };
 
+  /** @type {Record<string, any>} */
   let orderedProperties = mergedProperties;
   if (Array.isArray(propertyOrder) && propertyOrder.length > 0) {
     orderedProperties = {};
@@ -249,43 +237,21 @@ function isValidLayoutHint(layoutHint) {
 }
 
 function isOptionsProtocolField(field) {
-  return (
-    field === 'options' ||
-    field.startsWith('options.') ||
-    field.startsWith('options[')
-  );
+  return field === 'options' || field.startsWith('options.') || field.startsWith('options[');
 }
 
-function formatProtocolErrors(
-  protocolErrors,
-  allowInputHint,
-  { optionsErrorsAsMissing = false } = {},
-) {
+function formatProtocolErrors(protocolErrors, allowInputHint, { optionsErrorsAsMissing = false } = {}) {
   const missing = [];
   const errors = [];
   for (const entry of protocolErrors) {
     const diagnostic = sanitizeProtocolDiagnostic(entry);
     if (optionsErrorsAsMissing && isOptionsProtocolField(diagnostic.field)) {
-      missing.push(
-        missingEntry(
-          diagnostic.field,
-          diagnostic.why,
-          protocolHint('options', { allowInputHint }),
-        ),
-      );
+      missing.push(missingEntry(diagnostic.field, diagnostic.why, protocolHint('options', { allowInputHint })));
       continue;
     }
-    const topField =
-      diagnostic.field === '$'
-        ? '$'
-        : diagnostic.field.split('.')[0].split('[')[0];
+    const topField = diagnostic.field === '$' ? '$' : diagnostic.field.split('.')[0].split('[')[0];
     errors.push(
-      errorEntry(
-        diagnostic.field,
-        diagnostic.code,
-        diagnostic.why,
-        protocolHint(topField, { allowInputHint }),
-      ),
+      errorEntry(diagnostic.field, diagnostic.code, diagnostic.why, protocolHint(topField, { allowInputHint })),
     );
   }
   return { missing, errors };
@@ -300,6 +266,9 @@ function formatProtocolErrors(
  * `repairExample`, `buildFallbackExample`, `collectCompileWarnings`).
  */
 export class BaseDecisionTemplate {
+  /**
+   * @param {Record<string, any>} [config]
+   */
   constructor(config = {}) {
     if (!config || typeof config !== 'object') {
       throw new TypeError('BaseDecisionTemplate requires a configuration object.');
@@ -315,14 +284,12 @@ export class BaseDecisionTemplate {
     this.allowInputDefault = config.allowInputDefault ?? false;
     this.allowInputHint = config.allowInputHint ?? DEFAULT_ALLOW_INPUT_HINT;
     this.exampleBot = config.exampleBot ?? 'ops-lead';
-    this.exampleRequestId =
-      config.exampleRequestId ?? `req_${this.name.replace(/-/g, '_')}_123`;
+    this.exampleRequestId = config.exampleRequestId ?? `req_${this.name.replace(/-/g, '_')}_123`;
     this.redactTemplate = config.redactTemplate ?? true;
     this.sanitizeInputKeys = config.sanitizeInputKeys ?? false;
     this.sourceBotCheckOwnProperty = config.sourceBotCheckOwnProperty ?? true;
     this.optionsErrorsAsMissing = config.optionsErrorsAsMissing ?? false;
-    this.useDecisionSurfaceComposer =
-      config.useDecisionSurfaceComposer ?? false;
+    this.useDecisionSurfaceComposer = config.useDecisionSurfaceComposer ?? false;
     this.jsonSchema = config.jsonSchema ?? null;
     this.minimalExample = config.minimalExample ?? null;
   }
@@ -403,9 +370,7 @@ export class BaseDecisionTemplate {
    * @returns {object[]}
    */
   buildContentBlocks(_prepared) {
-    throw new Error(
-      `${this.constructor.name} must implement buildContentBlocks(prepared).`,
-    );
+    throw new Error(`${this.constructor.name} must implement buildContentBlocks(prepared).`);
   }
 
   /**
@@ -472,7 +437,7 @@ export class BaseDecisionTemplate {
    * error descriptor (e.g. mapping TableSpec failures to `'alternatives'`,
    * `'allocation_options'`, or `'unblock_options'`).
    *
-   * @param {unknown} error
+   * @param {any} error
    * @returns {{ message: string, code: string, field: string }}
    */
   formatRenderError(error) {
@@ -488,7 +453,7 @@ export class BaseDecisionTemplate {
    *
    * @param {unknown} rawInput
    * @param {string[]} secrets
-   * @returns {unknown}
+   * @returns {any}
    */
   sanitizeInput(rawInput, secrets) {
     if (!isPlainObject(rawInput)) return rawInput;
@@ -518,23 +483,11 @@ export class BaseDecisionTemplate {
       return null;
     }
     if (typeof input.request_id !== 'string') {
-      missing.push(
-        missingEntry(
-          'request_id',
-          'must be a string',
-          `Generate a unique request_id, e.g. "${ex}".`,
-        ),
-      );
+      missing.push(missingEntry('request_id', 'must be a string', `Generate a unique request_id, e.g. "${ex}".`));
       return null;
     }
     if (input.request_id.trim() === '') {
-      missing.push(
-        missingEntry(
-          'request_id',
-          'must not be blank',
-          `Generate a unique request_id, e.g. "${ex}".`,
-        ),
-      );
+      missing.push(missingEntry('request_id', 'must not be blank', `Generate a unique request_id, e.g. "${ex}".`));
       return null;
     }
     if (input.request_id.length > MAX_REQUEST_ID) {
@@ -623,33 +576,18 @@ export class BaseDecisionTemplate {
 
     if (!isPlainObject(input)) {
       const hint = this.getNonObjectHint();
-      const nonObjectMissing = [
-        'request_id',
-        'source_bot',
-        ...this.getRequiredFields(),
-      ].map((field) =>
+      const nonObjectMissing = ['request_id', 'source_bot', ...this.getRequiredFields()].map((field) =>
         missingEntry(field, 'template input must be a plain object', hint),
       );
       return this.buildMissingEvidenceResult(nonObjectMissing, errors);
     }
 
-    const allowedFields = [
-      ...ENVELOPE_PREFIX_FIELDS,
-      ...this.getDomainFields(),
-      ...ENVELOPE_SUFFIX_FIELDS,
-    ];
+    const allowedFields = [...ENVELOPE_PREFIX_FIELDS, ...this.getDomainFields(), ...ENVELOPE_SUFFIX_FIELDS];
     const topLevelHint = `Allowed fields: ${allowedFields.join(', ')}.`;
     for (const key of Object.keys(input)) {
       if (FORBIDDEN_KEYS.has(key)) continue;
       if (!allowedFields.includes(key)) {
-        errors.push(
-          errorEntry(
-            '$',
-            'UNKNOWN_FIELD',
-            `is not part of ${this.name}`,
-            topLevelHint,
-          ),
-        );
+        errors.push(errorEntry('$', 'UNKNOWN_FIELD', `is not part of ${this.name}`, topLevelHint));
       }
     }
 
@@ -729,16 +667,14 @@ export class BaseDecisionTemplate {
       }
     }
 
+    /** @type {Record<string, any>} */
     const probe = {
       request_id: requestId ?? `req_${this.name.replace(/-/g, '_')}_probe`,
       source_bot: sourceBot ?? `${this.name.slice(0, 20)}-probe`,
       kind,
       title: 'probe',
       summary: domain.probeSummary ?? domain.summary ?? 'probe',
-      allow_input:
-        typeof input.allow_input === 'boolean'
-          ? input.allow_input
-          : this.allowInputDefault,
+      allow_input: typeof input.allow_input === 'boolean' ? input.allow_input : this.allowInputDefault,
     };
     if (
       input.options !== undefined &&
@@ -761,11 +697,9 @@ export class BaseDecisionTemplate {
 
     const probeResult = validateDecisionRequest(probe);
     if (!probeResult.ok) {
-      const formatted = formatProtocolErrors(
-        probeResult.errors,
-        this.allowInputHint,
-        { optionsErrorsAsMissing: this.optionsErrorsAsMissing },
-      );
+      const formatted = formatProtocolErrors(probeResult.errors, this.allowInputHint, {
+        optionsErrorsAsMissing: this.optionsErrorsAsMissing,
+      });
       missing.push(...formatted.missing);
       errors.push(...formatted.errors);
     }
@@ -777,10 +711,7 @@ export class BaseDecisionTemplate {
       return this.buildInvalidInputResult(errors);
     }
 
-    const options =
-      input.options !== undefined
-        ? input.options
-        : this.defaultOptions.map((option) => ({ ...option }));
+    const options = input.options !== undefined ? input.options : this.defaultOptions.map((option) => ({ ...option }));
 
     const candidate = {
       request_id: requestId,
@@ -789,10 +720,7 @@ export class BaseDecisionTemplate {
       title: truncateText(domain.title ?? this.name, 200),
       summary: domain.summary ?? '',
       options,
-      allow_input:
-        input.allow_input !== undefined
-          ? input.allow_input
-          : this.allowInputDefault,
+      allow_input: input.allow_input !== undefined ? input.allow_input : this.allowInputDefault,
     };
     if (domain.subjectId !== undefined) {
       candidate.subject_id = domain.subjectId;
@@ -812,16 +740,11 @@ export class BaseDecisionTemplate {
 
     const protocolResult = validateDecisionRequest(candidate);
     if (!protocolResult.ok) {
-      const formatted = formatProtocolErrors(
-        protocolResult.errors,
-        this.allowInputHint,
-        { optionsErrorsAsMissing: this.optionsErrorsAsMissing },
-      );
+      const formatted = formatProtocolErrors(protocolResult.errors, this.allowInputHint, {
+        optionsErrorsAsMissing: this.optionsErrorsAsMissing,
+      });
       if (formatted.missing.length > 0) {
-        return this.buildMissingEvidenceResult(
-          formatted.missing,
-          formatted.errors,
-        );
+        return this.buildMissingEvidenceResult(formatted.missing, formatted.errors);
       }
       return this.buildInvalidInputResult(formatted.errors);
     }
@@ -840,7 +763,7 @@ export class BaseDecisionTemplate {
    *
    * @param {unknown} input
    * @param {object} [context]
-   * @returns {{ ok: true, template: string, schema_version: string } | { ok: false, code: string, template: string, missing: object[], errors?: object[] }}
+   * @returns {{ ok: boolean, template: string, schema_version?: string, code?: string, missing?: any[], errors?: any[] }}
    */
   validate(input, context = {}) {
     const secrets = contextSecrets(context);
@@ -892,7 +815,7 @@ export class BaseDecisionTemplate {
   assertValid(input, context = {}) {
     const result = this.validate(input, context);
     if (!result.ok) throw new TemplateValidationError(result);
-    return result;
+    return /** @type {{ ok: true, template: string, schema_version: string }} */ (result);
   }
 
   /**
@@ -931,9 +854,7 @@ export class BaseDecisionTemplate {
       profile,
       warnings,
       applyBudgetGuard,
-      ...(headerTemplate !== undefined && headerTemplate !== null
-        ? { headerTemplate }
-        : {}),
+      headerTemplate: headerTemplate ?? undefined,
     });
   }
 
@@ -948,12 +869,7 @@ export class BaseDecisionTemplate {
    * @param {{ activeProfile: object, applyBudgetGuard: boolean, guardWarnings: object[] }} options
    * @returns {object}
    */
-  _finalizeCompilation(
-    prepared,
-    blocks,
-    secrets,
-    { activeProfile, applyBudgetGuard, guardWarnings },
-  ) {
+  _finalizeCompilation(prepared, blocks, secrets, { activeProfile, applyBudgetGuard, guardWarnings }) {
     const extraWarnings = this.collectCompileWarnings(prepared);
     if (Array.isArray(extraWarnings) && extraWarnings.length > 0) {
       guardWarnings.push(...extraWarnings);
@@ -968,14 +884,9 @@ export class BaseDecisionTemplate {
       });
     } catch (error) {
       const formatted = this.formatRenderError(error);
-      return compileError(
-        this.name,
-        secrets,
-        formatted.message,
-        formatted.code,
-        formatted.field,
-        { redactTemplate: this.redactTemplate },
-      );
+      return compileError(this.name, secrets, formatted.message, formatted.code, formatted.field, {
+        redactTemplate: this.redactTemplate,
+      });
     }
 
     if (
@@ -1009,9 +920,7 @@ export class BaseDecisionTemplate {
             return {
               code: warning.code,
               ...(warning.reason !== undefined ? { reason: warning.reason } : {}),
-              ...(warning.adapter !== undefined
-                ? { adapter: warning.adapter }
-                : {}),
+              ...(warning.adapter !== undefined ? { adapter: warning.adapter } : {}),
             };
           }
           return warning;
@@ -1051,11 +960,7 @@ export class BaseDecisionTemplate {
         { redactTemplate: this.redactTemplate },
       );
     }
-    if (
-      !sanitized.card ||
-      sanitized.card.schema !== '2.0' ||
-      sanitized.card.header?.title?.content?.length > 200
-    ) {
+    if (!sanitized.card || sanitized.card.schema !== '2.0' || sanitized.card.header?.title?.content?.length > 200) {
       return compileError(
         this.name,
         secrets,
@@ -1084,9 +989,7 @@ export class BaseDecisionTemplate {
         );
       }
       const secretList = normalizeTemplateSecrets(secrets);
-      const subjectOverlap = secretList.some((secret) =>
-        subjectBinding.subjectId.includes(secret),
-      );
+      const subjectOverlap = secretList.some((secret) => subjectBinding.subjectId.includes(secret));
       if (subjectOverlap) {
         return compileError(
           this.name,
@@ -1190,9 +1093,7 @@ export class BaseDecisionTemplate {
       profile: activeProfile,
       layoutHint,
       adapter,
-      ...(composerTimeoutMs !== undefined
-        ? { timeoutMs: composerTimeoutMs }
-        : {}),
+      ...(composerTimeoutMs !== undefined ? { timeoutMs: composerTimeoutMs } : {}),
     };
     let composed;
     if (this.useDecisionSurfaceComposer) {
@@ -1244,11 +1145,7 @@ export class BaseDecisionTemplate {
   compile(input, context = {}) {
     const ctx = context && typeof context === 'object' ? context : {};
     const secrets = contextSecrets(ctx);
-    const {
-      layoutHint = 'detailed',
-      applyBudgetGuard = true,
-      adapter = null,
-    } = ctx;
+    const { layoutHint = 'detailed', applyBudgetGuard = true, adapter = null } = ctx;
     const activeProfile = resolveActiveProfile(ctx);
 
     if (ctx.layoutHint !== undefined && !isValidLayoutHint(layoutHint)) {
@@ -1286,10 +1183,8 @@ export class BaseDecisionTemplate {
         guardWarnings.push({
           code: 'COMPOSER_ADAPTER_FALLBACK',
           reason: 'error',
-          adapter:
-            typeof adapter === 'string' ? adapter : adapter?.name ?? 'adapter',
-          message:
-            'adapter composition is only delivered through compileAsync',
+          adapter: typeof adapter === 'string' ? adapter : (adapter?.name ?? 'adapter'),
+          message: 'adapter composition is only delivered through compileAsync',
         });
       }
 
@@ -1298,7 +1193,7 @@ export class BaseDecisionTemplate {
         layoutHint,
         secrets,
       });
-      if (!composed.ok) return composed.error;
+      if (!composed.ok) return /** @type {any} */ (composed).error;
 
       return this._finalizeCompilation(prepared, composed.blocks, secrets, {
         activeProfile,
@@ -1331,19 +1226,11 @@ export class BaseDecisionTemplate {
   async compileAsync(input, context = {}) {
     const ctx = context && typeof context === 'object' ? context : {};
     const secrets = contextSecrets(ctx);
-    const {
-      layoutHint = 'detailed',
-      applyBudgetGuard = true,
-      composerTimeoutMs,
-      adapter = null,
-    } = ctx;
+    const { layoutHint = 'detailed', applyBudgetGuard = true, composerTimeoutMs, adapter = null } = ctx;
     const activeProfile = resolveActiveProfile(ctx);
 
     if (ctx.layoutHint !== undefined && !isValidLayoutHint(layoutHint)) {
-      throw new ComposerError(
-        'INVALID_LAYOUT_HINT',
-        'layout_hint must be one of compact | executive | detailed',
-      );
+      throw new ComposerError('INVALID_LAYOUT_HINT', 'layout_hint must be one of compact | executive | detailed');
     }
 
     try {
@@ -1364,7 +1251,7 @@ export class BaseDecisionTemplate {
         secrets,
         guardWarnings,
       });
-      if (!composed.ok) return composed.error;
+      if (!composed.ok) return /** @type {any} */ (composed).error;
 
       return this._finalizeCompilation(prepared, composed.blocks, secrets, {
         activeProfile,
@@ -1394,10 +1281,7 @@ export class BaseDecisionTemplate {
    */
   sanitizeExample(example, secrets) {
     const secretList = normalizeTemplateSecrets(secrets);
-    let sanitized = sanitizeTemplatePayload(
-      JSON.parse(JSON.stringify(example)),
-      secretList,
-    );
+    let sanitized = sanitizeTemplatePayload(JSON.parse(JSON.stringify(example)), secretList);
     sanitized = this.repairExample(sanitized, secretList);
     if (this.validateInternal(sanitized, secretList).ok) return sanitized;
     const fallback = this.buildFallbackExample(secretList);
@@ -1411,21 +1295,15 @@ export class BaseDecisionTemplate {
    * Return a freshly sanitized self-describing schema payload.
    *
    * @param {object} [context]
-   * @returns {{ template: string, schema_version: string, json_schema: object, minimal_example: unknown }}
+   * @returns {{ template: string, schema_version: string, json_schema: object, minimal_example: any }}
    */
   getSchema(context = {}) {
     const secrets = contextSecrets(context);
     return {
       template: sanitizeTemplateText(this.name, secrets),
       schema_version: sanitizeTemplateText(this.version, secrets),
-      json_schema: sanitizeTemplatePayload(
-        JSON.parse(JSON.stringify(this.jsonSchema)),
-        secrets,
-      ),
-      minimal_example: this.sanitizeExample(
-        JSON.parse(JSON.stringify(this.minimalExample)),
-        secrets,
-      ),
+      json_schema: sanitizeTemplatePayload(JSON.parse(JSON.stringify(this.jsonSchema)), secrets),
+      minimal_example: this.sanitizeExample(JSON.parse(JSON.stringify(this.minimalExample)), secrets),
     };
   }
 

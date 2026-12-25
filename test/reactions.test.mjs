@@ -9,7 +9,14 @@ import {
 } from '../src/reactions.mjs';
 import * as publicSurface from '../src/index.mjs';
 
-function makeReactionClient({ items = [], itemsResponse, addResponse, listError, deleteError, addError } = {}) {
+function makeReactionClient({
+  items = [],
+  itemsResponse = undefined,
+  addResponse = undefined,
+  listError = undefined,
+  deleteError = undefined,
+  addError = undefined,
+} = {}) {
   const calls = { lists: [], adds: [], deletes: [] };
   const client = {
     im: {
@@ -121,7 +128,10 @@ test('completeMessageReaction removes only app reactions and adds the done emoji
       data: { reaction_type: { emoji_type: 'DONE' } },
     },
   ]);
-  assert.equal(entries.some((entry) => entry.level === 'warn'), false);
+  assert.equal(
+    entries.some((entry) => entry.level === 'warn'),
+    false,
+  );
 });
 
 test('completeMessageReaction never deletes human user reactions', async () => {
@@ -181,7 +191,10 @@ test('completeMessageReaction swallows list errors, still adds done and logs a w
   assert.equal(result.added, 1);
   assert.equal(result.errors.length, 1);
   assert.equal(calls.adds.length, 1);
-  assert.equal(entries.some((entry) => entry.level === 'warn'), true);
+  assert.equal(
+    entries.some((entry) => entry.level === 'warn'),
+    true,
+  );
 });
 
 test('completeMessageReaction swallows add and delete errors without throwing', async () => {
@@ -200,7 +213,10 @@ test('completeMessageReaction swallows add and delete errors without throwing', 
   assert.equal(addResult.removed, 1);
   assert.equal(addResult.added, 0);
   assert.equal(addResult.errors.length, 1);
-  assert.equal(addEntries.some((entry) => entry.level === 'warn'), true);
+  assert.equal(
+    addEntries.some((entry) => entry.level === 'warn'),
+    true,
+  );
 
   const deleteFail = makeReactionClient({
     items: [
@@ -221,7 +237,10 @@ test('completeMessageReaction swallows add and delete errors without throwing', 
   assert.equal(deleteResult.added, 0);
   assert.equal(deleteFail.calls.deletes.length, 2);
   assert.equal(deleteResult.errors.length, 2);
-  assert.equal(deleteEntries.some((entry) => entry.level === 'warn'), true);
+  assert.equal(
+    deleteEntries.some((entry) => entry.level === 'warn'),
+    true,
+  );
 });
 
 test('completeMessageReaction tolerates a client without the reaction API', async () => {
@@ -519,7 +538,7 @@ test('completeMessageReaction never rejects when logger.warn throws', async () =
     messageId: 'om_log',
     workingEmoji: 'OnIt',
     doneEmoji: 'DONE',
-    logger: getterLogger,
+    logger: /** @type {any} */ (getterLogger),
   });
   assert.equal(getterResult.ok, false);
 });
@@ -559,7 +578,10 @@ test('same-emoji transition never adds or returns ok when list throws', async ()
   assert.ok(result.errors.length >= 1);
   assert.equal(creates.length, 0);
   assert.equal(deletes.length, 0);
-  assert.equal(entries.some((entry) => entry.level === 'warn'), true);
+  assert.equal(
+    entries.some((entry) => entry.level === 'warn'),
+    true,
+  );
 });
 
 test('same-emoji transition skips all mutations when pagination has_more lacks page_token', async () => {

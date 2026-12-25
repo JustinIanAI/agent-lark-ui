@@ -17,12 +17,8 @@ import {
   validateTemplateInput as validatePrReviewInput,
   PR_REVIEW_MINIMAL_EXAMPLE,
 } from '../src/templates/pr-review.mjs';
-import {
-  CONTRACT_CHANGE_MINIMAL_EXAMPLE,
-} from '../src/templates/contract-change.mjs';
-import {
-  TECH_DECISION_MINIMAL_EXAMPLE,
-} from '../src/templates/tech-decision.mjs';
+import { CONTRACT_CHANGE_MINIMAL_EXAMPLE } from '../src/templates/contract-change.mjs';
+import { TECH_DECISION_MINIMAL_EXAMPLE } from '../src/templates/tech-decision.mjs';
 import { sanitizeTemplateUrl } from '../src/templates/sanitize.mjs';
 
 function clone(value) {
@@ -31,48 +27,28 @@ function clone(value) {
 
 test('Round1 F1: structured URL sanitizer reconciles configured secrets after serialization and marker conversion', () => {
   const hostSecret = 'example.com';
-  const serialized = sanitizeTemplateUrl(
-    'https://EXAMPLE.COM/?token=x',
-    [hostSecret],
-  );
+  const serialized = sanitizeTemplateUrl('https://EXAMPLE.COM/?token=x', [hostSecret]);
   assert.equal(serialized.includes(hostSecret), false, serialized);
   assert.equal(serialized, 'https://REDACTED/');
   assert.doesNotThrow(() => new URL(serialized));
   assert.equal(new URL(serialized).protocol, 'https:');
 
-  const markerOverlap = sanitizeTemplateUrl(
-    'https://x.test/p?q=RED',
-    ['RED'],
-  );
+  const markerOverlap = sanitizeTemplateUrl('https://x.test/p?q=RED', ['RED']);
   assert.equal(markerOverlap.includes('RED'), false, markerOverlap);
   assert.equal(/^https?:\/\//i.test(markerOverlap), false, markerOverlap);
 });
 
 test('Round1 F2: URL control characters are not stripped or percent-encoded into valid values', () => {
-  for (const control of [
-    '\u0000',
-    '\r',
-    '\n',
-    '\t',
-    '\u007f',
-    '\u0085',
-    '\u009f',
-  ]) {
+  for (const control of ['\u0000', '\r', '\n', '\t', '\u007f', '\u0085', '\u009f']) {
     const input = `https://user:pass@example.test/?token=x&p=a${control}b`;
     const out = sanitizeTemplateUrl(input, []);
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
     const hasControl = /[\u0000-\u001f\u007f-\u009f]/.test(out);
-    assert.equal(
-      hasControl || out === '[REDACTED]',
-      true,
-      `${JSON.stringify(control)} => ${JSON.stringify(out)}`,
-    );
+    assert.equal(hasControl || out === '[REDACTED]', true, `${JSON.stringify(control)} => ${JSON.stringify(out)}`);
     assert.equal(out.includes('%00'), false, out);
   }
 
-  const controlWithMarkerSecret = sanitizeTemplateUrl(
-    'https://user:pass@example.test/?token=RED&p=a\u0000b',
-    ['RED'],
-  );
+  const controlWithMarkerSecret = sanitizeTemplateUrl('https://user:pass@example.test/?token=RED&p=a\u0000b', ['RED']);
   assert.equal(controlWithMarkerSecret.includes('RED'), false, controlWithMarkerSecret);
 
   const badUrl = 'https://user:pass@example.test/?token=x&p=a\u0000b';
@@ -80,21 +56,13 @@ test('Round1 F2: URL control characters are not stripped or percent-encoded into
   contractInput.contract.url = badUrl;
   const contractResult = compileContractChangeInput(contractInput);
   assert.equal(contractResult.ok, false);
-  assert.ok(
-    contractResult.errors.some(
-      (entry) => entry.field === 'contract.url' && entry.code === 'INVALID_URL',
-    ),
-  );
+  assert.ok(contractResult.errors.some((entry) => entry.field === 'contract.url' && entry.code === 'INVALID_URL'));
 
   const techInput = clone(TECH_DECISION_MINIMAL_EXAMPLE);
   techInput.decision.url = badUrl;
   const techResult = compileTechDecisionInput(techInput);
   assert.equal(techResult.ok, false);
-  assert.ok(
-    techResult.errors.some(
-      (entry) => entry.field === 'decision.url' && entry.code === 'INVALID_URL',
-    ),
-  );
+  assert.ok(techResult.errors.some((entry) => entry.field === 'decision.url' && entry.code === 'INVALID_URL'));
 
   const prInput = clone(PR_REVIEW_MINIMAL_EXAMPLE);
   prInput.pr.url = badUrl;
@@ -102,11 +70,7 @@ test('Round1 F2: URL control characters are not stripped or percent-encoded into
   const prResult = compilePrReviewInput(prInput);
   assert.equal(prResult.ok, false);
   assert.ok(prResult.missing.some((entry) => entry.field === 'pr.url'));
-  assert.ok(
-    prResult.errors.some(
-      (entry) => entry.field === 'review.url' && entry.code === 'INVALID_URL',
-    ),
-  );
+  assert.ok(prResult.errors.some((entry) => entry.field === 'review.url' && entry.code === 'INVALID_URL'));
 
   for (const control of ['\u0000', '\r', '\n', '\t', '\u007f', '\u0085', '\u009f']) {
     const input = clone(CONTRACT_CHANGE_MINIMAL_EXAMPLE);
@@ -126,9 +90,7 @@ test('Round1 F3: protocol-derived template diagnostics do not echo unknown keys 
   const imagesResult = compileContractChangeInput(imagesInput);
   assert.equal(imagesResult.ok, false);
   assert.ok(
-    imagesResult.errors.some(
-      (entry) => entry.code === 'UNKNOWN_FIELD' && entry.field === 'images[0]',
-    ),
+    imagesResult.errors.some((entry) => entry.code === 'UNKNOWN_FIELD' && entry.field === 'images[0]'),
     JSON.stringify(imagesResult.errors),
   );
   assert.equal(JSON.stringify(imagesResult).includes(rawKey), false);
@@ -141,9 +103,7 @@ test('Round1 F3: protocol-derived template diagnostics do not echo unknown keys 
   const optionsResult = compileContractChangeInput(optionsInput);
   assert.equal(optionsResult.ok, false);
   assert.ok(
-    optionsResult.errors.some(
-      (entry) => entry.code === 'UNKNOWN_FIELD' && entry.field === 'options[0]',
-    ),
+    optionsResult.errors.some((entry) => entry.code === 'UNKNOWN_FIELD' && entry.field === 'options[0]'),
     JSON.stringify(optionsResult.errors),
   );
   assert.equal(JSON.stringify(optionsResult).includes(rawKey), false);
@@ -159,14 +119,9 @@ test('Round1 F3: protocol-derived template diagnostics do not echo unknown keys 
   ];
   const tableResult = compileContractChangeInput(tableInput);
   assert.equal(tableResult.ok, false);
-  const unknownPaths = tableResult.errors
-    .filter((entry) => entry.code === 'UNKNOWN_FIELD')
-    .map((entry) => entry.field);
+  const unknownPaths = tableResult.errors.filter((entry) => entry.code === 'UNKNOWN_FIELD').map((entry) => entry.field);
   assert.ok(unknownPaths.includes('tables[0]'), JSON.stringify(unknownPaths));
-  assert.ok(
-    unknownPaths.includes('tables[0].columns[0]'),
-    JSON.stringify(unknownPaths),
-  );
+  assert.ok(unknownPaths.includes('tables[0].columns[0]'), JSON.stringify(unknownPaths));
   assert.equal(JSON.stringify(tableResult).includes(rawKey), false);
 
   const rowInput = clone(CONTRACT_CHANGE_MINIMAL_EXAMPLE);
@@ -180,10 +135,7 @@ test('Round1 F3: protocol-derived template diagnostics do not echo unknown keys 
   const rowResult = compileContractChangeInput(rowInput);
   assert.equal(rowResult.ok, false);
   assert.ok(
-    rowResult.errors.some(
-      (entry) =>
-        entry.code === 'UNKNOWN_FIELD' && entry.field === 'tables[0].rows[0]',
-    ),
+    rowResult.errors.some((entry) => entry.code === 'UNKNOWN_FIELD' && entry.field === 'tables[0].rows[0]'),
     JSON.stringify(rowResult.errors),
   );
   assert.equal(JSON.stringify(rowResult).includes(rawKey), false);
@@ -197,15 +149,11 @@ test('Round1 F3: protocol-derived template diagnostics do not echo unknown keys 
   assert.equal(duplicateOptionsResult.ok, false);
   assert.ok(
     duplicateOptionsResult.errors.some(
-      (entry) =>
-        entry.code === 'DUPLICATE_OPTION_ID' && entry.field === 'options[1].id',
+      (entry) => entry.code === 'DUPLICATE_OPTION_ID' && entry.field === 'options[1].id',
     ),
     JSON.stringify(duplicateOptionsResult.errors),
   );
-  assert.equal(
-    JSON.stringify(duplicateOptionsResult).includes(privateId),
-    false,
-  );
+  assert.equal(JSON.stringify(duplicateOptionsResult).includes(privateId), false);
 
   const duplicateColumns = clone(CONTRACT_CHANGE_MINIMAL_EXAMPLE);
   duplicateColumns.tables = [
@@ -221,15 +169,10 @@ test('Round1 F3: protocol-derived template diagnostics do not echo unknown keys 
   const duplicateColumnsResult = compileContractChangeInput(duplicateColumns);
   assert.equal(duplicateColumnsResult.ok, false);
   assert.ok(
-    duplicateColumnsResult.errors.some(
-      (entry) => entry.code === 'DUPLICATE_COLUMN_NAME',
-    ),
+    duplicateColumnsResult.errors.some((entry) => entry.code === 'DUPLICATE_COLUMN_NAME'),
     JSON.stringify(duplicateColumnsResult.errors),
   );
-  assert.equal(
-    JSON.stringify(duplicateColumnsResult).includes(privateColumn),
-    false,
-  );
+  assert.equal(JSON.stringify(duplicateColumnsResult).includes(privateColumn), false);
 
   const techInput = clone(TECH_DECISION_MINIMAL_EXAMPLE);
   techInput.images = [{ img_key: 'img_ok', [rawKey]: 'x' }];
@@ -240,9 +183,7 @@ test('Round1 F3: protocol-derived template diagnostics do not echo unknown keys 
   const techResult = compileTechDecisionInput(techInput);
   assert.equal(techResult.ok, false);
   assert.ok(
-    techResult.errors.some(
-      (entry) => entry.code === 'UNKNOWN_FIELD' && entry.field === 'images[0]',
-    ),
+    techResult.errors.some((entry) => entry.code === 'UNKNOWN_FIELD' && entry.field === 'images[0]'),
     JSON.stringify(techResult.errors),
   );
   assert.equal(JSON.stringify(techResult).includes(rawKey), false);
@@ -270,15 +211,9 @@ test('Round1 F3: protocol-derived template diagnostics do not echo unknown keys 
     .filter((entry) => entry.code === 'UNKNOWN_FIELD')
     .map((entry) => entry.field);
   assert.ok(prUnknownFields.includes('pr'), JSON.stringify(prUnknownFields));
-  assert.ok(
-    prUnknownFields.includes('ci_status'),
-    JSON.stringify(prUnknownFields),
-  );
+  assert.ok(prUnknownFields.includes('ci_status'), JSON.stringify(prUnknownFields));
   assert.ok(prUnknownFields.includes('review'), JSON.stringify(prUnknownFields));
-  assert.ok(
-    prUnknownFields.includes('checks[0]'),
-    JSON.stringify(prUnknownFields),
-  );
+  assert.ok(prUnknownFields.includes('checks[0]'), JSON.stringify(prUnknownFields));
   assert.equal(JSON.stringify(prNestedResult).includes(rawKey), false);
 });
 
@@ -365,11 +300,7 @@ test('Round1 F4: sanitized getSchema minimal examples compile for every built-in
 
   for (const item of cases) {
     const schema = item.getSchema({ secrets: [item.secret] });
-    assert.equal(
-      JSON.stringify(schema).includes(item.secret),
-      false,
-      `${item.name}/${item.secret} leaked`,
-    );
+    assert.equal(JSON.stringify(schema).includes(item.secret), false, `${item.name}/${item.secret} leaked`);
     assert.equal(
       item.validate(schema.minimal_example, { secrets: [item.secret] }).ok,
       true,
@@ -380,10 +311,6 @@ test('Round1 F4: sanitized getSchema minimal examples compile for every built-in
       true,
       `${item.name}/${item.secret} compile`,
     );
-    assert.equal(
-      item.compile(schema.minimal_example).ok,
-      true,
-      `${item.name}/${item.secret} compile without context`,
-    );
+    assert.equal(item.compile(schema.minimal_example).ok, true, `${item.name}/${item.secret} compile without context`);
   }
 });

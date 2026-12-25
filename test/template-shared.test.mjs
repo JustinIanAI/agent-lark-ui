@@ -49,15 +49,12 @@ test('missingEntry and errorEntry produce exact diagnostic shapes', () => {
     why: 'is required',
     hint: 'Provide title.',
   });
-  assert.deepEqual(
-    errorEntry('title', 'INVALID_TYPE', 'must be a string', 'Provide title.'),
-    {
-      field: 'title',
-      code: 'INVALID_TYPE',
-      why: 'must be a string',
-      hint: 'Provide title.',
-    },
-  );
+  assert.deepEqual(errorEntry('title', 'INVALID_TYPE', 'must be a string', 'Provide title.'), {
+    field: 'title',
+    code: 'INVALID_TYPE',
+    why: 'must be a string',
+    hint: 'Provide title.',
+  });
 });
 
 test('contextSecrets reads own data secrets without invoking getters or prototype properties', () => {
@@ -65,10 +62,7 @@ test('contextSecrets reads own data secrets without invoking getters or prototyp
   assert.deepEqual(contextSecrets(undefined), []);
   assert.deepEqual(contextSecrets('nope'), []);
   assert.deepEqual(contextSecrets({}), []);
-  assert.deepEqual(contextSecrets({ secrets: ['s1', 's1', '', 's2'] }), [
-    's1',
-    's2',
-  ]);
+  assert.deepEqual(contextSecrets({ secrets: ['s1', 's1', '', 's2'] }), ['s1', 's2']);
 
   let getterCalled = false;
   const withGetter = Object.defineProperty({}, 'secrets', {
@@ -141,10 +135,7 @@ test('chunkMarkdown respects limit, prefers newline boundaries, and avoids split
   // Optional minLimit guard (used by pr-review composer with MIN_CHUNK_LIMIT = 16)
   assert.equal(MIN_CHUNK_LIMIT, 16);
   const longText = 'A'.repeat(40);
-  assert.deepEqual(
-    chunkMarkdown(longText, MIN_CHUNK_LIMIT - 1, { minLimit: MIN_CHUNK_LIMIT }),
-    [longText],
-  );
+  assert.deepEqual(chunkMarkdown(longText, MIN_CHUNK_LIMIT - 1, { minLimit: MIN_CHUNK_LIMIT }), [longText]);
   const splitAtMin = chunkMarkdown(longText, MIN_CHUNK_LIMIT, {
     minLimit: MIN_CHUNK_LIMIT,
   });
@@ -170,35 +161,24 @@ test('isHttpUrl validates http(s) URLs, rejects unsafe/control characters, and h
 test('sanitizeInputValue supports sanitizeKeys flag while preserving default raw keys', () => {
   const secrets = ['TOPSECRET'];
   const input = {
-    'key_TOPSECRET': 'val_TOPSECRET',
-    nested: [{ 'inner_TOPSECRET': 'ok_TOPSECRET' }],
+    key_TOPSECRET: 'val_TOPSECRET',
+    nested: [{ inner_TOPSECRET: 'ok_TOPSECRET' }],
     num: 42,
   };
 
   const defaultResult = sanitizeInputValue(input, secrets);
   assert.ok(Object.prototype.hasOwnProperty.call(defaultResult, 'key_TOPSECRET'));
   assert.equal(defaultResult['key_TOPSECRET'], 'val_[REDACTED]');
-  assert.ok(
-    Object.prototype.hasOwnProperty.call(
-      defaultResult.nested[0],
-      'inner_TOPSECRET',
-    ),
-  );
+  assert.ok(Object.prototype.hasOwnProperty.call(defaultResult.nested[0], 'inner_TOPSECRET'));
   assert.equal(defaultResult.nested[0]['inner_TOPSECRET'], 'ok_[REDACTED]');
   assert.equal(defaultResult.num, 42);
 
   const sanitizedKeysResult = sanitizeInputValue(input, secrets, {
     sanitizeKeys: true,
   });
-  assert.equal(
-    Object.prototype.hasOwnProperty.call(sanitizedKeysResult, 'key_TOPSECRET'),
-    false,
-  );
+  assert.equal(Object.prototype.hasOwnProperty.call(sanitizedKeysResult, 'key_TOPSECRET'), false);
   assert.equal(sanitizedKeysResult['key_[REDACTED]'], 'val_[REDACTED]');
-  assert.equal(
-    sanitizedKeysResult.nested[0]['inner_[REDACTED]'],
-    'ok_[REDACTED]',
-  );
+  assert.equal(sanitizedKeysResult.nested[0]['inner_[REDACTED]'], 'ok_[REDACTED]');
 
   // Sparse array holes are preserved without throwing
   const sparse = [];
@@ -244,10 +224,7 @@ test('protocolHint returns field-specific hints and supports custom allowInputHi
   assert.match(protocolHint('urgency'), /normal, warning, critical/);
   assert.match(protocolHint('goal_id'), /non-empty string or null/);
   assert.match(protocolHint('item_id'), /string, number or null/);
-  assert.equal(
-    protocolHint('allow_input'),
-    'Use a boolean; true opts into the remark form on desktop.',
-  );
+  assert.equal(protocolHint('allow_input'), 'Use a boolean; true opts into the remark form on desktop.');
   assert.equal(
     protocolHint('allow_input', {
       allowInputHint: 'Custom allow_input hint.',
@@ -286,10 +263,7 @@ test('requiredText validates presence, type, blank, length, control chars, patte
   assert.equal(missing[6].why, 'letters only');
 
   assert.equal(requiredText(missing, '  ok  ', 'f', { max: 10, hint: 'h' }), 'ok');
-  assert.equal(
-    requiredText(missing, '  ok  ', 'f', { max: 10, hint: 'h', trim: false }),
-    '  ok  ',
-  );
+  assert.equal(requiredText(missing, '  ok  ', 'f', { max: 10, hint: 'h', trim: false }), '  ok  ');
   assert.equal(
     requiredText(missing, 'line1\nline2', 'f', {
       max: 20,
@@ -308,10 +282,7 @@ test('optionalText supports undefined passthrough, minLength, pattern, and patte
 
   assert.equal(optionalText(errors, 42, 'f', { max: 10, hint: 'h' }), null);
   assert.equal(optionalText(errors, '   ', 'f', { max: 10, hint: 'h' }), null);
-  assert.equal(
-    optionalText(errors, '   ', 'f', { max: 10, hint: 'h', minLength: 0 }),
-    '',
-  );
+  assert.equal(optionalText(errors, '   ', 'f', { max: 10, hint: 'h', minLength: 0 }), '');
   assert.equal(optionalText(errors, '12345678901', 'f', { max: 10, hint: 'h' }), null);
   assert.equal(optionalText(errors, 'a\nb', 'f', { max: 10, hint: 'h' }), null);
   assert.equal(
@@ -409,22 +380,16 @@ test('validateSourceBot handles alias, exampleBot hint, and checkOwnProperty opt
   // checkOwnProperty: true treats explicit source_bot: undefined as missing source_bot
   const ownMissing = [];
   assert.equal(
-    validateSourceBot(
-      { source_bot: undefined, source_agent: 'fallback-agent' },
-      ownMissing,
-      { checkOwnProperty: true },
-    ),
+    validateSourceBot({ source_bot: undefined, source_agent: 'fallback-agent' }, ownMissing, {
+      checkOwnProperty: true,
+    }),
     null,
   );
   assert.equal(ownMissing.length, 1);
 
   // checkOwnProperty: false falls back to source_agent when source_bot is undefined
   assert.equal(
-    validateSourceBot(
-      { source_bot: undefined, source_agent: 'fallback-agent' },
-      [],
-      { checkOwnProperty: false },
-    ),
+    validateSourceBot({ source_bot: undefined, source_agent: 'fallback-agent' }, [], { checkOwnProperty: false }),
     'fallback-agent',
   );
 });
@@ -499,14 +464,9 @@ test('compileError formats structured error with templateName, field, and redact
   assert.equal(errDefault.errors[0].code, 'COMPILE_ERROR');
   assert.equal(errDefault.errors[0].why, 'failed [REDACTED]');
 
-  const errCustom = compileError(
-    'tpl_S_TOK',
-    secrets,
-    'bad subject',
-    'SECRET_IN_SUBJECT',
-    'decision.id',
-    { redactTemplate: true },
-  );
+  const errCustom = compileError('tpl_S_TOK', secrets, 'bad subject', 'SECRET_IN_SUBJECT', 'decision.id', {
+    redactTemplate: true,
+  });
   assert.equal(errCustom.template, 'tpl_[REDACTED]');
   assert.equal(errCustom.errors[0].field, 'decision.id');
   assert.equal(errCustom.errors[0].code, 'SECRET_IN_SUBJECT');
@@ -514,14 +474,8 @@ test('compileError formats structured error with templateName, field, and redact
 
 test('safeTechIdentifier picks first secret-free seed matching pattern', () => {
   const pattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-  assert.equal(
-    safeTechIdentifier([], ['seed-1', 'seed-2'], pattern, 32, 'id-'),
-    'seed-1',
-  );
-  assert.equal(
-    safeTechIdentifier(['seed-1'], ['seed-1', 'seed-2'], pattern, 32, 'id-'),
-    'seed-2',
-  );
+  assert.equal(safeTechIdentifier([], ['seed-1', 'seed-2'], pattern, 32, 'id-'), 'seed-1');
+  assert.equal(safeTechIdentifier(['seed-1'], ['seed-1', 'seed-2'], pattern, 32, 'id-'), 'seed-2');
   const generated = safeTechIdentifier(['seed-1'], ['seed-1'], pattern, 16, 'id-');
   assert.ok(pattern.test(generated));
   assert.notEqual(generated, 'seed-1');

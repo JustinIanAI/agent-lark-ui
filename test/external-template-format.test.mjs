@@ -16,6 +16,7 @@ import { renderBlocksToElements } from '../src/blocks.mjs';
 import { fitsCardBudget } from '../src/card-budget.mjs';
 import { FEISHU_CARD_V2_PROFILE } from '../src/im-capability.mjs';
 
+/** @returns {Record<string, any>} */
 export function releaseReadinessDefinition() {
   return {
     template_schema_version: '1.0',
@@ -90,19 +91,16 @@ function hasError(result, code, field) {
   assert.equal(result.ok, false, `expected failure, got ${JSON.stringify(result)}`);
   assert.equal(result.code, 'INVALID_EXTERNAL_TEMPLATE');
   assert.ok(Array.isArray(result.errors));
-  const entry = result.errors.find(
-    (item) => item.code === code && (field === undefined || item.field === field),
-  );
-  assert.ok(
-    entry,
-    `missing error code=${code} field=${field ?? '*'} in ${JSON.stringify(result.errors)}`,
-  );
+  const entry = result.errors.find((item) => item.code === code && (field === undefined || item.field === field));
+  assert.ok(entry, `missing error code=${code} field=${field ?? '*'} in ${JSON.stringify(result.errors)}`);
   for (const item of result.errors) {
     assert.equal(typeof item.field, 'string');
     assert.equal(typeof item.code, 'string');
     assert.equal(typeof item.why, 'string');
     assert.equal(typeof item.hint, 'string');
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
     assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(item.why), false);
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
     assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(item.hint), false);
     assert.ok(item.why.length <= 300);
     assert.ok(item.hint.length <= 300);
@@ -185,21 +183,22 @@ test('top-level shape, version and identifiers are validated', () => {
 
   const wrongVersion = releaseReadinessDefinition();
   wrongVersion.template_schema_version = '2.0';
-  hasError(
-    validate(wrongVersion),
-    'UNSUPPORTED_TEMPLATE_SCHEMA_VERSION',
-    'template_schema_version',
-  );
+  hasError(validate(wrongVersion), 'UNSUPPORTED_TEMPLATE_SCHEMA_VERSION', 'template_schema_version');
 
   const wrongVersionType = releaseReadinessDefinition();
   wrongVersionType.template_schema_version = 1;
-  hasError(
-    validate(wrongVersionType),
-    'UNSUPPORTED_TEMPLATE_SCHEMA_VERSION',
-    'template_schema_version',
-  );
+  hasError(validate(wrongVersionType), 'UNSUPPORTED_TEMPLATE_SCHEMA_VERSION', 'template_schema_version');
 
-  for (const key of ['template', 'version', 'description', 'title_template', 'summary_template', 'fields', 'blocks', 'minimal_example']) {
+  for (const key of [
+    'template',
+    'version',
+    'description',
+    'title_template',
+    'summary_template',
+    'fields',
+    'blocks',
+    'minimal_example',
+  ]) {
     const raw = releaseReadinessDefinition();
     delete raw[key];
     hasError(validate(raw), 'MISSING_FIELD', key);
@@ -260,10 +259,7 @@ test('field definitions enforce unique names, reserved names, types and bounds',
   };
 
   assert.equal(validate(fieldTemplate({ name: 'value', type: 'string' })).ok, true);
-  assert.equal(
-    validate(fieldTemplate({ name: 'value', type: 'string_list' })).ok,
-    true,
-  );
+  assert.equal(validate(fieldTemplate({ name: 'value', type: 'string_list' })).ok, true);
 
   for (const reserved of RESERVED_FIELD_NAMES) {
     const raw = releaseReadinessDefinition();
@@ -320,11 +316,7 @@ test('field definitions enforce unique names, reserved names, types and bounds',
 
   const placeholderInHint = releaseReadinessDefinition();
   placeholderInHint.fields[0].hint = 'See {{service}}';
-  hasError(
-    validate(placeholderInHint),
-    'PLACEHOLDER_NOT_ALLOWED',
-    'fields[0].hint',
-  );
+  hasError(validate(placeholderInHint), 'PLACEHOLDER_NOT_ALLOWED', 'fields[0].hint');
 
   const longHint = releaseReadinessDefinition();
   longHint.fields[0].hint = 'h'.repeat(301);
@@ -384,7 +376,7 @@ test('forbidden keys anywhere are rejected before other checks and do not pollut
       }
       const result = validate(raw);
       hasError(result, 'FORBIDDEN_KEY');
-      assert.equal(({}).polluted, undefined);
+      assert.equal({}.polluted, undefined);
       assert.equal(Object.getOwnPropertyNames(Object.prototype).includes('polluted'), false);
     }
   }
@@ -462,15 +454,11 @@ test('placeholder grammar, counts and allowed leaves are enforced', () => {
   hasError(validate(tooLong), 'INVALID_LENGTH', 'title_template');
 
   const maxPlaceholders = releaseReadinessDefinition();
-  maxPlaceholders.title_template = '{{service}}'.repeat(
-    MAX_EXTERNAL_PLACEHOLDERS_PER_STRING,
-  );
+  maxPlaceholders.title_template = '{{service}}'.repeat(MAX_EXTERNAL_PLACEHOLDERS_PER_STRING);
   assert.equal(validate(maxPlaceholders).ok, true);
 
   const tooManyPlaceholders = releaseReadinessDefinition();
-  tooManyPlaceholders.title_template = '{{service}}'.repeat(
-    MAX_EXTERNAL_PLACEHOLDERS_PER_STRING + 1,
-  );
+  tooManyPlaceholders.title_template = '{{service}}'.repeat(MAX_EXTERNAL_PLACEHOLDERS_PER_STRING + 1);
   hasError(validate(tooManyPlaceholders), 'INVALID_LENGTH', 'title_template');
 
   const subjectTooLong = releaseReadinessDefinition();
@@ -496,15 +484,8 @@ test('options align with protocol per kind and static keys', () => {
   assert.equal(validate(withOptions(undefined, undefined)).ok, true);
   assert.equal(validate(withOptions('approval', undefined)).ok, true);
   assert.equal(validate(withOptions('approval', [opt('a'), opt('b')])).ok, true);
-  assert.equal(
-    validate(withOptions('approval', [opt('a'), opt('b'), opt('c'), opt('d')])).ok,
-    true,
-  );
-  for (const bad of [
-    [opt('a')],
-    [],
-    [opt('a'), opt('b'), opt('c'), opt('d'), opt('e')],
-  ]) {
+  assert.equal(validate(withOptions('approval', [opt('a'), opt('b'), opt('c'), opt('d')])).ok, true);
+  for (const bad of [[opt('a')], [], [opt('a'), opt('b'), opt('c'), opt('d'), opt('e')]]) {
     hasError(validate(withOptions('approval', bad)), 'INVALID_OPTION', 'options');
   }
 
@@ -537,30 +518,18 @@ test('options align with protocol per kind and static keys', () => {
   sparse.options[0] = opt('a');
   hasError(validate(sparse), 'INVALID_OPTION');
 
-  const payload = withOptions('approval', [
-    { id: 'a', label: 'A', payload: { run: true } },
-    opt('b'),
-  ]);
+  const payload = withOptions('approval', [{ id: 'a', label: 'A', payload: { run: true } }, opt('b')]);
   hasError(validate(payload), 'INVALID_OPTION', 'options[0]');
 
-  const unknownKey = withOptions('approval', [
-    { id: 'a', label: 'A', 'sk-live/SECRET': 'x' },
-    opt('b'),
-  ]);
+  const unknownKey = withOptions('approval', [{ id: 'a', label: 'A', 'sk-live/SECRET': 'x' }, opt('b')]);
   const unknownResult = validate(unknownKey);
   hasError(unknownResult, 'INVALID_OPTION', 'options[0]');
   assert.equal(JSON.stringify(unknownResult).includes('SECRET'), false);
 
-  const badStyle = withOptions('approval', [
-    { id: 'a', label: 'A', style: 'glowing' },
-    opt('b'),
-  ]);
+  const badStyle = withOptions('approval', [{ id: 'a', label: 'A', style: 'glowing' }, opt('b')]);
   hasError(validate(badStyle), 'INVALID_OPTION');
 
-  const badLabel = withOptions('approval', [
-    { id: 'a', label: '   ' },
-    opt('b'),
-  ]);
+  const badLabel = withOptions('approval', [{ id: 'a', label: '   ' }, opt('b')]);
   hasError(validate(badLabel), 'INVALID_OPTION');
 
   const duplicateId = withOptions('approval', [
@@ -609,27 +578,11 @@ test('declarative block templates validate type-specific fields and bounds', () 
     true,
   );
 
+  hasError(validate(withBlocks([{ type: 'actions', request: {} }])), 'FORBIDDEN_BLOCK_TYPE', 'blocks[0].type');
+  hasError(validate(withBlocks([{ type: 'table', table: {} }])), 'UNKNOWN_BLOCK_TYPE', 'blocks[0].type');
+  hasError(validate(withBlocks([{ type: 'custom', markdown: 'x' }])), 'UNKNOWN_BLOCK_TYPE', 'blocks[0].type');
   hasError(
-    validate(withBlocks([{ type: 'actions', request: {} }])),
-    'FORBIDDEN_BLOCK_TYPE',
-    'blocks[0].type',
-  );
-  hasError(
-    validate(withBlocks([{ type: 'table', table: {} }])),
-    'UNKNOWN_BLOCK_TYPE',
-    'blocks[0].type',
-  );
-  hasError(
-    validate(withBlocks([{ type: 'custom', markdown: 'x' }])),
-    'UNKNOWN_BLOCK_TYPE',
-    'blocks[0].type',
-  );
-  hasError(
-    validate(
-      withBlocks([
-        { type: 'collapsible', title: 'Title', markdown: 'Body', blocks: [] },
-      ]),
-    ),
+    validate(withBlocks([{ type: 'collapsible', title: 'Title', markdown: 'Body', blocks: [] }])),
     'UNKNOWN_FIELD',
     'blocks[0]',
   );
@@ -639,40 +592,17 @@ test('declarative block templates validate type-specific fields and bounds', () 
     'blocks[0].tone',
   );
   hasError(
-    validate(
-      withBlocks([
-        { type: 'collapsible', title: 'Title', expanded: 'yes', markdown: 'Body' },
-      ]),
-    ),
+    validate(withBlocks([{ type: 'collapsible', title: 'Title', expanded: 'yes', markdown: 'Body' }])),
     'INVALID_TYPE',
     'blocks[0].expanded',
   );
   for (const imgKey of ['not_img', 'img_', 'img_a..b', 'img_a/b', 'img_' + 'a'.repeat(253)]) {
-    hasError(
-      validate(withBlocks([{ type: 'image', img_key: imgKey }])),
-      'INVALID_CONTENT',
-      'blocks[0].img_key',
-    );
+    hasError(validate(withBlocks([{ type: 'image', img_key: imgKey }])), 'INVALID_CONTENT', 'blocks[0].img_key');
   }
-  assert.equal(
-    validate(withBlocks([{ type: 'image', img_key: 'img_a' }])).ok,
-    true,
-  );
-  hasError(
-    validate(withBlocks([{ type: 'summary' }])),
-    'MISSING_FIELD',
-    'blocks[0].markdown',
-  );
-  hasError(
-    validate(withBlocks([{ type: 'collapsible', markdown: 'Body' }])),
-    'MISSING_FIELD',
-    'blocks[0].title',
-  );
-  hasError(
-    validate(withBlocks([{ type: 'image' }])),
-    'MISSING_FIELD',
-    'blocks[0].img_key',
-  );
+  assert.equal(validate(withBlocks([{ type: 'image', img_key: 'img_a' }])).ok, true);
+  hasError(validate(withBlocks([{ type: 'summary' }])), 'MISSING_FIELD', 'blocks[0].markdown');
+  hasError(validate(withBlocks([{ type: 'collapsible', markdown: 'Body' }])), 'MISSING_FIELD', 'blocks[0].title');
+  hasError(validate(withBlocks([{ type: 'image' }])), 'MISSING_FIELD', 'blocks[0].img_key');
   hasError(validate(withBlocks([])), 'INVALID_LENGTH', 'blocks');
   hasError(
     validate(
@@ -685,19 +615,8 @@ test('declarative block templates validate type-specific fields and bounds', () 
     'INVALID_LENGTH',
     'blocks',
   );
-  hasError(
-    validate(withBlocks('not-an-array')),
-    'INVALID_TYPE',
-    'blocks',
-  );
-  assert.equal(
-    validate(
-      withBlocks(
-        Array.from({ length: MAX_EXTERNAL_BLOCKS }, () => ({ type: 'divider' })),
-      ),
-    ).ok,
-    true,
-  );
+  hasError(validate(withBlocks('not-an-array')), 'INVALID_TYPE', 'blocks');
+  assert.equal(validate(withBlocks(Array.from({ length: MAX_EXTERNAL_BLOCKS }, () => ({ type: 'divider' })))).ok, true);
 });
 
 test('minimal_example is sanitized, forbidden-scanned and shape-checked', () => {
@@ -744,21 +663,17 @@ test('minimal_example is sanitized, forbidden-scanned and shape-checked', () => 
   assert.equal(validated.ok, true, JSON.stringify(validated));
   assert.throws(
     () => buildExternalTemplate(validated.definition),
-    (error) => {
-      assert.equal(error.name, 'TemplateValidationError');
-      assert.equal(error.result.code, 'INVALID_EXTERNAL_TEMPLATE');
-      assert.equal(error.result.errors[0].field, 'minimal_example');
-      assert.equal(error.result.errors[0].code, 'INVALID_EXAMPLE');
-      assert.equal(
-        error.result.errors[0].why,
-        'minimal_example did not compile (MISSING_REQUIRED_EVIDENCE)',
-      );
-      assert.equal(
-        error.result.errors[0].hint,
-        'Fix minimal_example so it compiles against this template.',
-      );
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.equal(error.name, 'TemplateValidationError');
+        assert.equal(error.result.code, 'INVALID_EXTERNAL_TEMPLATE');
+        assert.equal(error.result.errors[0].field, 'minimal_example');
+        assert.equal(error.result.errors[0].code, 'INVALID_EXAMPLE');
+        assert.equal(error.result.errors[0].why, 'minimal_example did not compile (MISSING_REQUIRED_EVIDENCE)');
+        assert.equal(error.result.errors[0].hint, 'Fix minimal_example so it compiles against this template.');
+        return true;
+      }
+    ),
   );
 });
 
@@ -796,14 +711,11 @@ test('validation does not mutate input or prototype and returns deterministic so
   assert.equal(first.ok, false);
   assert.deepEqual(first, second);
   assert.equal(JSON.stringify(raw), before);
-  assert.equal(({}).polluted, undefined);
-  const keys = first.errors.map(
-    (entry) => `${entry.field}|${entry.code}|${entry.why}|${entry.hint}`,
-  );
+  assert.equal({}.polluted, undefined);
+  const keys = first.errors.map((entry) => `${entry.field}|${entry.code}|${entry.why}|${entry.hint}`);
   const sorted = [...keys].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   assert.deepEqual(keys, sorted);
 });
-
 
 test('default max_length is 200 for string_list and 2000 for string in validated definitions', () => {
   const raw = releaseReadinessDefinition();
@@ -853,9 +765,7 @@ test('the four new block types compile from external templates (Slice 1)', () =>
       {
         type: 'review_bug_matrix',
         categories: [{ category: '内存泄漏', p0: 1, p1: 2, p2: 3 }],
-        review_links: [
-          { label: 'R1', url: 'https://github.com/a/b/pull/1#review-1' },
-        ],
+        review_links: [{ label: 'R1', url: 'https://github.com/a/b/pull/1#review-1' }],
       },
     ]),
   );
@@ -887,7 +797,14 @@ test('new external block types honor when_field gating', () => {
   };
   const gatedTemplate = buildExternalTemplate(
     withBlocks([
-      { type: 'metric_row', when_field: 'risks', items: [{ label: 'a', value: '1' }, { label: 'b', value: '2' }] },
+      {
+        type: 'metric_row',
+        when_field: 'risks',
+        items: [
+          { label: 'a', value: '1' },
+          { label: 'b', value: '2' },
+        ],
+      },
     ]),
   );
   const inputWithoutRisks = {
@@ -903,10 +820,7 @@ test('new external block types honor when_field gating', () => {
     withoutRisks.blocks.map((block) => block.type),
     ['actions'],
   );
-  assert.deepEqual(
-    withoutRisks.blocks.length,
-    1,
-  );
+  assert.deepEqual(withoutRisks.blocks.length, 1);
 
   const inputWithRisks = {
     ...inputWithoutRisks,
@@ -953,11 +867,7 @@ test('new external block types validate identically to the built-in IR', () => {
     { type: 'diff_summary', when_field: 'risks', files: -1, added: 0, deleted: 0 },
     { type: 'metric_row', when_field: 'risks', items: [{ label: 'a\0', value: '1' }] },
   ];
-  assert.equal(
-    validate(withBlocks(gatedBlocks)).ok,
-    true,
-    JSON.stringify(validate(withBlocks(gatedBlocks)).errors),
-  );
+  assert.equal(validate(withBlocks(gatedBlocks)).ok, true, JSON.stringify(validate(withBlocks(gatedBlocks)).errors));
   const boundsTemplate = buildExternalTemplate(withBlocks(gatedBlocks));
   const compileResult = boundsTemplate.compile({
     ...releaseReadinessDefinition().minimal_example,
@@ -973,8 +883,7 @@ test('new external block types validate identically to the built-in IR', () => {
   );
   assert.ok(contentError, JSON.stringify(compileResult.errors));
   const labelError = compileResult.errors.find(
-    (entry) =>
-      entry.code === 'INVALID_CONTENT' && entry.field === 'blocks[2].items[0].label',
+    (entry) => entry.code === 'INVALID_CONTENT' && entry.field === 'blocks[2].items[0].label',
   );
   assert.ok(labelError, JSON.stringify(compileResult.errors));
 });
@@ -985,16 +894,8 @@ test('actions stays forbidden and unknown types stay unknown for external templa
     raw.blocks = blocks;
     return raw;
   };
-  hasError(
-    validate(withBlocks([{ type: 'actions', request: {} }])),
-    'FORBIDDEN_BLOCK_TYPE',
-    'blocks[0].type',
-  );
-  hasError(
-    validate(withBlocks([{ type: 'bogus_block', markdown: 'x' }])),
-    'UNKNOWN_BLOCK_TYPE',
-    'blocks[0].type',
-  );
+  hasError(validate(withBlocks([{ type: 'actions', request: {} }])), 'FORBIDDEN_BLOCK_TYPE', 'blocks[0].type');
+  hasError(validate(withBlocks([{ type: 'bogus_block', markdown: 'x' }])), 'UNKNOWN_BLOCK_TYPE', 'blocks[0].type');
 });
 
 test('external markdown fields are normalized before validation', () => {
@@ -1006,10 +907,7 @@ test('external markdown fields are normalized before validation', () => {
   // The declaration-level string bound still applies to the template source
   // (a 20001-char declared string fails definition validation).
   const huge = 'x'.repeat(20_001);
-  assert.equal(
-    validate(withBlocks([{ type: 'summary', markdown: `intro\n\n${huge}\n\noutro` }])).ok,
-    false,
-  );
+  assert.equal(validate(withBlocks([{ type: 'summary', markdown: `intro\n\n${huge}\n\noutro` }])).ok, false);
   // A short declaration whose RENDERED value exceeds the block budget folds
   // at compile time before validateBlocks sees it (REQ-CU-015): the summary
   // field declares the maximum 20000-char bound, the rendered block (with
@@ -1055,9 +953,7 @@ test('P1-5: external-template 20,004-char summary emits real collapsible_panel',
     kind: 'approval',
     title_template: 'T',
     summary_template: 'S',
-    fields: [
-      { name: 'body', type: 'string', required: true, single_line: false, max_length: 20_000, hint: 'x' },
-    ],
+    fields: [{ name: 'body', type: 'string', required: true, single_line: false, max_length: 20_000, hint: 'x' }],
     subject: {},
     blocks: [{ type: 'summary', markdown: 'PRE {{body}} trailing' }],
     minimal_example: { request_id: 'x', source_bot: 'b', body: 'd' },
@@ -1199,8 +1095,7 @@ test('R3-P2-2: runtime javascript: review_link is non-blocking — compile ok + 
   const out = t.compile({ request_id: 'r', source_bot: 'b', u: 'javascript:alert(1)' });
   assert.equal(out.ok, true, 'non-blocking Strategy B: compilation succeeds');
   assert.ok(
-    Array.isArray(out.warnings) &&
-      out.warnings.some((w) => w.code === 'UNSAFE_REVIEW_LINK_REJECTED'),
+    Array.isArray(out.warnings) && out.warnings.some((w) => w.code === 'UNSAFE_REVIEW_LINK_REJECTED'),
     'warning propagated with the successful compile',
   );
   const elementsStr = JSON.stringify(out.elements);

@@ -129,21 +129,20 @@ export function riskCalloutBlocks(input, chunkLimit, maxMarkdown) {
   const minLine = lines.reduce((min, line) => Math.min(min, line.length), Infinity);
   if (chunkLimit < minLine) {
     const markdown = lines.join('\n').slice(0, maxMarkdown);
-    return [{
-      type: 'callout',
-      tone: 'warning',
-      title: '风险提示',
-      markdown,
-    }];
+    return [
+      {
+        type: 'callout',
+        tone: 'warning',
+        title: '风险提示',
+        markdown,
+      },
+    ];
   }
   const chunks = chunkMarkdown(lines.join('\n'), chunkLimit, CHUNK_OPTIONS);
   return chunks.map((markdown, index) => ({
     type: 'callout',
     tone: 'warning',
-    title:
-      chunks.length === 1
-        ? '风险提示'
-        : `风险提示 (${index + 1}/${chunks.length})`,
+    title: chunks.length === 1 ? '风险提示' : `风险提示 (${index + 1}/${chunks.length})`,
     markdown: markdown.slice(0, maxMarkdown),
   }));
 }
@@ -180,9 +179,7 @@ export function evidenceCollapsibleBlocks(input, chunkLimit, maxMarkdown) {
       const moduleText = collapseWhitespace(entry.module);
       const summaryText = collapseWhitespace(entry.summary);
       const filesSuffix =
-        Array.isArray(entry.files) && entry.files.length > 0
-          ? `（文件：${entry.files.join(', ')}）`
-          : '';
+        Array.isArray(entry.files) && entry.files.length > 0 ? `（文件：${entry.files.join(', ')}）` : '';
       return `- **${moduleText}**：${summaryText}${filesSuffix}`;
     });
     evidenceParts.push(`### 模块变更亮点\n\n${bullets.join('\n')}`);
@@ -199,17 +196,14 @@ export function evidenceCollapsibleBlocks(input, chunkLimit, maxMarkdown) {
   // text into one block); derive a hard slice bound from the cap instead.
   const hardLimit = Math.max(1, Math.min(chunkLimit, maxMarkdown));
   const joined = evidenceParts.join('\n\n');
-  const chunks = joined.length <= hardLimit
-    ? [joined]
-    : chunkMarkdown(joined, hardLimit, CHUNK_OPTIONS).map((chunk) =>
-        chunk.slice(0, maxMarkdown),
-      );
+  const chunks =
+    joined.length <= hardLimit
+      ? [joined]
+      : chunkMarkdown(joined, hardLimit, CHUNK_OPTIONS).map((chunk) => chunk.slice(0, maxMarkdown));
   return chunks.map((markdown, index) => ({
     type: 'collapsible',
     title:
-      chunks.length === 1
-        ? '查看 Diff 摘要 / 完整证据'
-        : `查看 Diff 摘要 / 完整证据 (${index + 1}/${chunks.length})`,
+      chunks.length === 1 ? '查看 Diff 摘要 / 完整证据' : `查看 Diff 摘要 / 完整证据 (${index + 1}/${chunks.length})`,
     expanded: false,
     markdown,
   }));
@@ -259,11 +253,7 @@ export function reviewRoundMatrixBlock(input) {
  * @returns {object|null}
  */
 function metricRowBlock(input) {
-  if (
-    !Array.isArray(input.metrics) ||
-    input.metrics.length < 2 ||
-    input.metrics.length > 4
-  ) {
+  if (!Array.isArray(input.metrics) || input.metrics.length < 2 || input.metrics.length > 4) {
     return null;
   }
   return {
@@ -339,11 +329,10 @@ export function executiveFoldBlock(input, chunkLimit, maxMarkdown) {
   // the profile limit is below MIN_CHUNK_LIMIT (chunkMarkdown merges).
   const hardLimit = Math.max(1, Math.min(chunkLimit, maxMarkdown));
   const joined = parts.join('\n\n');
-  const markdown = joined.length <= hardLimit
-    ? [joined]
-    : chunkMarkdown(joined, hardLimit, CHUNK_OPTIONS).map((chunk) =>
-        chunk.slice(0, maxMarkdown),
-      );
+  const markdown =
+    joined.length <= hardLimit
+      ? [joined]
+      : chunkMarkdown(joined, hardLimit, CHUNK_OPTIONS).map((chunk) => chunk.slice(0, maxMarkdown));
   return markdown.map((content, index) => ({
     type: 'collapsible',
     title:

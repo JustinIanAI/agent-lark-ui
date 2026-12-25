@@ -20,15 +20,9 @@ import {
   COMMON_ENVELOPE_FIELDS,
   buildEnvelopeJsonSchema,
 } from '../src/templates/base-template.mjs';
-import {
-  INFO_REQUEST_MINIMAL_EXAMPLE,
-  validateInfoRequestInput,
-} from '../src/templates/info-request.mjs';
+import { INFO_REQUEST_MINIMAL_EXAMPLE, validateInfoRequestInput } from '../src/templates/info-request.mjs';
 import { TemplateValidationError as PrReviewTemplateValidationError } from '../src/templates/pr-review.mjs';
-import {
-  TemplateValidationError as SharedTemplateValidationError,
-  requiredText,
-} from '../src/templates/shared.mjs';
+import { TemplateValidationError as SharedTemplateValidationError, requiredText } from '../src/templates/shared.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -109,9 +103,7 @@ class PilotTemplate extends BaseDecisionTemplate {
     if (this._extraBlocks) {
       return this._extraBlocks(prepared);
     }
-    const blocks = [
-      { type: 'summary', markdown: `**${prepared.topic}**` },
-    ];
+    const blocks = [{ type: 'summary', markdown: `**${prepared.topic}**` }];
     if (prepared.notes) {
       blocks.push({
         type: 'callout',
@@ -121,7 +113,7 @@ class PilotTemplate extends BaseDecisionTemplate {
       });
     }
     if (this._includeActions) {
-      blocks.push({ type: 'actions', request: prepared.request });
+      blocks.push(/** @type {any} */ ({ type: 'actions', request: prepared.request }));
     }
     return blocks;
   }
@@ -219,10 +211,7 @@ test('BaseDecisionTemplate unifies envelope validation and MISSING_REQUIRED_EVID
   assert.ok(unknown.errors.some((e) => e.code === 'UNKNOWN_FIELD'));
 
   const polluted = JSON.parse(
-    JSON.stringify(PILOT_EXAMPLE).replace(
-      '"topic"',
-      '"__proto__":{"polluted":true},"topic"',
-    ),
+    JSON.stringify(PILOT_EXAMPLE).replace('"topic"', '"__proto__":{"polluted":true},"topic"'),
   );
   const forbidden = tpl.validate(polluted);
   assert.equal(forbidden.code, 'INVALID_TEMPLATE_INPUT');
@@ -240,11 +229,7 @@ test('BaseDecisionTemplate unifies envelope validation and MISSING_REQUIRED_EVID
     images: Array.from({ length: 6 }, (_, i) => ({ img_key: `img_k_${i}` })),
   });
   assert.equal(tooManyImages.code, 'INVALID_TEMPLATE_INPUT');
-  assert.ok(
-    tooManyImages.errors.some(
-      (e) => e.field === 'images' && e.code === 'INVALID_LENGTH',
-    ),
-  );
+  assert.ok(tooManyImages.errors.some((e) => e.field === 'images' && e.code === 'INVALID_LENGTH'));
 
   // assertValid throws TemplateValidationError on failure and passes on success
   assert.deepEqual(tpl.assertValid(PILOT_EXAMPLE), {
@@ -254,10 +239,12 @@ test('BaseDecisionTemplate unifies envelope validation and MISSING_REQUIRED_EVID
   });
   assert.throws(
     () => tpl.assertValid({}),
-    (err) =>
-      err instanceof TemplateValidationError &&
-      err.code === 'MISSING_REQUIRED_EVIDENCE' &&
-      err.template === 'base-test-pilot',
+    /** @type {(err: any) => any} */ (
+      (err) =>
+        err instanceof TemplateValidationError &&
+        err.code === 'MISSING_REQUIRED_EVIDENCE' &&
+        err.template === 'base-test-pilot'
+    ),
   );
 });
 
@@ -270,20 +257,14 @@ test('BaseDecisionTemplate sync & async compilation lifecycle, layoutHint, and a
   assert.equal(syncRes.blocks.length, 3);
   assert.equal(syncRes.blocks[2].type, 'actions');
   assert.equal(syncRes.card.schema, '2.0');
-  assert.equal(
-    syncRes.card.header.title.content,
-    '[Pilot · pilot-bot] Confirm deployment window',
-  );
+  assert.equal(syncRes.card.header.title.content, '[Pilot · pilot-bot] Confirm deployment window');
   assert.deepEqual(syncRes.elements, syncRes.card.body.elements);
 
   // Subclass returning its own actions block does not get a duplicate
   const withOwnActions = new PilotTemplate({ includeActions: true });
   const ownRes = withOwnActions.compile(PILOT_EXAMPLE);
   assert.equal(ownRes.ok, true);
-  assert.equal(
-    ownRes.blocks.filter((b) => b.type === 'actions').length,
-    1,
-  );
+  assert.equal(ownRes.blocks.filter((b) => b.type === 'actions').length, 1);
 
   // Invalid layoutHint: sync returns structured INVALID_LAYOUT_HINT envelope
   const badHintSync = tpl.compile(PILOT_EXAMPLE, { layoutHint: 'invalid-mode' });
@@ -294,25 +275,20 @@ test('BaseDecisionTemplate sync & async compilation lifecycle, layoutHint, and a
   // Invalid layoutHint: async rejects with ComposerError
   await assert.rejects(
     () => tpl.compileAsync(PILOT_EXAMPLE, { layoutHint: 'invalid-mode' }),
-    (err) => err instanceof ComposerError && err.code === 'INVALID_LAYOUT_HINT',
+    /** @type {(err: any) => any} */ ((err) => err instanceof ComposerError && err.code === 'INVALID_LAYOUT_HINT'),
   );
 
   // Sync compile with explicit adapter degrades to core + COMPOSER_ADAPTER_FALLBACK warning
   const adapter = {
     name: 'test-async-adapter',
     async compose(blocks) {
-      return [
-        { type: 'summary', markdown: '**Adapted summary**' },
-        blocks[blocks.length - 1],
-      ];
+      return [{ type: 'summary', markdown: '**Adapted summary**' }, blocks[blocks.length - 1]];
     },
   };
   const syncWithAdapter = tpl.compile(PILOT_EXAMPLE, { adapter });
   assert.equal(syncWithAdapter.ok, true);
   assert.ok(
-    syncWithAdapter.warnings?.some(
-      (w) => w.code === 'COMPOSER_ADAPTER_FALLBACK' && w.adapter === 'test-async-adapter',
-    ),
+    syncWithAdapter.warnings?.some((w) => w.code === 'COMPOSER_ADAPTER_FALLBACK' && w.adapter === 'test-async-adapter'),
   );
   assert.equal(syncWithAdapter.blocks[0].markdown, '**Confirm deployment window**');
 
@@ -335,10 +311,7 @@ test('BaseDecisionTemplate sync & async compilation lifecycle, layoutHint, and a
   assert.equal(asyncFallback.ok, true);
   assert.ok(
     asyncFallback.warnings?.some(
-      (w) =>
-        w.code === 'COMPOSER_ADAPTER_FALLBACK' &&
-        w.adapter === 'failing-adapter' &&
-        w.reason === 'error',
+      (w) => w.code === 'COMPOSER_ADAPTER_FALLBACK' && w.adapter === 'failing-adapter' && w.reason === 'error',
     ),
   );
   assert.equal(asyncFallback.blocks[0].markdown, '**Confirm deployment window**');
@@ -369,9 +342,7 @@ test('BaseDecisionTemplate checks fitsCardBudget and emits single CARD_BUDGET_UN
   const res = tpl.compile(PILOT_EXAMPLE, { capabilityProfile: tightProfile });
   assert.equal(res.ok, true);
   assert.equal(fitsCardBudget(res.card, tightProfile), false);
-  const unfitWarnings = (res.warnings ?? []).filter(
-    (w) => w.code === 'CARD_BUDGET_UNFIT',
-  );
+  const unfitWarnings = (res.warnings ?? []).filter((w) => w.code === 'CARD_BUDGET_UNFIT');
   assert.equal(unfitWarnings.length, 1);
 
   // Case 2: Custom renderCard that bypasses degradeCardBudget -> base fitsCardBudget check still catches overflow
@@ -395,9 +366,7 @@ test('BaseDecisionTemplate checks fitsCardBudget and emits single CARD_BUDGET_UN
     capabilityProfile: tightProfile,
   });
   assert.equal(res2.ok, true);
-  const unfit2 = (res2.warnings ?? []).filter(
-    (w) => w.code === 'CARD_BUDGET_UNFIT',
-  );
+  const unfit2 = (res2.warnings ?? []).filter((w) => w.code === 'CARD_BUDGET_UNFIT');
   assert.equal(unfit2.length, 1);
   assert.ok(unfit2[0].bytes_over > 0);
   assert.ok(unfit2[0].elements_over > 0);
@@ -429,15 +398,9 @@ test('BaseDecisionTemplate sanitizes secrets, re-binds subject_id, and fails clo
 test('buildEnvelopeJsonSchema and getSchema() sanitize and return defensive copies', () => {
   assert.equal(Object.isFrozen(COMMON_ENVELOPE_FIELDS), true);
   assert.equal(Object.isFrozen(PILOT_SCHEMA), true);
-  assert.equal(
-    PILOT_SCHEMA.$schema,
-    'https://json-schema.org/draft/2020-12/schema',
-  );
+  assert.equal(PILOT_SCHEMA.$schema, 'https://json-schema.org/draft/2020-12/schema');
   assert.deepEqual(PILOT_SCHEMA.required, ['request_id', 'topic']);
-  assert.deepEqual(PILOT_SCHEMA.anyOf, [
-    { required: ['source_bot'] },
-    { required: ['source_agent'] },
-  ]);
+  assert.deepEqual(PILOT_SCHEMA.anyOf, [{ required: ['source_bot'] }, { required: ['source_agent'] }]);
   for (const field of COMMON_ENVELOPE_FIELDS) {
     assert.ok(
       Object.prototype.hasOwnProperty.call(PILOT_SCHEMA.properties, field),
@@ -461,10 +424,7 @@ test('buildEnvelopeJsonSchema and getSchema() sanitize and return defensive copi
 });
 
 test('info-request.mjs pilot is decoupled from concrete IM rendering and composer layers', () => {
-  const source = fs.readFileSync(
-    path.join(ROOT, 'src/templates/info-request.mjs'),
-    'utf8',
-  );
+  const source = fs.readFileSync(path.join(ROOT, 'src/templates/info-request.mjs'), 'utf8');
   assert.equal(source.includes('hitl-card.mjs'), false);
   assert.equal(source.includes('l4-pipeline.mjs'), false);
   assert.equal(source.includes('card-budget.mjs'), false);
@@ -476,10 +436,7 @@ test('TemplateValidationError is defined in shared.mjs, re-exported from pr-revi
   assert.equal(TemplateValidationError, SharedTemplateValidationError);
   assert.equal(TemplateValidationError, PrReviewTemplateValidationError);
 
-  const baseSource = fs.readFileSync(
-    path.join(ROOT, 'src/templates/base-template.mjs'),
-    'utf8',
-  );
+  const baseSource = fs.readFileSync(path.join(ROOT, 'src/templates/base-template.mjs'), 'utf8');
   assert.equal(baseSource.includes('./pr-review.mjs'), false);
 });
 
@@ -612,11 +569,7 @@ test('BaseDecisionTemplate supports useDecisionSurfaceComposer: true (sync, asyn
   };
   const syncAdapterRes = tpl.compile(PILOT_EXAMPLE, { adapter: validAdapter });
   assert.equal(syncAdapterRes.ok, true);
-  assert.ok(
-    syncAdapterRes.warnings?.some(
-      (w) => w.code === 'COMPOSER_ADAPTER_FALLBACK' && w.adapter === 'ds-adapter',
-    ),
-  );
+  assert.ok(syncAdapterRes.warnings?.some((w) => w.code === 'COMPOSER_ADAPTER_FALLBACK' && w.adapter === 'ds-adapter'));
 
   // Async compile without adapter matches core with zero warnings
   const asyncCore = await tpl.compileAsync(PILOT_EXAMPLE);
@@ -645,10 +598,7 @@ test('BaseDecisionTemplate supports useDecisionSurfaceComposer: true (sync, asyn
   assert.equal(asyncFailed.ok, true);
   assert.ok(
     asyncFailed.warnings?.some(
-      (w) =>
-        w.code === 'COMPOSER_ADAPTER_FALLBACK' &&
-        w.adapter === 'ds-failing' &&
-        w.reason === 'error',
+      (w) => w.code === 'COMPOSER_ADAPTER_FALLBACK' && w.adapter === 'ds-failing' && w.reason === 'error',
     ),
   );
   assert.deepEqual(asyncFailed.blocks, detailedSync.blocks);
@@ -672,10 +622,7 @@ test('BaseDecisionTemplate supports useDecisionSurfaceComposer: true (sync, asyn
   assert.equal(asyncOverflow.ok, true);
   assert.ok(
     asyncOverflow.warnings?.some(
-      (w) =>
-        w.code === 'COMPOSER_ADAPTER_FALLBACK' &&
-        w.adapter === 'ds-overflow' &&
-        w.reason === 'invalid_output',
+      (w) => w.code === 'COMPOSER_ADAPTER_FALLBACK' && w.adapter === 'ds-overflow' && w.reason === 'invalid_output',
     ),
   );
   assert.ok(asyncOverflow.blocks.length <= MAX_BLOCKS);
@@ -694,10 +641,7 @@ test('BaseDecisionTemplate supports useDecisionSurfaceComposer: true (sync, asyn
 });
 
 test('pr-review.mjs is migrated to BaseDecisionTemplate and decoupled from rendering/pipeline/composer layers', async () => {
-  const source = fs.readFileSync(
-    path.join(ROOT, 'src/templates/pr-review.mjs'),
-    'utf8',
-  );
+  const source = fs.readFileSync(path.join(ROOT, 'src/templates/pr-review.mjs'), 'utf8');
   assert.equal(source.includes('hitl-card.mjs'), false);
   assert.equal(source.includes('l4-pipeline.mjs'), false);
   assert.equal(source.includes('card-budget.mjs'), false);
@@ -762,10 +706,7 @@ test('pr-review.mjs is migrated to BaseDecisionTemplate and decoupled from rende
   });
   assert.equal(secretSubjectRes.ok, false);
   assert.equal(secretSubjectRes.code, 'TEMPLATE_COMPILE_ERROR');
-  assert.equal(
-    secretSubjectRes.errors.find((e) => e.field === 'subject_id')?.code,
-    'SECRET_IN_SUBJECT',
-  );
+  assert.equal(secretSubjectRes.errors.find((e) => e.field === 'subject_id')?.code, 'SECRET_IN_SUBJECT');
   assert.equal(
     JSON.stringify(secretSubjectRes).includes(overlapSecret),
     false,
@@ -791,10 +732,7 @@ test('pr-review.mjs is migrated to BaseDecisionTemplate and decoupled from rende
     { secrets: ['unrelated-secret-value'] },
   );
   assert.equal(roundsRes.ok, true, JSON.stringify(roundsRes.errors));
-  assert.equal(
-    JSON.stringify(roundsRes).includes('https://github.com/acme/repo/pull/1#discussion_r12345'),
-    true,
-  );
+  assert.equal(JSON.stringify(roundsRes).includes('https://github.com/acme/repo/pull/1#discussion_r12345'), true);
 });
 
 test('BaseDecisionTemplate supports resolveHeaderTemplate, optionsErrorsAsMissing, detailMarkdown, and propertyOrder', () => {
@@ -975,7 +913,11 @@ test('all six newly migrated built-in templates extend BaseDecisionTemplate, sup
 
   for (const spec of migratedTemplates) {
     const source = fs.readFileSync(path.join(ROOT, spec.file), 'utf8');
-    assert.equal(source.includes('extends BaseDecisionTemplate'), true, `${spec.name} should extend BaseDecisionTemplate`);
+    assert.equal(
+      source.includes('extends BaseDecisionTemplate'),
+      true,
+      `${spec.name} should extend BaseDecisionTemplate`,
+    );
     assert.equal(source.includes('buildEnvelopeJsonSchema('), true, `${spec.name} should use buildEnvelopeJsonSchema`);
     assert.equal(source.includes('hitl-card.mjs'), false, `${spec.name} must not import hitl-card.mjs`);
     assert.equal(source.includes('l4-pipeline.mjs'), false, `${spec.name} must not import l4-pipeline.mjs`);
@@ -1008,9 +950,7 @@ test('all six newly migrated built-in templates extend BaseDecisionTemplate, sup
     const tightRes = compile(example, { capabilityProfile: tightProfile });
     assert.equal(tightRes.ok, true, `${spec.name} should still return ok under tight profile`);
     assert.equal(fitsCardBudget(tightRes.card, tightProfile), false);
-    const unfitWarnings = (tightRes.warnings ?? []).filter(
-      (w) => w.code === 'CARD_BUDGET_UNFIT',
-    );
+    const unfitWarnings = (tightRes.warnings ?? []).filter((w) => w.code === 'CARD_BUDGET_UNFIT');
     assert.equal(unfitWarnings.length, 1, `${spec.name} should emit exactly one CARD_BUDGET_UNFIT warning`);
 
     // SECRET_IN_SUBJECT fail-closed enforcement
@@ -1039,12 +979,8 @@ test('all six newly migrated built-in templates extend BaseDecisionTemplate, sup
 });
 
 test('external-template.mjs imports shared helpers and buildEnvelopeJsonSchema without importing pr-review.mjs', () => {
-  const source = fs.readFileSync(
-    path.join(ROOT, 'src/templates/external-template.mjs'),
-    'utf8',
-  );
+  const source = fs.readFileSync(path.join(ROOT, 'src/templates/external-template.mjs'), 'utf8');
   assert.equal(source.includes('./pr-review.mjs'), false);
   assert.equal(source.includes('./shared.mjs'), true);
   assert.equal(source.includes('buildEnvelopeJsonSchema'), true);
 });
-

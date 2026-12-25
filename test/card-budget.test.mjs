@@ -4,15 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import {
-  createImCapabilityProfile,
-  FEISHU_CARD_V2_PROFILE,
-} from '../src/im-capability.mjs';
-import {
-  degradeCardBudget,
-  fitsCardBudget,
-  measureCardBudget,
-} from '../src/card-budget.mjs';
+import { createImCapabilityProfile, FEISHU_CARD_V2_PROFILE } from '../src/im-capability.mjs';
+import { degradeCardBudget, fitsCardBudget, measureCardBudget } from '../src/card-budget.mjs';
 import { renderBlocksToElements } from '../src/blocks.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -53,12 +46,7 @@ function snapshotDecisionControls(card) {
       return;
     }
     if (value === null || typeof value !== 'object') return;
-    if (
-      value.tag === 'button' ||
-      value.tag === 'form' ||
-      value.tag === 'input' ||
-      value.tag === 'select_static'
-    ) {
+    if (value.tag === 'button' || value.tag === 'form' || value.tag === 'input' || value.tag === 'select_static') {
       snapshot.push(JSON.parse(JSON.stringify(value)));
     }
     for (const key of Object.keys(value)) {
@@ -75,10 +63,7 @@ function assertSurrogateSafe(text) {
     const code = text.charCodeAt(index);
     if (code >= 0xd800 && code <= 0xdbff) {
       const next = text.charCodeAt(index + 1);
-      assert.ok(
-        next >= 0xdc00 && next <= 0xdfff,
-        `unpaired high surrogate at ${index}`,
-      );
+      assert.ok(next >= 0xdc00 && next <= 0xdfff, `unpaired high surrogate at ${index}`);
       index += 1;
     } else if (code >= 0xdc00 && code <= 0xdfff) {
       assert.fail(`unpaired low surrogate at ${index}`);
@@ -102,10 +87,7 @@ test('measureCardBudget reports UTF-8 byte length and recursive element count', 
     },
   ]);
   const measured = measureCardBudget(card, FEISHU_CARD_V2_PROFILE);
-  assert.equal(
-    measured.byte_length,
-    Buffer.byteLength(JSON.stringify(card), 'utf8'),
-  );
+  assert.equal(measured.byte_length, Buffer.byteLength(JSON.stringify(card), 'utf8'));
   // 3 body elements + button + markdown inside column_set + 1 inside collapsible = 6
   assert.equal(measured.element_count, 6);
   assert.equal(measured.over_budget, false);
@@ -162,9 +144,7 @@ test('rung 2 degrades over-wide tables and over-long tables to Markdown', () => 
     display_name: `C${i}`,
     data_type: 'text',
   }));
-  const wideRow = Object.fromEntries(
-    wideColumns.map((column, i) => [column.name, String(i)]),
-  );
+  const wideRow = Object.fromEntries(wideColumns.map((column, i) => [column.name, String(i)]));
   const wideCard = cardWithBody([
     { tag: 'table', columns: wideColumns, rows: [wideRow], page_size: 5, row_height: 'low' },
     { tag: 'markdown', content: '正文 ' + 'p'.repeat(400) },
@@ -239,9 +219,7 @@ test('rung 2 degrades over-wide tables and over-long tables to Markdown', () => 
 
 test('rung 3 strips code-fence wrapper lines keeping body text inline', () => {
   const bigBody = 'x'.repeat(400);
-  const card = cardWithBody([
-    { tag: 'markdown', content: '```js\n' + bigBody + '\n```' },
-  ]);
+  const card = cardWithBody([{ tag: 'markdown', content: '```js\n' + bigBody + '\n```' }]);
   const tight = smallProfile({ card_byte_limit: 500 });
   assert.equal(fitsCardBudget(card, tight), false);
   const { card: degraded, applied_rungs } = degradeCardBudget(card, tight);
@@ -291,20 +269,11 @@ test('button-preservation invariant holds for every rung and pathological inputs
       buttonElement('cb-2', '批准'),
     ]),
     // rung 3 (fenced body + buttons)
-    cardWithBody([
-      { tag: 'markdown', content: '```\n' + 'z'.repeat(300) + '\n```' },
-      buttonElement('cb-3', 'hold'),
-    ]),
+    cardWithBody([{ tag: 'markdown', content: '```\n' + 'z'.repeat(300) + '\n```' }, buttonElement('cb-3', 'hold')]),
     // rung 4 (huge passive + buttons)
-    cardWithBody([
-      { tag: 'markdown', content: 'w'.repeat(5000) },
-      buttonElement('cb-4', '⏸️ 暂缓'),
-    ]),
+    cardWithBody([{ tag: 'markdown', content: 'w'.repeat(5000) }, buttonElement('cb-4', '⏸️ 暂缓')]),
     // pathological: button label alone exceeds the byte budget
-    cardWithBody([
-      buttonElement('cb-pathological', '审'.repeat(4000)),
-      { tag: 'markdown', content: 'passive' },
-    ]),
+    cardWithBody([buttonElement('cb-pathological', '审'.repeat(4000)), { tag: 'markdown', content: 'passive' }]),
   ];
   const tight = smallProfile({ card_byte_limit: 800, element_limit: 10 });
   for (const card of cards) {
@@ -313,11 +282,7 @@ test('button-preservation invariant holds for every rung and pathological inputs
     const after = snapshotDecisionControls(degraded);
     assert.deepEqual(after, before, 'decision controls must survive byte-identically');
     for (const control of after) {
-      assert.equal(
-        JSON.stringify(control).includes('cb-'),
-        true,
-        'callback values preserved',
-      );
+      assert.equal(JSON.stringify(control).includes('cb-'), true, 'callback values preserved');
     }
   }
 });
@@ -350,10 +315,7 @@ test('unfit path returns closest fit plus exactly one CARD_BUDGET_UNFIT warning'
 });
 
 test('purity: the input card is never mutated', () => {
-  const card = cardWithBody([
-    { tag: 'markdown', content: 'm'.repeat(3000) },
-    buttonElement('cb', 'ok'),
-  ]);
+  const card = cardWithBody([{ tag: 'markdown', content: 'm'.repeat(3000) }, buttonElement('cb', 'ok')]);
   const before = structuredClone(card);
   const tight = smallProfile({ card_byte_limit: 700 });
   degradeCardBudget(card, tight);
@@ -393,10 +355,7 @@ test('P1-2: rung 1 never folds a trailing collapsible containing nested actions'
     header: { title: { tag: 'plain_text', content: 'T' }, template: 'blue' },
     body: { elements: card },
   };
-  assert.ok(
-    !fitsCardBudget(cardObj, FEISHU_CARD_V2_PROFILE),
-    'card should be over budget',
-  );
+  assert.ok(!fitsCardBudget(cardObj, FEISHU_CARD_V2_PROFILE), 'card should be over budget');
   const before = snapshotDecisionControls(cardObj);
   assert.equal(before.length, 2, 'two buttons before degradation');
   const { card: degraded } = degradeCardBudget(cardObj, FEISHU_CARD_V2_PROFILE);
@@ -411,11 +370,7 @@ test('P1-6: two 20,000-char markdown elements shrink to fit the budget', () => {
     { tag: 'markdown', content: 'N'.repeat(20_000) },
   ]);
   const res = degradeCardBudget(card, FEISHU_CARD_V2_PROFILE);
-  assert.equal(
-    fitsCardBudget(res.card, FEISHU_CARD_V2_PROFILE),
-    true,
-    'card must fit after rung 4',
-  );
+  assert.equal(fitsCardBudget(res.card, FEISHU_CARD_V2_PROFILE), true, 'card must fit after rung 4');
   assert.equal(res.warnings.length, 0, 'no CARD_BUDGET_UNFIT warning');
   for (const el of res.card.body.elements) {
     if (el.tag === 'markdown') {
@@ -469,24 +424,14 @@ test('P2-6: applied_rungs empty when card already fits', () => {
 
 test('UX-009: card-budget rung 2 uses resolveTableProfile hard_limits, not visual width', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'card-budget.mjs'), 'utf8');
-  assert.ok(
-    src.includes('resolveTableProfile'),
-    'card-budget rung 2 must resolve the IM capability table profile',
-  );
-  assert.ok(
-    src.includes('hard_limits'),
-    'card-budget rung 2 must read UX-009 hard_limits',
-  );
+  assert.ok(src.includes('resolveTableProfile'), 'card-budget rung 2 must resolve the IM capability table profile');
+  assert.ok(src.includes('hard_limits'), 'card-budget rung 2 must read UX-009 hard_limits');
   assert.equal(
     src.includes('tableCellExceedsProfile'),
     false,
     'legacy visual-width/line-count predicate must be removed from rung 2',
   );
-  assert.equal(
-    src.includes('measureVisualWidth'),
-    false,
-    'rung 2 must not measure cell visual width',
-  );
+  assert.equal(src.includes('measureVisualWidth'), false, 'rung 2 must not measure cell visual width');
 });
 
 // ── Codex Round 2 regression tests ──

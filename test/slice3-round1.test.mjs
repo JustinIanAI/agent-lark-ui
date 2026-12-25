@@ -16,9 +16,7 @@ import {
   sendDecisionRequest,
   validateDecisionRequest,
 } from '../src/index.mjs';
-import {
-  main as decisionSendMain,
-} from '../src/decision-send-cli.mjs';
+import { main as decisionSendMain } from '../src/decision-send-cli.mjs';
 import { createMcpServer } from '../src/mcp-server.mjs';
 
 function tmpDir(t) {
@@ -63,12 +61,7 @@ function markdownText(node, out = []) {
   return out.join('\n');
 }
 
-function cardActionEvent({
-  requestId = 'req_r1',
-  choiceId = 'approve',
-  eventId = 'evt_r1',
-  valueOverrides = {},
-} = {}) {
+function cardActionEvent({ requestId = 'req_r1', choiceId = 'approve', eventId = 'evt_r1', valueOverrides = {} } = {}) {
   return {
     schema: '2.0',
     header: { event_id: eventId, event_type: 'card.action.trigger' },
@@ -116,6 +109,7 @@ function setupCallback(t, { requestOverrides = {}, now = '2026-12-17T10:00:01.00
 }
 
 function deferred() {
+  /** @type {any} */
   let resolve;
   let reject;
   const promise = new Promise((res, rej) => {
@@ -147,8 +141,7 @@ async function callTool(server, id, name, args) {
     method: 'tools/call',
     params: { name, arguments: args },
   });
-  const payload = response.result?.structuredContent ??
-    JSON.parse(response.result.content[0].text);
+  const payload = response.result?.structuredContent ?? JSON.parse(response.result.content[0].text);
   return { response, payload };
 }
 
@@ -157,11 +150,11 @@ async function callTool(server, id, name, args) {
 // ---------------------------------------------------------------------------
 
 test('P1-1 callback rejects missing/empty subject_revision when stored record requires one', async (t) => {
-  for (const [label, overrides] of [
+  for (const [label, overrides] of /** @type {any[]} */ ([
     ['missing', {}],
     ['empty', { subject_revision: '' }],
     ['mismatch', { subject_revision: 'rev1' }],
-  ]) {
+  ])) {
     const { handler, forwarded, store } = setupCallback(t, {
       requestOverrides: {
         subject_id: 'pr:acme/service#7',
@@ -193,9 +186,7 @@ test('P1-1 callback accepts an exact matching subject_revision', async (t) => {
       subject_revision: 'rev2',
     },
   });
-  const response = await handler(
-    cardActionEvent({ valueOverrides: { subject_revision: 'rev2' } }),
-  );
+  const response = await handler(cardActionEvent({ valueOverrides: { subject_revision: 'rev2' } }));
   assert.equal(response.toast.type, 'info');
   await handler.waitForIdle();
   assert.equal(forwarded.length, 1);
@@ -220,11 +211,7 @@ test('P1-2 beginProcessing issues a unique lease_id and fences commitResolved/ro
   assert.ok(leaseId.length >= 8);
   assert.equal(store.get('req_r1').processing.lease_id, leaseId);
 
-  const wrongCommit = store.commitResolved(
-    'req_r1',
-    { choice_id: 'approve' },
-    { lease_id: 'stale-lease' },
-  );
+  const wrongCommit = store.commitResolved('req_r1', { choice_id: 'approve' }, { lease_id: 'stale-lease' });
   assert.equal(wrongCommit.ok, false);
   assert.equal(wrongCommit.reason, 'lease_mismatch');
   assert.equal(store.get('req_r1').status, 'processing');
@@ -248,9 +235,7 @@ test('P1-2 beginProcessing issues a unique lease_id and fences commitResolved/ro
     return out;
   };
   const jsonNames = walkJson(storeDir);
-  assert.ok(
-    jsonNames.some((name) => /^r-[0-9a-f]{64}\.r000002\.json$/.test(name)),
-  );
+  assert.ok(jsonNames.some((name) => /^r-[0-9a-f]{64}\.r000002\.json$/.test(name)));
   assert.equal(jsonNames.length, 2);
 
   const goodRollback = store.rollbackPending('req_r1', {
@@ -296,11 +281,7 @@ test('P1-2 stale attempt takeover rejects late old-lease commit and rollback', (
   assert.notEqual(newLease, oldLease);
   assert.equal(newAttempt.record.processing.choice_id, 'reject');
 
-  const lateCommit = store.commitResolved(
-    'req_r1',
-    { choice_id: 'approve' },
-    { lease_id: oldLease },
-  );
+  const lateCommit = store.commitResolved('req_r1', { choice_id: 'approve' }, { lease_id: oldLease });
   assert.equal(lateCommit.ok, false);
   assert.equal(lateCommit.reason, 'lease_mismatch');
   const afterCommit = store.get('req_r1');
@@ -320,11 +301,7 @@ test('P1-2 stale attempt takeover rejects late old-lease commit and rollback', (
   assert.equal(afterRollback.processing.choice_id, 'reject');
   assert.equal(afterRollback.last_error, null);
 
-  const committed = store.commitResolved(
-    'req_r1',
-    { choice_id: 'reject' },
-    { lease_id: newLease },
-  );
+  const committed = store.commitResolved('req_r1', { choice_id: 'reject' }, { lease_id: newLease });
   assert.equal(committed.ok, true);
   assert.equal(committed.record.resolution.choice_id, 'reject');
 });
@@ -409,11 +386,7 @@ test('P1-3 daemon hot-sync adopts disk terminal states over its local processing
       now: () => new Date(t0),
     });
     daemon.register(normalized(), { message_id: 'om_r1', chat_id: 'oc_chat_r1' });
-    const daemonBegun = daemon.beginProcessing(
-      'req_r1',
-      { choice_id: 'approve', started_at: t0 },
-      t0,
-    );
+    const daemonBegun = daemon.beginProcessing('req_r1', { choice_id: 'approve', started_at: t0 }, t0);
     assert.equal(daemon.get('req_r1').status, 'processing');
 
     const other = new HitlRequestStore({
@@ -422,11 +395,8 @@ test('P1-3 daemon hot-sync adopts disk terminal states over its local processing
     });
     if (terminal === 'resolved') {
       assert.equal(
-        other.commitResolved(
-          'req_r1',
-          { choice_id: 'approve' },
-          { lease_id: daemonBegun.record.processing.lease_id },
-        ).ok,
+        other.commitResolved('req_r1', { choice_id: 'approve' }, { lease_id: daemonBegun.record.processing.lease_id })
+          .ok,
         true,
       );
     } else if (terminal === 'invalidated') {
@@ -453,11 +423,7 @@ test('P1-3 daemon hot-sync adopts disk state when its local processing lease is 
     processingLeaseMs: 1_000,
   });
   daemon.register(normalized(), { message_id: 'om_r1', chat_id: 'oc_chat_r1' });
-  const begun = daemon.beginProcessing(
-    'req_r1',
-    { choice_id: 'approve', started_at: t0 },
-    t0,
-  );
+  const begun = daemon.beginProcessing('req_r1', { choice_id: 'approve', started_at: t0 }, t0);
   const oldLease = begun.record.processing.lease_id;
 
   // Another process reclaims the stale reservation and persists pending.
@@ -486,7 +452,7 @@ test('P1-3 daemon hot-sync adopts disk state when its local processing lease is 
 // P2-1: reject all C0/C1 control characters in single-line fields
 // ---------------------------------------------------------------------------
 
-const BAD_CONTROL_CHARS = [
+const BAD_CONTROL_CHARS = /** @type {any[]} */ ([
   ['tab', '\t'],
   ['newline', '\n'],
   ['carriage return', '\r'],
@@ -494,14 +460,12 @@ const BAD_CONTROL_CHARS = [
   ['DEL', '\u007f'],
   ['C1 low', '\u0080'],
   ['C1 high', '\u009f'],
-];
+]);
 
 test('P2-1 protocol rejects all C0/C1 control chars in subject_id and subject_revision', () => {
   for (const field of ['subject_id', 'subject_revision']) {
     for (const [label, char] of BAD_CONTROL_CHARS) {
-      const result = validateDecisionRequest(
-        approval({ [field]: `abc${char}def` }),
-      );
+      const result = validateDecisionRequest(approval({ [field]: `abc${char}def` }));
       assert.equal(result.ok, false, `${field} ${label}`);
       assert.ok(
         result.errors.some((entry) => entry.path === `$.${field}`),
@@ -635,18 +599,9 @@ test('P2-3 lease boundary at now - started_at === lease is stale everywhere', (t
   store.register(normalized(), { message_id: 'om_r1', chat_id: 'oc_chat_r1' });
   store.beginProcessing('req_r1', { choice_id: 'approve', started_at: t0 }, t0);
   const record = store.get('req_r1');
-  assert.equal(
-    store.isProcessingStale(record, '2026-12-17T13:00:00.999Z'),
-    false,
-  );
-  assert.equal(
-    store.isProcessingStale(record, '2026-12-17T13:00:01.000Z'),
-    true,
-  );
-  assert.equal(
-    store.isProcessingStale(record, '2026-12-17T13:00:01.001Z'),
-    true,
-  );
+  assert.equal(store.isProcessingStale(record, '2026-12-17T13:00:00.999Z'), false);
+  assert.equal(store.isProcessingStale(record, '2026-12-17T13:00:01.000Z'), true);
+  assert.equal(store.isProcessingStale(record, '2026-12-17T13:00:01.001Z'), true);
 
   // reclaimStaleProcessing agrees with isProcessingStale at the exact boundary.
   assert.deepEqual(store.reclaimStaleProcessing('2026-12-17T13:00:00.999Z'), []);
@@ -661,10 +616,7 @@ test('P2-3 lease boundary at now - started_at === lease is stale everywhere', (t
   );
   assert.equal(takeover.ok, true);
   assert.equal(takeover.record.processing.choice_id, 'reject');
-  assert.notEqual(
-    takeover.record.processing.lease_id,
-    fresh.processing.lease_id,
-  );
+  assert.notEqual(takeover.record.processing.lease_id, fresh.processing.lease_id);
 });
 
 // ---------------------------------------------------------------------------
@@ -706,10 +658,7 @@ test('P2-4 registerAndSupersede persists new record and superseded invalidations
   assert.equal(result.ok, true);
   assert.equal(result.created, true);
   assert.equal(result.record.status, 'pending');
-  assert.deepEqual(
-    result.superseded.map((entry) => entry.request_id).sort(),
-    ['req_old', 'req_same'],
-  );
+  assert.deepEqual(result.superseded.map((entry) => entry.request_id).sort(), ['req_old', 'req_same']);
   assert.equal(result.superseded[0].record.status, 'invalidated');
   assert.equal(result.superseded[0].message_id, 'om_old');
 

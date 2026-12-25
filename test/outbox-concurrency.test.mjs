@@ -15,7 +15,11 @@ function tmpDir(t) {
   return dir;
 }
 
-function loadStore(filePath, { now = () => NOW_ISO, leaseMs, maxAttempts } = {}) {
+/**
+ * @param {string} filePath
+ * @param {{ now?: () => string, leaseMs?: number, maxAttempts?: number }} [options]
+ */
+function loadStore(filePath, { now = () => NOW_ISO, leaseMs = undefined, maxAttempts = undefined } = {}) {
   return createOutboxStore({ filePath, now, leaseMs, maxAttempts });
 }
 
@@ -58,7 +62,7 @@ test('S1-T3: expired-lease takeover — A claims, lease expires, B claims and de
   // A's late completion is rejected: the entry is already terminal.
   assert.throws(
     () => storeA.markDelivered(claimed.outbox_id, claimed.lease_id),
-    (error) => error.code === 'ALREADY_TERMINAL',
+    /** @type {(error: any) => any} */ ((error) => error.code === 'ALREADY_TERMINAL'),
   );
 });
 
@@ -72,11 +76,11 @@ test('S1-T3: slow stale completion rejection — delivered entry cannot be resur
 
   assert.throws(
     () => store.markFailed(claimed.outbox_id, claimed.lease_id, 'late'),
-    (error) => error.code === 'ALREADY_TERMINAL',
+    /** @type {(error: any) => any} */ ((error) => error.code === 'ALREADY_TERMINAL'),
   );
   assert.throws(
     () => store.markDelivered(claimed.outbox_id, claimed.lease_id),
-    (error) => error.code === 'ALREADY_TERMINAL',
+    /** @type {(error: any) => any} */ ((error) => error.code === 'ALREADY_TERMINAL'),
   );
   assert.equal(store.status().delivered, 1);
   assert.equal(store.status().pending, 0);
@@ -180,13 +184,8 @@ test('S1-T3: compaction fence race — concurrent completion during compaction g
   // Zero lost receipts: the delivered state survives via the tombstone.
   const names = fs.readdirSync(`${file}.d`);
   assert.ok(names.some((name) => /-r\d{6}\.json$/.test(name)));
-  const survivor = JSON.parse(
-    fs.readFileSync(path.join(`${file}.d`, names[names.length - 1]), 'utf8'),
-  );
-  assert.ok(
-    survivor.state === 'delivered' || survivor.state === 'compacted',
-    `survivor state: ${survivor.state}`,
-  );
+  const survivor = JSON.parse(fs.readFileSync(path.join(`${file}.d`, names[names.length - 1]), 'utf8'));
+  assert.ok(survivor.state === 'delivered' || survivor.state === 'compacted', `survivor state: ${survivor.state}`);
 });
 
 test('S1-T3: crash at each write point leaves a consistent queue', async (t) => {

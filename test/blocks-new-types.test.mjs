@@ -79,14 +79,8 @@ test('metric_row renders one weighted column_set row for 2-4 items', () => {
     assert.equal(column.elements.length, 2);
     assert.equal(column.elements[0].tag, 'markdown');
   }
-  assert.equal(
-    elements[0].columns[0].elements[0].content.includes('P0'),
-    true,
-  );
-  assert.equal(
-    elements[0].columns[0].elements[1].content.includes('3'),
-    true,
-  );
+  assert.equal(elements[0].columns[0].elements[0].content.includes('P0'), true);
+  assert.equal(elements[0].columns[0].elements[1].content.includes('3'), true);
 
   for (const count of [3, 4]) {
     const items = Array.from({ length: count }, (_, index) => ({
@@ -117,18 +111,9 @@ test('metric_row rejects 1 item, 5 items, unknown fields and control chars', () 
     },
     'INVALID_LENGTH',
   );
-  expectRejects(
-    { type: 'metric_row', items: [{ label: 'a', value: '1' }], bogus: true },
-    'UNKNOWN_FIELD',
-  );
-  expectRejects(
-    { type: 'metric_row', items: [{ label: 'a\0', value: '1' }] },
-    'INVALID_CONTENT',
-  );
-  expectRejects(
-    { type: 'metric_row', items: [{ label: 'a', value: '1', tone: 'bogus' }] },
-    'INVALID_CONTENT',
-  );
+  expectRejects({ type: 'metric_row', items: [{ label: 'a', value: '1' }], bogus: true }, 'UNKNOWN_FIELD');
+  expectRejects({ type: 'metric_row', items: [{ label: 'a\0', value: '1' }] }, 'INVALID_CONTENT');
+  expectRejects({ type: 'metric_row', items: [{ label: 'a', value: '1', tone: 'bogus' }] }, 'INVALID_CONTENT');
 });
 
 test('metric_row falls back to a Markdown strip when a value exceeds 32 visual units', () => {
@@ -170,10 +155,7 @@ test('checklist renders state marks and hr separation over 4 items', () => {
 });
 
 test('checklist rejects unknown state and 21 items', () => {
-  expectRejects(
-    { type: 'checklist', items: [{ id: 'c1', label: 'x', state: 'bogus' }] },
-    'INVALID_CONTENT',
-  );
+  expectRejects({ type: 'checklist', items: [{ id: 'c1', label: 'x', state: 'bogus' }] }, 'INVALID_CONTENT');
   expectRejects(
     {
       type: 'checklist',
@@ -185,10 +167,7 @@ test('checklist rejects unknown state and 21 items', () => {
     },
     'INVALID_LENGTH',
   );
-  expectRejects(
-    { type: 'checklist', items: [{ id: 'a'.repeat(65), label: 'x', state: 'pass' }] },
-    'INVALID_LENGTH',
-  );
+  expectRejects({ type: 'checklist', items: [{ id: 'a'.repeat(65), label: 'x', state: 'pass' }] }, 'INVALID_LENGTH');
 });
 
 test('diff_summary renders summary line, key_files, and auto-folds oversized details', () => {
@@ -337,14 +316,8 @@ test('review_bug_matrix renders safe-protocol review links', () => {
 
 test('validateBlocks still rejects unknown types and unknown fields on new types', () => {
   expectRejects({ type: 'bogus_block' }, 'UNKNOWN_BLOCK_TYPE');
-  expectRejects(
-    { type: 'metric_row', items: [{ label: 'a', value: '1' }], extra: 1 },
-    'UNKNOWN_FIELD',
-  );
-  assert.throws(
-    () => renderBlocksToElements([{ type: 'bogus_block' }]),
-    BlocksValidationError,
-  );
+  expectRejects({ type: 'metric_row', items: [{ label: 'a', value: '1' }], extra: 1 }, 'UNKNOWN_FIELD');
+  assert.throws(() => renderBlocksToElements([{ type: 'bogus_block' }]), BlocksValidationError);
 });
 
 // ── Codex Round 1 regression tests (moved from the frozen-scope test file) ──
@@ -373,11 +346,7 @@ test('P2-3: diff_summary renders short details inline', () => {
     .filter((el) => el.tag === 'markdown')
     .map((el) => el.content)
     .join('\n');
-  assert.equal(
-    allContent.includes('short detail text'),
-    true,
-    'short details must render inline',
-  );
+  assert.equal(allContent.includes('short detail text'), true, 'short details must render inline');
 });
 
 test('P2-3: metric_row column_set includes delta and tone', () => {
@@ -398,11 +367,7 @@ test('P2-3: metric_row column_set includes delta and tone', () => {
 });
 
 test('P2-4: renderBlocksToElementsGuarded is exported and wires degradeCardBudget', () => {
-  assert.equal(
-    typeof renderBlocksToElementsGuarded,
-    'function',
-    'renderBlocksToElementsGuarded must be exported',
-  );
+  assert.equal(typeof renderBlocksToElementsGuarded, 'function', 'renderBlocksToElementsGuarded must be exported');
   const result = renderBlocksToElementsGuarded(
     [{ type: 'summary', markdown: 'x'.repeat(FEISHU_CARD_V2_PROFILE.max_block_markdown) }],
     { profile: FEISHU_CARD_V2_PROFILE },
@@ -447,10 +412,9 @@ test('P2-5: review_bug_matrix review_links preserves labels and warns on unsafe'
 // ── Codex Round 2 regression tests ──
 
 test('R2-P1-4: guarded API returns { elements, warnings } frozen shape', () => {
-  const result = renderBlocksToElementsGuarded(
-    [{ type: 'summary', markdown: 'hello' }],
-    { profile: FEISHU_CARD_V2_PROFILE },
-  );
+  const result = renderBlocksToElementsGuarded([{ type: 'summary', markdown: 'hello' }], {
+    profile: FEISHU_CARD_V2_PROFILE,
+  });
   assert.deepEqual(
     Object.keys(result).sort(),
     ['elements', 'warnings'],
@@ -481,19 +445,14 @@ test('R2-P2-2: metric_row renders tone visually', () => {
   const colSet = elements.find((el) => el.tag === 'column_set');
   assert.ok(colSet, 'column_set expected');
   const content = JSON.stringify(colSet);
-  assert.ok(
-    content.includes('warning') || content.includes('success'),
-    'tone is rendered visibly in the column_set',
-  );
+  assert.ok(content.includes('warning') || content.includes('success'), 'tone is rendered visibly in the column_set');
 });
 
 test('R2-P2-4: review_bug_matrix escapes rejected link labels fully', () => {
   const block = {
     type: 'review_bug_matrix',
     categories: [{ category: 'x', p0: 0, p1: 0, p2: 0 }],
-    review_links: [
-      { label: '**bad** <b>x</b>', url: 'javascript:alert(1)' },
-    ],
+    review_links: [{ label: '**bad** <b>x</b>', url: 'javascript:alert(1)' }],
   };
   const warnings = [];
   const elements = renderBlocksToElements([block], {
@@ -559,15 +518,8 @@ test('R2-P2-5: guarded normalization descends into nested collapsible markdown',
   });
   const outer2 = result2.elements.find((el) => el.tag === 'collapsible_panel');
   const innerPanel = outer2?.elements.find((el) => el.tag === 'collapsible_panel');
-  assert.ok(
-    innerPanel,
-    'folded content substituted as an inner panel inside the nested container',
-  );
-  assert.equal(
-    JSON.stringify(result2.elements).includes('<!-- folded:'),
-    false,
-    'no literal placeholder remains',
-  );
+  assert.ok(innerPanel, 'folded content substituted as an inner panel inside the nested container');
+  assert.equal(JSON.stringify(result2.elements).includes('<!-- folded:'), false, 'no literal placeholder remains');
 });
 
 test('R2-P2-5: rung 3/4 process nested passive markdown in collapsible panels', () => {
@@ -581,11 +533,7 @@ test('R2-P2-5: rung 3/4 process nested passive markdown in collapsible panels', 
   ]);
   const res = degradeCardBudget(card, FEISHU_CARD_V2_PROFILE);
   const nested = JSON.stringify(res.card);
-  assert.equal(
-    nested.includes('```js'),
-    false,
-    'fence lines stripped from nested markdown (rung 3 descends)',
-  );
+  assert.equal(nested.includes('```js'), false, 'fence lines stripped from nested markdown (rung 3 descends)');
   assert.equal(
     fitsCardBudget(res.card, FEISHU_CARD_V2_PROFILE),
     true,
@@ -604,14 +552,11 @@ test('R2-P2-6: guarded single oversized summary is preserved, never folded to �
     type: 'summary',
     markdown: `intro\n\n${placeholder}`,
   };
-  const result = renderBlocksToElementsGuarded(
-    [block],
-    {
-      profile: FEISHU_CARD_V2_PROFILE,
-      warnings,
-      folded: [{ placeholder, content: 'q'.repeat(21_000), chars: 21_000 }],
-    },
-  );
+  const result = renderBlocksToElementsGuarded([block], {
+    profile: FEISHU_CARD_V2_PROFILE,
+    warnings,
+    folded: [{ placeholder, content: 'q'.repeat(21_000), chars: 21_000 }],
+  });
   const elements = result.elements;
   assert.ok(
     elements.some((el) => el.tag === 'collapsible_panel'),
@@ -619,11 +564,7 @@ test('R2-P2-6: guarded single oversized summary is preserved, never folded to �
   );
   const cardStr = JSON.stringify(elements);
   assert.equal(cardStr.includes('附录已折叠'), false, 'primary summary not mis-folded');
-  assert.equal(
-    cardStr.includes('<!-- folded:'),
-    false,
-    'placeholder substituted with the panel',
-  );
+  assert.equal(cardStr.includes('<!-- folded:'), false, 'placeholder substituted with the panel');
 });
 
 // ── Codex Round 3 regression tests ──
@@ -656,11 +597,7 @@ test('R3-P2-1: guarded API emits exactly one CARD_BUDGET_UNFIT on an unfittable 
   const warnings = [];
   renderBlocksToElementsGuarded(blocks, { profile: tinyProfile, warnings });
   const unfits = warnings.filter((w) => w.code === 'CARD_BUDGET_UNFIT');
-  assert.equal(
-    unfits.length,
-    1,
-    'exactly one CARD_BUDGET_UNFIT (degrade warnings + re-measure must not duplicate)',
-  );
+  assert.equal(unfits.length, 1, 'exactly one CARD_BUDGET_UNFIT (degrade warnings + re-measure must not duplicate)');
 });
 
 test('R3-P2-2: guarded API honors header/config envelope budget', () => {
@@ -682,9 +619,5 @@ test('R3-P2-2: guarded API honors header/config envelope budget', () => {
     config: { wide_screen_mode: true },
   });
   const card = { schema: '2.0', config: { wide_screen_mode: true }, header, body: { elements: result.elements } };
-  assert.equal(
-    fitsCardBudget(card, FEISHU_CARD_V2_PROFILE),
-    true,
-    'guarded render with caller header fits the budget',
-  );
+  assert.equal(fitsCardBudget(card, FEISHU_CARD_V2_PROFILE), true, 'guarded render with caller header fits the budget');
 });

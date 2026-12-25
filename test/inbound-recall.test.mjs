@@ -4,12 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import {
-  ackInboundMessages,
-  createInboundInbox,
-  InboundInboxError,
-  deriveBatchId,
-} from '../src/inbound-inbox.mjs';
+import { ackInboundMessages, createInboundInbox, InboundInboxError, deriveBatchId } from '../src/inbound-inbox.mjs';
 
 function fixedNow(startMs = 1_700_000_000_000) {
   let t = startMs;
@@ -195,10 +190,7 @@ test('V11-T2 recall: in_flight external annotation leaves state/lease unchanged 
     assertCode('INBOX_RECALLED'),
   );
   assert.equal(inbox.recordFor('om_1').state, 'in_flight');
-  assert.throws(
-    () => inbox.releaseClaim(['om_1'], { at: 1_700_000_000_400 }),
-    assertCode('INBOX_LEASE_REQUIRED'),
-  );
+  assert.throws(() => inbox.releaseClaim(['om_1'], { at: 1_700_000_000_400 }), assertCode('INBOX_LEASE_REQUIRED'));
   assert.equal(inbox.recordFor('om_1').state, 'in_flight');
   assert.equal(inbox.recordFor('om_1').lease_id, claimed.lease_id);
   assert.deepEqual(inbox.peekUnacked({ chatId: 'oc_1' }).batches, []);
@@ -278,10 +270,7 @@ test('V11-T2 recall: dispatched -> recalled sets recalled_after_dispatch and lat
   assert.equal(record.recalled_after_dispatch, true);
   assert.equal(record.lease_id, null);
 
-  assert.throws(
-    () => inbox.ack(['om_1'], { at: 1_700_000_000_400 }),
-    assertCode('INBOX_INVALID_TRANSITION'),
-  );
+  assert.throws(() => inbox.ack(['om_1'], { at: 1_700_000_000_400 }), assertCode('INBOX_INVALID_TRANSITION'));
   const envelope = ackInboundMessages({
     inbox,
     messageIds: ['om_1'],
@@ -362,14 +351,14 @@ test('V11-T2 recall: CAS conflicts retry a bounded number and then report confli
     dir: dir1,
     now: () => 1000,
     scrubber,
-    linkSync: (...args) => {
+    linkSync: (existingPath, newPath) => {
       if (conflicts > 0) {
         conflicts -= 1;
         const error = new Error('exists');
-        error.code = 'EEXIST';
+        /** @type {any} */ (error).code = 'EEXIST';
         throw error;
       }
-      return fs.linkSync(...args);
+      return fs.linkSync(existingPath, newPath);
     },
   });
   inbox1.enqueue(baseRecord());
@@ -385,14 +374,14 @@ test('V11-T2 recall: CAS conflicts retry a bounded number and then report confli
     dir: dir2,
     now: () => 2000,
     scrubber,
-    linkSync: (...args) => {
+    linkSync: (existingPath, newPath) => {
       if (alwaysConflicts > 0) {
         alwaysConflicts -= 1;
         const error = new Error('exists');
-        error.code = 'EEXIST';
+        /** @type {any} */ (error).code = 'EEXIST';
         throw error;
       }
-      return fs.linkSync(...args);
+      return fs.linkSync(existingPath, newPath);
     },
   });
   inbox2.enqueue(baseRecord());
@@ -412,21 +401,19 @@ test('V11-T2 recall: assertDispatchable validates members read-only and never wr
   const claimed = inbox.claimBatch('oc_1', { at: 1000 });
   const leaseId = claimed[0].lease_id;
   const filesBefore = recordFiles(dir);
-  const mtimesBefore = filesBefore.map((name) =>
-    fs.statSync(path.join(dir, name)).mtimeMs,
-  );
+  const mtimesBefore = filesBefore.map((name) => fs.statSync(path.join(dir, name)).mtimeMs);
   const checked = inbox.assertDispatchable(['om_a', 'om_b'], {
     leaseId,
     at: 1001,
   });
   assert.equal(checked.ok, true);
   assert.equal(checked.members.length, 2);
-  assert.deepEqual(checked.members.map((member) => member.message_id), ['om_a', 'om_b']);
-
-  assert.throws(
-    () => inbox.assertDispatchable(['om_a'], { at: 1001 }),
-    assertCode('INBOX_LEASE_REQUIRED'),
+  assert.deepEqual(
+    checked.members.map((member) => member.message_id),
+    ['om_a', 'om_b'],
   );
+
+  assert.throws(() => inbox.assertDispatchable(['om_a'], { at: 1001 }), assertCode('INBOX_LEASE_REQUIRED'));
   assert.throws(
     () => inbox.assertDispatchable(['om_a'], { leaseId: 'wrong', at: 1001 }),
     assertCode('INBOX_LEASE_MISMATCH'),
@@ -440,10 +427,7 @@ test('V11-T2 recall: assertDispatchable validates members read-only and never wr
     assertCode('INBOX_LEASE_EXPIRED'),
   );
   inbox.markRecalled('om_b', { at: 1002 });
-  assert.throws(
-    () => inbox.assertDispatchable(['om_a', 'om_b'], { leaseId, at: 1003 }),
-    assertCode('INBOX_RECALLED'),
-  );
+  assert.throws(() => inbox.assertDispatchable(['om_a', 'om_b'], { leaseId, at: 1003 }), assertCode('INBOX_RECALLED'));
   assert.equal(inbox.recordFor('om_a').state, 'in_flight');
   assert.equal(inbox.recordFor('om_b').state, 'in_flight');
 
@@ -466,10 +450,7 @@ test('V11-T2 recall: markDispatched pre-checks all members and post-2xx finalize
   inbox.markRecalled('om_b', { at: 1001 });
   const revA = inbox.recordFor('om_a').state_version;
   const revB = inbox.recordFor('om_b').state_version;
-  assert.throws(
-    () => inbox.markDispatched(['om_a', 'om_b'], { batchId, at: 1002 }),
-    assertCode('INBOX_RECALLED'),
-  );
+  assert.throws(() => inbox.markDispatched(['om_a', 'om_b'], { batchId, at: 1002 }), assertCode('INBOX_RECALLED'));
   assert.equal(inbox.recordFor('om_a').state, 'in_flight');
   assert.equal(inbox.recordFor('om_a').state_version, revA);
   assert.equal(inbox.recordFor('om_b').state, 'in_flight');
@@ -506,15 +487,15 @@ test('V11-T2 recall: markDispatched is all-or-nothing on member publish failure'
     dir,
     now: fixedNow(),
     scrubber,
-    linkSync: (...args) => {
+    linkSync: (existingPath, newPath) => {
       publishCalls += 1;
       if (failNext && publishCalls > 1) {
         failNext = false;
         const error = new Error('exists');
-        error.code = 'EEXIST';
+        /** @type {any} */ (error).code = 'EEXIST';
         throw error;
       }
-      return fs.linkSync(...args);
+      return fs.linkSync(existingPath, newPath);
     },
   });
   enqueueReady(inbox, { message_id: 'om_a' });
@@ -656,10 +637,7 @@ test('V11-T2 recall: enrichment on recalled is skipped/no-op and never reverts s
 
   inbox.enqueue(baseRecord({ message_id: 'om_2' }));
   inbox.markRecalled('om_2', { at: 2000 });
-  assert.throws(
-    () => inbox.claimEnrichment('om_2', { at: 2001 }),
-    assertCode('INBOX_INVALID_TRANSITION'),
-  );
+  assert.throws(() => inbox.claimEnrichment('om_2', { at: 2001 }), assertCode('INBOX_INVALID_TRANSITION'));
   assert.equal(inbox.recordFor('om_2').state, 'recalled');
 });
 
@@ -677,10 +655,7 @@ test('V11-T2 recall: enqueue stays idempotent on recalled and GC retains like ac
 
   const gcResult = inbox.gc({ at: 15_000 });
   assert.equal(gcResult.removed >= 1, true);
-  assert.throws(
-    () => inbox.recordFor('om_old'),
-    assertCode('INBOX_RECORD_NOT_FOUND'),
-  );
+  assert.throws(() => inbox.recordFor('om_old'), assertCode('INBOX_RECORD_NOT_FOUND'));
   assert.equal(inbox.recordFor('om_new').state, 'recalled');
   assert.equal(inbox.status().recalled, 1);
 });
@@ -817,10 +792,7 @@ test('V11-T2 recall: recall-forced batch_id re-derivation survives recalled memb
 
   const removed = inbox.gc({ at: 11_003 });
   assert.equal(removed.removed >= 1, true);
-  assert.throws(
-    () => inbox.recordFor('om_b'),
-    assertCode('INBOX_RECORD_NOT_FOUND'),
-  );
+  assert.throws(() => inbox.recordFor('om_b'), assertCode('INBOX_RECORD_NOT_FOUND'));
   assert.equal(inbox.recordFor('om_a').state, 'received');
   const next = inbox.claimBatch('oc_1', { at: 11_004 });
   assert.equal(next.length, 1);
@@ -845,7 +817,7 @@ test('V11-T2 recall: claim rollback turns a concurrently annotated member into r
         if (calls === 2) {
           inbox.markRecalled('om_a', { at: 1_001 });
           const error = new Error('exists');
-          error.code = 'EEXIST';
+          /** @type {any} */ (error).code = 'EEXIST';
           throw error;
         }
       }
@@ -868,7 +840,10 @@ test('V11-T2 recall: claim rollback turns a concurrently annotated member into r
   assert.equal(inbox.status().recalled, 1);
   assert.equal(inbox.status().received, 1);
   const retry = inbox.claimBatch('oc_1', { at: 1_002 });
-  assert.deepEqual(retry.map((record) => record.message_id), ['om_b']);
+  assert.deepEqual(
+    retry.map((record) => record.message_id),
+    ['om_b'],
+  );
 });
 
 test('V11-T2 recall: bulk ACK CAS race with recall maps to recalled bucket, not errors', (t) => {

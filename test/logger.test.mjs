@@ -19,10 +19,7 @@ test('logger emits level, timestamp and structured fields', () => {
 
   logger.info('hello', { message_id: 'om_1' });
   assert.equal(lines.length, 1);
-  assert.match(
-    lines[0],
-    /^\[2026-01-01T00:00:00\.000Z\] \[info\] hello \{"message_id":"om_1"\}$/,
-  );
+  assert.match(lines[0], /^\[2026-01-01T00:00:00\.000Z\] \[info\] hello \{"message_id":"om_1"\}$/);
 });
 
 test('logger respects the configured threshold', () => {

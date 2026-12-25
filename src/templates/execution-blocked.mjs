@@ -9,19 +9,8 @@
  */
 
 import { MAX_BLOCK_MARKDOWN } from '../blocks.mjs';
-import {
-  BaseDecisionTemplate,
-  MAX_REQUEST_ID,
-  REQUEST_ID_RE,
-  buildEnvelopeJsonSchema,
-} from './base-template.mjs';
-import {
-  generateCandidate,
-  isSafeHttpUrlValue,
-  pickCandidate,
-  pickSafeUrl,
-  safeText,
-} from './example-safe.mjs';
+import { BaseDecisionTemplate, MAX_REQUEST_ID, REQUEST_ID_RE, buildEnvelopeJsonSchema } from './base-template.mjs';
+import { generateCandidate, isSafeHttpUrlValue, pickCandidate, pickSafeUrl, safeText } from './example-safe.mjs';
 import { sanitizeTemplateUrl } from './sanitize.mjs';
 import {
   checkSparseArray,
@@ -69,6 +58,7 @@ export const DEFAULT_EXECUTION_BLOCKED_OPTIONS = Object.freeze([
   }),
 ]);
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const BLOCK_MARKDOWN_CHUNK = MAX_BLOCK_MARKDOWN - 256;
@@ -119,13 +109,7 @@ const REQUIRED_DOMAIN_FIELDS = Object.freeze([
   'recommended_option',
 ]);
 const DECISION_FIELDS = Object.freeze(['id', 'title', 'revision', 'url']);
-const UNBLOCK_OPTION_FIELDS = Object.freeze([
-  'name',
-  'pros',
-  'cons',
-  'summary',
-  'risk',
-]);
+const UNBLOCK_OPTION_FIELDS = Object.freeze(['name', 'pros', 'cons', 'summary', 'risk']);
 const DECISION_HINT = `Allowed decision fields: ${DECISION_FIELDS.join(', ')}.`;
 const UNBLOCK_OPTION_HINT = `Allowed unblock_options fields: ${UNBLOCK_OPTION_FIELDS.join(', ')}.`;
 
@@ -133,35 +117,20 @@ function validateDecision(decision, missing, errors) {
   const nestedHint = 'Provide decision: { id, title, revision?, url? }.';
   if (decision === undefined || decision === null) {
     missing.push(missingEntry('decision', 'is required', nestedHint));
-    missing.push(
-      missingEntry('decision.id', 'is required', 'Provide decision.id.'),
-    );
-    missing.push(
-      missingEntry('decision.title', 'is required', 'Provide decision.title.'),
-    );
+    missing.push(missingEntry('decision.id', 'is required', 'Provide decision.id.'));
+    missing.push(missingEntry('decision.title', 'is required', 'Provide decision.title.'));
     return null;
   }
   if (!isPlainObject(decision)) {
     missing.push(missingEntry('decision', 'must be a plain object', nestedHint));
-    missing.push(
-      missingEntry('decision.id', 'is required', 'Provide decision.id.'),
-    );
-    missing.push(
-      missingEntry('decision.title', 'is required', 'Provide decision.title.'),
-    );
+    missing.push(missingEntry('decision.id', 'is required', 'Provide decision.id.'));
+    missing.push(missingEntry('decision.title', 'is required', 'Provide decision.title.'));
     return null;
   }
   for (const key of Object.keys(decision)) {
     if (FORBIDDEN_KEYS.has(key)) continue;
     if (!DECISION_FIELDS.includes(key)) {
-      errors.push(
-        errorEntry(
-          'decision',
-          'UNKNOWN_FIELD',
-          'is not part of execution-blocked.decision',
-          DECISION_HINT,
-        ),
-      );
+      errors.push(errorEntry('decision', 'UNKNOWN_FIELD', 'is not part of execution-blocked.decision', DECISION_HINT));
     }
   }
 
@@ -190,12 +159,7 @@ function validateDecision(decision, missing, errors) {
   if (decision.url !== undefined) {
     if (typeof decision.url !== 'string') {
       errors.push(
-        errorEntry(
-          'decision.url',
-          'INVALID_TYPE',
-          'must be a string',
-          'Provide decision.url as an http(s) URL.',
-        ),
+        errorEntry('decision.url', 'INVALID_TYPE', 'must be a string', 'Provide decision.url as an http(s) URL.'),
       );
     } else if (!isHttpUrl(decision.url)) {
       errors.push(
@@ -225,27 +189,16 @@ function validateUnblockOptionItems(value, field, label, missing, errors) {
     return null;
   }
   if (!Array.isArray(value)) {
-    missing.push(
-      missingEntry(field, 'must be an array of strings', hint),
-    );
+    missing.push(missingEntry(field, 'must be an array of strings', hint));
     return null;
   }
   if (value.length === 0) {
-    missing.push(
-      missingEntry(field, 'must contain at least one item', hint),
-    );
+    missing.push(missingEntry(field, 'must contain at least one item', hint));
     return null;
   }
   checkSparseArray(errors, value, field);
   if (value.length > MAX_OPTION_ITEMS) {
-    errors.push(
-      errorEntry(
-        field,
-        'INVALID_LENGTH',
-        `must contain at most ${MAX_OPTION_ITEMS} items`,
-        hint,
-      ),
-    );
+    errors.push(errorEntry(field, 'INVALID_LENGTH', `must contain at most ${MAX_OPTION_ITEMS} items`, hint));
   }
   const normalized = [];
   let valid = true;
@@ -260,29 +213,13 @@ function validateUnblockOptionItems(value, field, label, missing, errors) {
       errors.push(errorEntry(itemField, 'INVALID_TYPE', 'must be a string', hint));
       valid = false;
     } else if (item.trim() === '') {
-      errors.push(
-        errorEntry(itemField, 'INVALID_CONTENT', 'must not be blank', hint),
-      );
+      errors.push(errorEntry(itemField, 'INVALID_CONTENT', 'must not be blank', hint));
       valid = false;
     } else if (item.length > MAX_OPTION_ITEM) {
-      errors.push(
-        errorEntry(
-          itemField,
-          'INVALID_LENGTH',
-          `must be at most ${MAX_OPTION_ITEM} characters`,
-          hint,
-        ),
-      );
+      errors.push(errorEntry(itemField, 'INVALID_LENGTH', `must be at most ${MAX_OPTION_ITEM} characters`, hint));
       valid = false;
     } else if (SINGLE_LINE_CONTROL_RE.test(item)) {
-      errors.push(
-        errorEntry(
-          itemField,
-          'INVALID_CONTENT',
-          'must not contain control characters',
-          hint,
-        ),
-      );
+      errors.push(errorEntry(itemField, 'INVALID_CONTENT', 'must not contain control characters', hint));
       valid = false;
     } else {
       normalized.push(item.trim());
@@ -303,17 +240,8 @@ function validateUnblockOptions(options, missing, errors) {
     return { list: [], names: [], namesComplete: false, structural: false };
   }
   checkSparseArray(errors, options, 'unblock_options');
-  if (
-    options.length < MIN_OPTIONS ||
-    options.length > MAX_OPTIONS
-  ) {
-    missing.push(
-      missingEntry(
-        'unblock_options',
-        `must contain ${MIN_OPTIONS}-${MAX_OPTIONS} options`,
-        hint,
-      ),
-    );
+  if (options.length < MIN_OPTIONS || options.length > MAX_OPTIONS) {
+    missing.push(missingEntry('unblock_options', `must contain ${MIN_OPTIONS}-${MAX_OPTIONS} options`, hint));
     return { list: [], names: [], namesComplete: false, structural: false };
   }
 
@@ -330,9 +258,7 @@ function validateUnblockOptions(options, missing, errors) {
     const prefix = `unblock_options[${index}]`;
     const option = options[index];
     if (!isPlainObject(option)) {
-      errors.push(
-        errorEntry(prefix, 'INVALID_TYPE', 'must be a plain object', hint),
-      );
+      errors.push(errorEntry(prefix, 'INVALID_TYPE', 'must be a plain object', hint));
       namesComplete = false;
       continue;
     }
@@ -412,20 +338,8 @@ function validateUnblockOptions(options, missing, errors) {
       }
     }
 
-    const pros = validateUnblockOptionItems(
-      option.pros,
-      `${prefix}.pros`,
-      'pros',
-      missing,
-      errors,
-    );
-    const cons = validateUnblockOptionItems(
-      option.cons,
-      `${prefix}.cons`,
-      'cons',
-      missing,
-      errors,
-    );
+    const pros = validateUnblockOptionItems(option.pros, `${prefix}.pros`, 'pros', missing, errors);
+    const cons = validateUnblockOptionItems(option.cons, `${prefix}.cons`, 'cons', missing, errors);
 
     let summary;
     if (option.summary !== undefined) {
@@ -471,10 +385,7 @@ function buildComparisonTable(options) {
   const hasRisk = options.some((option) => option.risk !== undefined);
   const columns = [{ name: 'option', display_name: '方案' }];
   if (hasSummary) columns.push({ name: 'summary', display_name: '概述' });
-  columns.push(
-    { name: 'pros', display_name: '优点' },
-    { name: 'cons', display_name: '缺点' },
-  );
+  columns.push({ name: 'pros', display_name: '优点' }, { name: 'cons', display_name: '缺点' });
   if (hasRisk) columns.push({ name: 'risk', display_name: '风险' });
   const rows = options.map((option) => {
     const row = {
@@ -654,10 +565,7 @@ export const EXECUTION_BLOCKED_MINIMAL_EXAMPLE = deepFreeze({
   recommended_option: 'Rebuild artifact with migration',
   reversibility:
     'Rolling back the release is fully reversible; the migration file can be re-added next cycle without data loss.',
-  constraints: [
-    'Do not change the protocol or stored request schema',
-    'Keep the release window discipline',
-  ],
+  constraints: ['Do not change the protocol or stored request schema', 'Keep the release window discipline'],
   risks: ['A second missing file could block the rebuild'],
 });
 
@@ -707,8 +615,7 @@ function buildFallbackExecutionBlockedExample(secrets) {
       MAX_REQUEST_ID,
       'req',
     ),
-    source_bot:
-      safeText(secrets, ['deploy-bot', 'safe-bot', 'ops-bot']) ?? 'bot',
+    source_bot: safeText(secrets, ['deploy-bot', 'safe-bot', 'ops-bot']) ?? 'bot',
     decision: {
       id: safeTechIdentifier(
         secrets,
@@ -718,11 +625,8 @@ function buildFallbackExecutionBlockedExample(secrets) {
         'EB',
       ),
       title:
-        safeText(secrets, [
-          'Sanitized blocked operation',
-          'Execution blocked approval',
-          'Safe blocked title',
-        ]) ?? 'Blocked operation',
+        safeText(secrets, ['Sanitized blocked operation', 'Execution blocked approval', 'Safe blocked title']) ??
+        'Blocked operation',
       revision: safeTechIdentifier(
         secrets,
         ['v1.0', 'rev-1', 'revision-1'],
@@ -732,66 +636,29 @@ function buildFallbackExecutionBlockedExample(secrets) {
       ),
     },
     blocker_summary:
-      safeText(secrets, [
-        'Sanitized blocker summary.',
-        'Safe blocker summary.',
-        'Details omitted.',
-      ]) ?? 'Safe content.',
-    blocked_stage:
-      safeText(secrets, ['Sanitized stage.', 'Safe stage.', 'Details omitted.']) ??
-      'Safe stage.',
-    root_cause:
-      safeText(secrets, [
-        'Sanitized root cause.',
-        'Safe root cause.',
-        'Details omitted.',
-      ]) ?? 'Safe content.',
-    impact:
-      safeText(secrets, [
-        'Sanitized impact.',
-        'Safe impact.',
-        'Details omitted.',
-      ]) ?? 'Safe content.',
-    attempted_steps: [
-      safeText(secrets, ['Safe step.', 'Sanitized step.']) ?? 'Safe detail.',
-    ],
+      safeText(secrets, ['Sanitized blocker summary.', 'Safe blocker summary.', 'Details omitted.']) ?? 'Safe content.',
+    blocked_stage: safeText(secrets, ['Sanitized stage.', 'Safe stage.', 'Details omitted.']) ?? 'Safe stage.',
+    root_cause: safeText(secrets, ['Sanitized root cause.', 'Safe root cause.', 'Details omitted.']) ?? 'Safe content.',
+    impact: safeText(secrets, ['Sanitized impact.', 'Safe impact.', 'Details omitted.']) ?? 'Safe content.',
+    attempted_steps: [safeText(secrets, ['Safe step.', 'Sanitized step.']) ?? 'Safe detail.'],
     unblock_options: [
       {
         name: first,
-        summary:
-          safeText(secrets, ['Sanitized summary.', 'Safe summary.']) ??
-          'Safe summary.',
-        pros: [
-          safeText(secrets, ['Safe benefit.', 'Sanitized benefit.']) ??
-            'Safe detail.',
-        ],
-        cons: [
-          safeText(secrets, ['Safe trade-off.', 'Sanitized trade-off.']) ??
-            'Safe detail.',
-        ],
+        summary: safeText(secrets, ['Sanitized summary.', 'Safe summary.']) ?? 'Safe summary.',
+        pros: [safeText(secrets, ['Safe benefit.', 'Sanitized benefit.']) ?? 'Safe detail.'],
+        cons: [safeText(secrets, ['Safe trade-off.', 'Sanitized trade-off.']) ?? 'Safe detail.'],
       },
       {
         name: second,
-        summary:
-          safeText(secrets, ['Sanitized summary.', 'Safe summary.']) ??
-          'Safe summary.',
-        pros: [
-          safeText(secrets, ['Safe benefit.', 'Sanitized benefit.']) ??
-            'Safe detail.',
-        ],
-        cons: [
-          safeText(secrets, ['Safe trade-off.', 'Sanitized trade-off.']) ??
-            'Safe detail.',
-        ],
+        summary: safeText(secrets, ['Sanitized summary.', 'Safe summary.']) ?? 'Safe summary.',
+        pros: [safeText(secrets, ['Safe benefit.', 'Sanitized benefit.']) ?? 'Safe detail.'],
+        cons: [safeText(secrets, ['Safe trade-off.', 'Sanitized trade-off.']) ?? 'Safe detail.'],
       },
     ],
     recommended_option: first,
     reversibility:
-      safeText(secrets, [
-        'Sanitized reversibility statement.',
-        'Safe reversibility.',
-        'Details omitted.',
-      ]) ?? 'Safe content.',
+      safeText(secrets, ['Sanitized reversibility statement.', 'Safe reversibility.', 'Details omitted.']) ??
+      'Safe content.',
   };
 }
 
@@ -812,11 +679,7 @@ function repairExecutionBlockedExample(sanitized, secrets) {
   }
   if (!isPlainObject(sanitized.decision)) return buildFallbackExecutionBlockedExample(secrets);
   const decision = sanitized.decision;
-  if (
-    typeof decision.id !== 'string' ||
-    !REQUEST_ID_RE.test(decision.id) ||
-    SINGLE_LINE_CONTROL_RE.test(decision.id)
-  ) {
+  if (typeof decision.id !== 'string' || !REQUEST_ID_RE.test(decision.id) || SINGLE_LINE_CONTROL_RE.test(decision.id)) {
     decision.id = safeTechIdentifier(
       secrets,
       ['EB-001', 'EB-101', 'EB-EXAMPLE', 'BLOCKED-001'],
@@ -832,11 +695,8 @@ function repairExecutionBlockedExample(sanitized, secrets) {
     SINGLE_LINE_CONTROL_RE.test(decision.title)
   ) {
     decision.title =
-      safeText(secrets, [
-        'Sanitized blocked operation',
-        'Execution blocked approval',
-        'Safe blocked title',
-      ]) ?? 'Blocked operation';
+      safeText(secrets, ['Sanitized blocked operation', 'Execution blocked approval', 'Safe blocked title']) ??
+      'Blocked operation';
   }
   if (decision.revision !== undefined) {
     if (
@@ -859,42 +719,23 @@ function repairExecutionBlockedExample(sanitized, secrets) {
     else delete decision.url;
   }
 
-  ensureTechText(
-    sanitized,
-    'blocker_summary',
-    MAX_BLOCKER_SUMMARY,
-    secrets,
-    ['Sanitized blocker summary.', 'Safe blocker summary.', 'Details omitted.'],
-  );
-  ensureTechText(
-    sanitized,
-    'blocked_stage',
-    MAX_BLOCKED_STAGE,
-    secrets,
-    ['Sanitized stage.', 'Safe stage.', 'Details omitted.'],
-  );
-  ensureTechText(
-    sanitized,
-    'root_cause',
-    MAX_ROOT_CAUSE,
-    secrets,
-    ['Sanitized root cause.', 'Safe root cause.', 'Details omitted.'],
-  );
-  ensureTechText(
-    sanitized,
-    'impact',
-    MAX_IMPACT,
-    secrets,
-    ['Sanitized impact.', 'Safe impact.', 'Details omitted.'],
-  );
-  repairTechStringList(
-    sanitized,
-    'attempted_steps',
-    MAX_LIST_ITEMS,
-    MAX_LIST_ITEM,
-    secrets,
-    'Safe step.',
-  );
+  ensureTechText(sanitized, 'blocker_summary', MAX_BLOCKER_SUMMARY, secrets, [
+    'Sanitized blocker summary.',
+    'Safe blocker summary.',
+    'Details omitted.',
+  ]);
+  ensureTechText(sanitized, 'blocked_stage', MAX_BLOCKED_STAGE, secrets, [
+    'Sanitized stage.',
+    'Safe stage.',
+    'Details omitted.',
+  ]);
+  ensureTechText(sanitized, 'root_cause', MAX_ROOT_CAUSE, secrets, [
+    'Sanitized root cause.',
+    'Safe root cause.',
+    'Details omitted.',
+  ]);
+  ensureTechText(sanitized, 'impact', MAX_IMPACT, secrets, ['Sanitized impact.', 'Safe impact.', 'Details omitted.']);
+  repairTechStringList(sanitized, 'attempted_steps', MAX_LIST_ITEMS, MAX_LIST_ITEM, secrets, 'Safe step.');
 
   if (!Array.isArray(sanitized.unblock_options)) {
     return buildFallbackExecutionBlockedExample(secrets);
@@ -920,22 +761,8 @@ function repairExecutionBlockedExample(sanitized, secrets) {
     }
     option.name = name;
     usedNames.add(name);
-    repairTechStringList(
-      option,
-      'pros',
-      MAX_OPTION_ITEMS,
-      MAX_OPTION_ITEM,
-      secrets,
-      'Safe benefit.',
-    );
-    repairTechStringList(
-      option,
-      'cons',
-      MAX_OPTION_ITEMS,
-      MAX_OPTION_ITEM,
-      secrets,
-      'Safe trade-off.',
-    );
+    repairTechStringList(option, 'pros', MAX_OPTION_ITEMS, MAX_OPTION_ITEM, secrets, 'Safe benefit.');
+    repairTechStringList(option, 'cons', MAX_OPTION_ITEMS, MAX_OPTION_ITEM, secrets, 'Safe trade-off.');
     ensureTechOptionalText(option, 'summary', MAX_OPTION_SUMMARY, secrets);
     ensureTechOptionalText(option, 'risk', MAX_OPTION_RISK, secrets);
   });
@@ -944,9 +771,7 @@ function repairExecutionBlockedExample(sanitized, secrets) {
     .filter((option) => isPlainObject(option) && typeof option.name === 'string')
     .map((option) => option.name.trim());
   const currentRecommendation =
-    typeof sanitized.recommended_option === 'string'
-      ? sanitized.recommended_option.trim()
-      : '';
+    typeof sanitized.recommended_option === 'string' ? sanitized.recommended_option.trim() : '';
   if (
     typeof sanitized.recommended_option !== 'string' ||
     sanitized.recommended_option.length > MAX_OPTION_NAME ||
@@ -959,13 +784,11 @@ function repairExecutionBlockedExample(sanitized, secrets) {
     sanitized.recommended_option = currentRecommendation;
   }
 
-  ensureTechText(
-    sanitized,
-    'reversibility',
-    MAX_REVERSIBILITY,
-    secrets,
-    ['Sanitized reversibility statement.', 'Safe reversibility.', 'Details omitted.'],
-  );
+  ensureTechText(sanitized, 'reversibility', MAX_REVERSIBILITY, secrets, [
+    'Sanitized reversibility statement.',
+    'Safe reversibility.',
+    'Details omitted.',
+  ]);
   return sanitized;
 }
 
@@ -1003,13 +826,7 @@ class ExecutionBlockedTemplate extends BaseDecisionTemplate {
     if (isPlainObject(input.decision) && typeof rawInput.decision?.url === 'string') {
       input.decision.url = sanitizeTemplateUrl(rawInput.decision.url, secrets);
     }
-    for (const field of [
-      'blocker_summary',
-      'root_cause',
-      'impact',
-      'reversibility',
-      'evidence_markdown',
-    ]) {
+    for (const field of ['blocker_summary', 'root_cause', 'impact', 'reversibility', 'evidence_markdown']) {
       if (typeof input[field] === 'string') {
         input[field] = normalizeMultiline(input[field]);
       }
@@ -1020,17 +837,12 @@ class ExecutionBlockedTemplate extends BaseDecisionTemplate {
   validateDomainFields(input, missing, errors) {
     const decision = validateDecision(input.decision, missing, errors);
 
-    const blockerSummary = requiredText(
-      missing,
-      input.blocker_summary,
-      'blocker_summary',
-      {
-        max: MAX_BLOCKER_SUMMARY,
-        singleLine: false,
-        multiline: true,
-        hint: 'Summarize the blocking problem and context (max 4000 chars).',
-      },
-    );
+    const blockerSummary = requiredText(missing, input.blocker_summary, 'blocker_summary', {
+      max: MAX_BLOCKER_SUMMARY,
+      singleLine: false,
+      multiline: true,
+      hint: 'Summarize the blocking problem and context (max 4000 chars).',
+    });
 
     const blockedStage = requiredText(missing, input.blocked_stage, 'blocked_stage', {
       max: MAX_BLOCKED_STAGE,
@@ -1055,35 +867,20 @@ class ExecutionBlockedTemplate extends BaseDecisionTemplate {
       'Provide attempted_steps as up to 20 concise single-line strings (each <= 1000 chars) describing recovery steps already tried.';
     let attemptedSteps = [];
     if (input.attempted_steps === undefined || input.attempted_steps === null) {
-      missing.push(
-        missingEntry('attempted_steps', 'is required', attemptedStepsHint),
-      );
+      missing.push(missingEntry('attempted_steps', 'is required', attemptedStepsHint));
     } else if (!Array.isArray(input.attempted_steps)) {
-      missing.push(
-        missingEntry('attempted_steps', 'must be an array', attemptedStepsHint),
-      );
+      missing.push(missingEntry('attempted_steps', 'must be an array', attemptedStepsHint));
     } else {
-      attemptedSteps = requiredStringList(
-        missing,
-        errors,
-        input.attempted_steps,
-        'attempted_steps',
-        {
-          maxItems: MAX_LIST_ITEMS,
-          maxItem: MAX_LIST_ITEM,
-          hint: attemptedStepsHint,
-        },
-      );
+      attemptedSteps = requiredStringList(missing, errors, input.attempted_steps, 'attempted_steps', {
+        maxItems: MAX_LIST_ITEMS,
+        maxItem: MAX_LIST_ITEM,
+        hint: attemptedStepsHint,
+      });
     }
 
-    const optionResult = validateUnblockOptions(
-      input.unblock_options,
-      missing,
-      errors,
-    );
+    const optionResult = validateUnblockOptions(input.unblock_options, missing, errors);
 
-    const recommendedHint =
-      'Set recommended_option to one of the 2-8 unblock option names.';
+    const recommendedHint = 'Set recommended_option to one of the 2-8 unblock option names.';
     let recommendedOption = null;
     if (
       input.recommended_option === undefined ||
@@ -1094,46 +891,28 @@ class ExecutionBlockedTemplate extends BaseDecisionTemplate {
       SINGLE_LINE_CONTROL_RE.test(input.recommended_option)
     ) {
       missing.push(
-        missingEntry(
-          'recommended_option',
-          'must exactly match one unblock_options[].name',
-          recommendedHint,
-        ),
+        missingEntry('recommended_option', 'must exactly match one unblock_options[].name', recommendedHint),
       );
     } else {
       const candidate = input.recommended_option.trim();
-      if (
-        optionResult.structural &&
-        optionResult.namesComplete &&
-        !optionResult.names.includes(candidate)
-      ) {
+      if (optionResult.structural && optionResult.namesComplete && !optionResult.names.includes(candidate)) {
         missing.push(
-          missingEntry(
-            'recommended_option',
-            'must exactly match one unblock_options[].name',
-            recommendedHint,
-          ),
+          missingEntry('recommended_option', 'must exactly match one unblock_options[].name', recommendedHint),
         );
       } else {
         recommendedOption = candidate;
       }
     }
 
-    const reversibilityHint =
-      'Describe reversibility and migration implications (max 2000 chars).';
+    const reversibilityHint = 'Describe reversibility and migration implications (max 2000 chars).';
     let reversibility = null;
     if (input.reversibility !== undefined) {
-      reversibility = optionalText(
-        errors,
-        input.reversibility,
-        'reversibility',
-        {
-          max: MAX_REVERSIBILITY,
-          singleLine: false,
-          multiline: true,
-          hint: reversibilityHint,
-        },
-      );
+      reversibility = optionalText(errors, input.reversibility, 'reversibility', {
+        max: MAX_REVERSIBILITY,
+        singleLine: false,
+        multiline: true,
+        hint: reversibilityHint,
+      });
     }
 
     let constraints = [];
@@ -1156,27 +935,18 @@ class ExecutionBlockedTemplate extends BaseDecisionTemplate {
 
     let evidenceMarkdown = null;
     if (input.evidence_markdown !== undefined) {
-      evidenceMarkdown = optionalText(
-        errors,
-        input.evidence_markdown,
-        'evidence_markdown',
-        {
-          max: MAX_EVIDENCE,
-          singleLine: false,
-          multiline: true,
-          hint: 'Provide markdown evidence (max 20000 chars).',
-        },
-      );
+      evidenceMarkdown = optionalText(errors, input.evidence_markdown, 'evidence_markdown', {
+        max: MAX_EVIDENCE,
+        singleLine: false,
+        multiline: true,
+        hint: 'Provide markdown evidence (max 20000 chars).',
+      });
     }
 
     return {
-      title:
-        decision !== null
-          ? truncateText(`${decision.id}: ${decision.title}`, 200)
-          : 'probe',
+      title: decision !== null ? truncateText(`${decision.id}: ${decision.title}`, 200) : 'probe',
       summary: blockerSummary ?? 'probe',
-      subjectId:
-        decision !== null ? `execution-blocked:${decision.id}` : undefined,
+      subjectId: decision !== null ? `execution-blocked:${decision.id}` : undefined,
       subjectRevision: decision?.revision,
       decision,
       blockerSummary,
@@ -1210,9 +980,7 @@ class ExecutionBlockedTemplate extends BaseDecisionTemplate {
     } = prepared;
     const blocks = [];
 
-    const summaryLines = [
-      `**Execution Blocked · ${decision.id}** — ${decision.title}`,
-    ];
+    const summaryLines = [`**Execution Blocked · ${decision.id}** — ${decision.title}`];
     const detailParts = [];
     if (decision.revision !== undefined) {
       detailParts.push(`\`${decision.revision}\``);
@@ -1246,18 +1014,12 @@ class ExecutionBlockedTemplate extends BaseDecisionTemplate {
     });
 
     if (attemptedSteps.length > 0) {
-      const chunks = chunkMarkdown(
-        attemptedSteps.map((item) => `- ${item}`).join('\n'),
-        BLOCK_MARKDOWN_CHUNK,
-      );
+      const chunks = chunkMarkdown(attemptedSteps.map((item) => `- ${item}`).join('\n'), BLOCK_MARKDOWN_CHUNK);
       chunks.forEach((markdown, index) => {
         blocks.push({
           type: 'callout',
           tone: 'info',
-          title:
-            chunks.length === 1
-              ? '已尝试的恢复步骤'
-              : `已尝试的恢复步骤 (${index + 1}/${chunks.length})`,
+          title: chunks.length === 1 ? '已尝试的恢复步骤' : `已尝试的恢复步骤 (${index + 1}/${chunks.length})`,
           markdown,
         });
       });
@@ -1266,9 +1028,7 @@ class ExecutionBlockedTemplate extends BaseDecisionTemplate {
     if (reversibility !== null) {
       let reversibilityMarkdown = reversibility;
       if (constraints.length > 0) {
-        reversibilityMarkdown += `\n\n约束：\n${constraints
-          .map((item) => `- ${item}`)
-          .join('\n')}`;
+        reversibilityMarkdown += `\n\n约束：\n${constraints.map((item) => `- ${item}`).join('\n')}`;
       }
       blocks.push({
         type: 'callout',
@@ -1281,16 +1041,12 @@ class ExecutionBlockedTemplate extends BaseDecisionTemplate {
     blocks.push({ type: 'table', table: buildComparisonTable(options) });
 
     if (risks.length > 0) {
-      const chunks = chunkMarkdown(
-        risks.map((item) => `- ${item}`).join('\n'),
-        BLOCK_MARKDOWN_CHUNK,
-      );
+      const chunks = chunkMarkdown(risks.map((item) => `- ${item}`).join('\n'), BLOCK_MARKDOWN_CHUNK);
       chunks.forEach((markdown, index) => {
         blocks.push({
           type: 'callout',
           tone: 'warning',
-          title:
-            chunks.length === 1 ? '风险提示' : `风险提示 (${index + 1}/${chunks.length})`,
+          title: chunks.length === 1 ? '风险提示' : `风险提示 (${index + 1}/${chunks.length})`,
           markdown,
         });
       });
@@ -1301,10 +1057,7 @@ class ExecutionBlockedTemplate extends BaseDecisionTemplate {
       chunks.forEach((markdown, index) => {
         blocks.push({
           type: 'collapsible',
-          title:
-            chunks.length === 1
-              ? '查看完整证据'
-              : `查看完整证据 (${index + 1}/${chunks.length})`,
+          title: chunks.length === 1 ? '查看完整证据' : `查看完整证据 (${index + 1}/${chunks.length})`,
           expanded: false,
           markdown,
         });
@@ -1331,8 +1084,7 @@ class ExecutionBlockedTemplate extends BaseDecisionTemplate {
       /table/i.test(error?.message ?? '');
     if (isTableError) {
       return {
-        message:
-          'comparison table exceeds safe TableSpec limits; shorten unblock option values',
+        message: 'comparison table exceeds safe TableSpec limits; shorten unblock option values',
         code: error?.code ?? 'COMPILE_ERROR',
         field: 'unblock_options',
       };

@@ -69,6 +69,9 @@ async function runUi(argv, io = {}) {
   return { code, stdout: stdout.text, stderr: stderr.text };
 }
 
+/**
+ * @param {(args?: any) => Promise<any>} [impl]
+ */
 function makeClient(impl = async () => ({ code: 0, msg: 'success' })) {
   const calls = [];
   const client = {
@@ -136,7 +139,7 @@ test('recall: nonzero response code returns flat sanitized FEISHU_API_ERROR', as
   assert.equal(calls.length, 1);
   assert.equal(result.ok, false);
   assert.equal(result.code, 'FEISHU_API_ERROR');
-  assert.equal(result.message_id, undefined);
+  assert.equal(/** @type {any} */ (result).message_id, undefined);
   assert.deepEqual(Object.keys(result).sort(), ['code', 'message', 'ok']);
   assert.match(result.message, /code=230002/);
   assert.match(result.message, /message not found/);
@@ -171,11 +174,7 @@ test('recall: nonzero response msg scrubs secrets and Bearer before truncating',
     assert.equal(result.code, 'FEISHU_API_ERROR');
     assert.deepEqual(Object.keys(result).sort(), ['code', 'message', 'ok']);
     for (const needle of forbidden) {
-      assert.equal(
-        result.message.includes(needle),
-        false,
-        `response message leaked ${needle}`,
-      );
+      assert.equal(result.message.includes(needle), false, `response message leaked ${needle}`);
     }
     assert.equal(result.message.length <= 340, true);
     assert.match(result.message, /code=230002/);
@@ -185,7 +184,7 @@ test('recall: nonzero response msg scrubs secrets and Bearer before truncating',
 test('recall: thrown error is sanitized, never nests error fields or leaks secrets', async () => {
   const secret = 'very_secret_app_secret_value_987654321';
   const error = new Error(`Bearer ${secret} rejected`);
-  error.config = { headers: { Authorization: `Bearer ${secret}` } };
+  /** @type {any} */ (error).config = { headers: { Authorization: `Bearer ${secret}` } };
   error.stack = `stack ${secret}`;
   const { client } = makeClient(async () => {
     throw error;
@@ -211,6 +210,7 @@ test('recall: multiple control characters are stripped on response and thrown pa
     messageId: 'om_x',
   });
   assert.equal(responseResult.ok, false);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(responseResult.message), false);
   assert.match(responseResult.message, /bad/);
 
@@ -222,6 +222,7 @@ test('recall: multiple control characters are stripped on response and thrown pa
     messageId: 'om_x',
   });
   assert.equal(thrownResult.ok, false);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(thrownResult.message), false);
   assert.match(thrownResult.message, /boom/);
 });
@@ -235,7 +236,7 @@ test('recall: missing SDK API and invalid ids fail closed without throwing', asy
   }
   const { client, calls } = makeClient();
   for (const bad of ['', '   ', 'om_x\n', 'x'.repeat(257), 7]) {
-    const result = await recallOutboundMessage({ client, messageId: bad });
+    const result = await recallOutboundMessage({ client, messageId: /** @type {any} */ (bad) });
     assert.equal(result.ok, false);
     assert.equal(result.code, 'INVALID_MESSAGE_ID');
   }
@@ -456,8 +457,8 @@ test('recall: Feishu rejection exits 1 with flat JSON (--json) or one sanitized 
 test('recall: thrown error and missing API never echo secrets or raw error fields', async () => {
   const secret = 'live_secret_value_should_never_echo_123';
   const error = new Error(`request failed with Authorization: Bearer ${secret}`);
-  error.headers = { Authorization: `Bearer ${secret}` };
-  error.response = { data: { app_secret: secret } };
+  /** @type {any} */ (error).headers = { Authorization: `Bearer ${secret}` };
+  /** @type {any} */ (error).response = { data: { app_secret: secret } };
   const { client } = makeClient(async () => {
     throw error;
   });
@@ -522,20 +523,21 @@ test('recall: unified CLI forwards global --env-file to the recall subcommand', 
   assert.deepEqual(JSON.parse(result.stdout), { ok: true, message_id: 'om_unified' });
   assert.equal(calls.length, 1);
 
-  const duplicate = await runUi([
-    '--env-file', envFile, 'recall', '--message-id', 'om_unified', '--env-file', envFile,
-  ], { env: {}, cwd: dir, packageRoot: dir, client });
+  const duplicate = await runUi(
+    ['--env-file', envFile, 'recall', '--message-id', 'om_unified', '--env-file', envFile],
+    { env: {}, cwd: dir, packageRoot: dir, client },
+  );
   assert.equal(duplicate.code, 2);
   assert.equal(duplicate.stdout, '');
   assert.match(duplicate.stderr, /duplicate --env-file/);
 });
 
 test('recall: real agent-lark-ui bin runs recall --help without credentials or network', () => {
-  const stdout = execFileSync(
-    process.execPath,
-    [path.join(ROOT, 'bin', 'agent-lark-ui.mjs'), 'recall', '--help'],
-    { cwd: ROOT, encoding: 'utf8', env: { PATH: process.env.PATH ?? '' } },
-  );
+  const stdout = execFileSync(process.execPath, [path.join(ROOT, 'bin', 'agent-lark-ui.mjs'), 'recall', '--help'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH ?? '' },
+  });
   assert.equal(stdout, `${RECALL_USAGE}\n`);
 });
 
@@ -607,10 +609,7 @@ test('docs: recall CLI, event, envs, one-step ACK and additive fields are docume
     assert.ok(protocol.includes(token), `protocol.md missing ${token}`);
   }
 
-  for (const token of [
-    'AGENT_LARK_INBOUND_EARLY_FLUSH',
-    'AGENT_LARK_INBOUND_APPEND_MERGE',
-  ]) {
+  for (const token of ['AGENT_LARK_INBOUND_EARLY_FLUSH', 'AGENT_LARK_INBOUND_APPEND_MERGE']) {
     assert.ok(envExample.includes(token), `.env.example missing ${token}`);
   }
 
@@ -620,12 +619,7 @@ test('docs: recall CLI, event, envs, one-step ACK and additive fields are docume
 });
 
 test('docs/scope: onboarding implementation stays excluded under research-only D2', () => {
-  for (const rel of [
-    'src/cli-onboard.mjs',
-    'src/qr.mjs',
-    'test/onboard.test.mjs',
-    'test/qr.test.mjs',
-  ]) {
+  for (const rel of ['src/cli-onboard.mjs', 'src/qr.mjs', 'test/onboard.test.mjs', 'test/qr.test.mjs']) {
     assert.equal(fs.existsSync(path.join(ROOT, rel)), false, `${rel} must not exist`);
   }
   for (const rel of [

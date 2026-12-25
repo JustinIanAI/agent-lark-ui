@@ -8,19 +8,8 @@
  */
 
 import { MAX_BLOCK_MARKDOWN } from '../blocks.mjs';
-import {
-  BaseDecisionTemplate,
-  MAX_REQUEST_ID,
-  REQUEST_ID_RE,
-  buildEnvelopeJsonSchema,
-} from './base-template.mjs';
-import {
-  generateCandidate,
-  isSafeHttpUrlValue,
-  pickCandidate,
-  pickSafeUrl,
-  safeText,
-} from './example-safe.mjs';
+import { BaseDecisionTemplate, MAX_REQUEST_ID, REQUEST_ID_RE, buildEnvelopeJsonSchema } from './base-template.mjs';
+import { generateCandidate, isSafeHttpUrlValue, pickCandidate, pickSafeUrl, safeText } from './example-safe.mjs';
 import { sanitizeTemplateUrl } from './sanitize.mjs';
 import {
   checkSparseArray,
@@ -61,6 +50,7 @@ export const DEFAULT_RESOURCE_COORDINATION_OPTIONS = Object.freeze([
   }),
 ]);
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const BLOCK_MARKDOWN_CHUNK = MAX_BLOCK_MARKDOWN - 256;
@@ -85,8 +75,7 @@ const MAX_OPTION_SUMMARY = 1000;
 const MAX_OPTION_RISK = 500;
 const MAX_TABLE_CELL_CHARS = 10_000;
 
-const ALLOW_INPUT_HINT =
-  'Use a boolean; defaults to false; true opts into the remark form on desktop.';
+const ALLOW_INPUT_HINT = 'Use a boolean; defaults to false; true opts into the remark form on desktop.';
 
 const DOMAIN_FIELDS = Object.freeze([
   'decision',
@@ -112,13 +101,7 @@ const REQUIRED_DOMAIN_FIELDS = Object.freeze([
   'allocation_options',
 ]);
 const DECISION_FIELDS = Object.freeze(['id', 'title', 'revision', 'url']);
-const ALLOCATION_OPTION_FIELDS = Object.freeze([
-  'name',
-  'summary',
-  'pros',
-  'cons',
-  'risk',
-]);
+const ALLOCATION_OPTION_FIELDS = Object.freeze(['name', 'summary', 'pros', 'cons', 'risk']);
 const DECISION_HINT = `Allowed decision fields: ${DECISION_FIELDS.join(', ')}.`;
 const ALLOCATION_OPTION_HINT = `Allowed allocation_options fields: ${ALLOCATION_OPTION_FIELDS.join(', ')}.`;
 
@@ -140,12 +123,7 @@ function validateDecision(decision, missing, errors) {
     if (FORBIDDEN_KEYS.has(key)) continue;
     if (!DECISION_FIELDS.includes(key)) {
       errors.push(
-        errorEntry(
-          'decision',
-          'UNKNOWN_FIELD',
-          'is not part of resource-coordination.decision',
-          DECISION_HINT,
-        ),
+        errorEntry('decision', 'UNKNOWN_FIELD', 'is not part of resource-coordination.decision', DECISION_HINT),
       );
     }
   }
@@ -175,12 +153,7 @@ function validateDecision(decision, missing, errors) {
   if (decision.url !== undefined) {
     if (typeof decision.url !== 'string') {
       errors.push(
-        errorEntry(
-          'decision.url',
-          'INVALID_TYPE',
-          'must be a string',
-          'Provide decision.url as an http(s) URL.',
-        ),
+        errorEntry('decision.url', 'INVALID_TYPE', 'must be a string', 'Provide decision.url as an http(s) URL.'),
       );
     } else if (!isHttpUrl(decision.url)) {
       errors.push(
@@ -222,9 +195,7 @@ function validateOptionItems(value, field, missing, errors) {
     return [];
   }
   if (value.length > MAX_OPTION_PROS) {
-    missing.push(
-      missingEntry(field, `must contain at most ${MAX_OPTION_PROS} items`, hint),
-    );
+    missing.push(missingEntry(field, `must contain at most ${MAX_OPTION_PROS} items`, hint));
     return [];
   }
   const normalized = [];
@@ -259,10 +230,7 @@ function validateAllocationOptions(options, missing, errors) {
     return { list: [], names: [], structural: false };
   }
   checkSparseArray(errors, options, 'allocation_options');
-  if (
-    options.length < MIN_ALLOCATION_OPTIONS ||
-    options.length > MAX_ALLOCATION_OPTIONS
-  ) {
+  if (options.length < MIN_ALLOCATION_OPTIONS || options.length > MAX_ALLOCATION_OPTIONS) {
     missing.push(
       missingEntry(
         'allocation_options',
@@ -286,9 +254,7 @@ function validateAllocationOptions(options, missing, errors) {
     const prefix = `allocation_options[${index}]`;
     const option = options[index];
     if (!isPlainObject(option)) {
-      errors.push(
-        errorEntry(prefix, 'INVALID_TYPE', 'must be a plain object', hint),
-      );
+      errors.push(errorEntry(prefix, 'INVALID_TYPE', 'must be a plain object', hint));
       structural = false;
       continue;
     }
@@ -517,8 +483,7 @@ export const RESOURCE_COORDINATION_MINIMAL_EXAMPLE = deepFreeze({
       cons: ['2x unit cost', 'Needs finance sign-off'],
     },
   ],
-  fallback_plan:
-    'Degrade to regional quota first, then defer non-critical training runs to January.',
+  fallback_plan: 'Degrade to regional quota first, then defer non-critical training runs to January.',
   wait_queue: ['Research program B (secondary)', 'Inference overflow team'],
   constraints: ['Do not change the protocol or stored request schema'],
   risks: ['A mistyped cluster name could strand a training run'],
@@ -570,8 +535,7 @@ function buildFallbackResourceCoordinationExample(secrets) {
       MAX_REQUEST_ID,
       'req',
     ),
-    source_bot:
-      safeText(secrets, ['ops-lead', 'safe-bot', 'coord-bot']) ?? 'bot',
+    source_bot: safeText(secrets, ['ops-lead', 'safe-bot', 'coord-bot']) ?? 'bot',
     decision: {
       id: safeTechIdentifier(
         secrets,
@@ -581,11 +545,8 @@ function buildFallbackResourceCoordinationExample(secrets) {
         'RC',
       ),
       title:
-        safeText(secrets, [
-          'Sanitized coordination',
-          'Resource coordination approval',
-          'Safe allocation title',
-        ]) ?? 'Resource coordination',
+        safeText(secrets, ['Sanitized coordination', 'Resource coordination approval', 'Safe allocation title']) ??
+        'Resource coordination',
       revision: safeTechIdentifier(
         secrets,
         ['v1.0', 'rev-1', 'revision-1'],
@@ -595,62 +556,25 @@ function buildFallbackResourceCoordinationExample(secrets) {
       ),
     },
     requested_resource:
-      safeText(secrets, [
-        'Sanitized resource.',
-        'Safe resource.',
-        'Details omitted.',
-      ]) ?? 'Safe resource.',
-    owning_team:
-      safeText(secrets, ['Sanitized team.', 'Safe team.', 'Details omitted.']) ??
-      'Safe team.',
-    urgency_note:
-      safeText(secrets, [
-        'Sanitized urgency.',
-        'Safe urgency.',
-        'Details omitted.',
-      ]) ?? 'Safe urgency.',
-    impact_scope:
-      safeText(secrets, [
-        'Sanitized impact.',
-        'Safe impact.',
-        'Details omitted.',
-      ]) ?? 'Safe impact.',
+      safeText(secrets, ['Sanitized resource.', 'Safe resource.', 'Details omitted.']) ?? 'Safe resource.',
+    owning_team: safeText(secrets, ['Sanitized team.', 'Safe team.', 'Details omitted.']) ?? 'Safe team.',
+    urgency_note: safeText(secrets, ['Sanitized urgency.', 'Safe urgency.', 'Details omitted.']) ?? 'Safe urgency.',
+    impact_scope: safeText(secrets, ['Sanitized impact.', 'Safe impact.', 'Details omitted.']) ?? 'Safe impact.',
     allocation_options: [
       {
         name: first,
-        summary:
-          safeText(secrets, ['Sanitized summary.', 'Safe summary.']) ??
-          'Safe summary.',
-        pros: [
-          safeText(secrets, ['Safe benefit.', 'Sanitized benefit.']) ??
-            'Safe detail.',
-        ],
-        cons: [
-          safeText(secrets, ['Safe trade-off.', 'Sanitized trade-off.']) ??
-            'Safe detail.',
-        ],
+        summary: safeText(secrets, ['Sanitized summary.', 'Safe summary.']) ?? 'Safe summary.',
+        pros: [safeText(secrets, ['Safe benefit.', 'Sanitized benefit.']) ?? 'Safe detail.'],
+        cons: [safeText(secrets, ['Safe trade-off.', 'Sanitized trade-off.']) ?? 'Safe detail.'],
       },
       {
         name: second,
-        summary:
-          safeText(secrets, ['Sanitized summary.', 'Safe summary.']) ??
-          'Safe summary.',
-        pros: [
-          safeText(secrets, ['Safe benefit.', 'Sanitized benefit.']) ??
-            'Safe detail.',
-        ],
-        cons: [
-          safeText(secrets, ['Safe trade-off.', 'Sanitized trade-off.']) ??
-            'Safe detail.',
-        ],
+        summary: safeText(secrets, ['Sanitized summary.', 'Safe summary.']) ?? 'Safe summary.',
+        pros: [safeText(secrets, ['Safe benefit.', 'Sanitized benefit.']) ?? 'Safe detail.'],
+        cons: [safeText(secrets, ['Safe trade-off.', 'Sanitized trade-off.']) ?? 'Safe detail.'],
       },
     ],
-    fallback_plan:
-      safeText(secrets, [
-        'Sanitized fallback.',
-        'Safe fallback.',
-        'Details omitted.',
-      ]) ?? 'Safe fallback.',
+    fallback_plan: safeText(secrets, ['Sanitized fallback.', 'Safe fallback.', 'Details omitted.']) ?? 'Safe fallback.',
   };
 }
 
@@ -675,11 +599,7 @@ function repairResourceCoordinationExample(sanitized, secrets) {
     return buildFallbackResourceCoordinationExample(secrets);
   }
   const decision = sanitized.decision;
-  if (
-    typeof decision.id !== 'string' ||
-    !REQUEST_ID_RE.test(decision.id) ||
-    SINGLE_LINE_CONTROL_RE.test(decision.id)
-  ) {
+  if (typeof decision.id !== 'string' || !REQUEST_ID_RE.test(decision.id) || SINGLE_LINE_CONTROL_RE.test(decision.id)) {
     decision.id = safeTechIdentifier(
       secrets,
       ['RC-001', 'RC-101', 'RC-EXAMPLE', 'COORD-001'],
@@ -695,11 +615,8 @@ function repairResourceCoordinationExample(sanitized, secrets) {
     SINGLE_LINE_CONTROL_RE.test(decision.title)
   ) {
     decision.title =
-      safeText(secrets, [
-        'Sanitized coordination',
-        'Resource coordination approval',
-        'Safe allocation title',
-      ]) ?? 'Resource coordination';
+      safeText(secrets, ['Sanitized coordination', 'Resource coordination approval', 'Safe allocation title']) ??
+      'Resource coordination';
   }
   if (decision.revision !== undefined) {
     if (
@@ -722,67 +639,36 @@ function repairResourceCoordinationExample(sanitized, secrets) {
     else delete decision.url;
   }
 
-  ensureTechText(
-    sanitized,
-    'requested_resource',
-    MAX_REQUESTED_RESOURCE,
-    secrets,
-    ['Sanitized resource.', 'Safe resource.', 'Details omitted.'],
-  );
-  ensureTechText(
-    sanitized,
-    'owning_team',
-    MAX_OWNING_TEAM,
-    secrets,
-    ['Sanitized team.', 'Safe team.', 'Details omitted.'],
-  );
-  ensureTechText(
-    sanitized,
-    'urgency_note',
-    MAX_URGENCY_NOTE,
-    secrets,
-    ['Sanitized urgency.', 'Safe urgency.', 'Details omitted.'],
-  );
-  ensureTechText(
-    sanitized,
-    'impact_scope',
-    MAX_IMPACT_SCOPE,
-    secrets,
-    ['Sanitized impact.', 'Safe impact.', 'Details omitted.'],
-  );
+  ensureTechText(sanitized, 'requested_resource', MAX_REQUESTED_RESOURCE, secrets, [
+    'Sanitized resource.',
+    'Safe resource.',
+    'Details omitted.',
+  ]);
+  ensureTechText(sanitized, 'owning_team', MAX_OWNING_TEAM, secrets, [
+    'Sanitized team.',
+    'Safe team.',
+    'Details omitted.',
+  ]);
+  ensureTechText(sanitized, 'urgency_note', MAX_URGENCY_NOTE, secrets, [
+    'Sanitized urgency.',
+    'Safe urgency.',
+    'Details omitted.',
+  ]);
+  ensureTechText(sanitized, 'impact_scope', MAX_IMPACT_SCOPE, secrets, [
+    'Sanitized impact.',
+    'Safe impact.',
+    'Details omitted.',
+  ]);
   if (sanitized.fallback_plan !== undefined) {
-    ensureTechText(
-      sanitized,
-      'fallback_plan',
-      MAX_IMPACT_SCOPE,
-      secrets,
-      ['Sanitized fallback.', 'Safe fallback.', 'Details omitted.'],
-    );
+    ensureTechText(sanitized, 'fallback_plan', MAX_IMPACT_SCOPE, secrets, [
+      'Sanitized fallback.',
+      'Safe fallback.',
+      'Details omitted.',
+    ]);
   }
-  repairTechStringList(
-    sanitized,
-    'wait_queue',
-    MAX_LIST_ITEMS,
-    MAX_LIST_ITEM,
-    secrets,
-    'Safe wait item.',
-  );
-  repairTechStringList(
-    sanitized,
-    'constraints',
-    MAX_LIST_ITEMS,
-    MAX_LIST_ITEM,
-    secrets,
-    'Safe constraint.',
-  );
-  repairTechStringList(
-    sanitized,
-    'risks',
-    MAX_LIST_ITEMS,
-    MAX_LIST_ITEM,
-    secrets,
-    'Safe risk.',
-  );
+  repairTechStringList(sanitized, 'wait_queue', MAX_LIST_ITEMS, MAX_LIST_ITEM, secrets, 'Safe wait item.');
+  repairTechStringList(sanitized, 'constraints', MAX_LIST_ITEMS, MAX_LIST_ITEM, secrets, 'Safe constraint.');
+  repairTechStringList(sanitized, 'risks', MAX_LIST_ITEMS, MAX_LIST_ITEM, secrets, 'Safe risk.');
 
   if (!Array.isArray(sanitized.allocation_options)) {
     return buildFallbackResourceCoordinationExample(secrets);
@@ -813,34 +699,18 @@ function repairResourceCoordinationExample(sanitized, secrets) {
     }
     option.name = name;
     usedNames.add(name);
-    repairTechStringList(
-      option,
-      'pros',
-      MAX_OPTION_PROS,
-      MAX_OPTION_PROS_ITEM,
-      secrets,
-      'Safe benefit.',
-    );
-    repairTechStringList(
-      option,
-      'cons',
-      MAX_OPTION_PROS,
-      MAX_OPTION_PROS_ITEM,
-      secrets,
-      'Safe trade-off.',
-    );
+    repairTechStringList(option, 'pros', MAX_OPTION_PROS, MAX_OPTION_PROS_ITEM, secrets, 'Safe benefit.');
+    repairTechStringList(option, 'cons', MAX_OPTION_PROS, MAX_OPTION_PROS_ITEM, secrets, 'Safe trade-off.');
     ensureTechOptionalText(option, 'summary', MAX_OPTION_SUMMARY, secrets);
     ensureTechOptionalText(option, 'risk', MAX_OPTION_RISK, secrets);
   });
 
   if (sanitized.evidence_markdown !== undefined) {
-    ensureTechText(
-      sanitized,
-      'evidence_markdown',
-      MAX_EVIDENCE,
-      secrets,
-      ['Sanitized evidence.', 'Safe evidence.', 'Details omitted.'],
-    );
+    ensureTechText(sanitized, 'evidence_markdown', MAX_EVIDENCE, secrets, [
+      'Sanitized evidence.',
+      'Safe evidence.',
+      'Details omitted.',
+    ]);
   }
   return sanitized;
 }
@@ -888,13 +758,7 @@ class ResourceCoordinationTemplate extends BaseDecisionTemplate {
         input.decision.url = sanitizeTemplateUrl(rawUrl, secrets);
       }
     }
-    for (const field of [
-      'requested_resource',
-      'urgency_note',
-      'impact_scope',
-      'fallback_plan',
-      'evidence_markdown',
-    ]) {
+    for (const field of ['requested_resource', 'urgency_note', 'impact_scope', 'fallback_plan', 'evidence_markdown']) {
       if (typeof input[field] === 'string') {
         input[field] = normalizeMultiline(input[field]);
       }
@@ -905,15 +769,10 @@ class ResourceCoordinationTemplate extends BaseDecisionTemplate {
   validateDomainFields(input, missing, errors) {
     const decision = validateDecision(input.decision, missing, errors);
 
-    const requestedResource = requiredText(
-      missing,
-      input.requested_resource,
-      'requested_resource',
-      {
-        max: MAX_REQUESTED_RESOURCE,
-        hint: 'Name the requested resource/quota/dependency (max 300 chars, single line).',
-      },
-    );
+    const requestedResource = requiredText(missing, input.requested_resource, 'requested_resource', {
+      max: MAX_REQUESTED_RESOURCE,
+      hint: 'Name the requested resource/quota/dependency (max 300 chars, single line).',
+    });
 
     const owningTeam = requiredText(missing, input.owning_team, 'owning_team', {
       max: MAX_OWNING_TEAM,
@@ -932,11 +791,7 @@ class ResourceCoordinationTemplate extends BaseDecisionTemplate {
       hint: 'Describe the impact scope and affected work (max 2000 chars).',
     });
 
-    const optionResult = validateAllocationOptions(
-      input.allocation_options,
-      missing,
-      errors,
-    );
+    const optionResult = validateAllocationOptions(input.allocation_options, missing, errors);
 
     const fallbackPlan =
       input.fallback_plan === undefined
@@ -1021,9 +876,7 @@ class ResourceCoordinationTemplate extends BaseDecisionTemplate {
     } = prepared;
     const blocks = [];
 
-    const summaryLines = [
-      `**Resource Coordination · ${decision.id}** — ${decision.title}`,
-    ];
+    const summaryLines = [`**Resource Coordination · ${decision.id}** — ${decision.title}`];
     const detailParts = [];
     if (decision.revision !== undefined) {
       detailParts.push(`${decision.revision}`);
@@ -1048,33 +901,22 @@ class ResourceCoordinationTemplate extends BaseDecisionTemplate {
     });
 
     if (waitQueue.length > 0) {
-      const chunks = chunkMarkdown(
-        waitQueue.map((item) => `- ${item}`).join('\n'),
-        BLOCK_MARKDOWN_CHUNK,
-      );
+      const chunks = chunkMarkdown(waitQueue.map((item) => `- ${item}`).join('\n'), BLOCK_MARKDOWN_CHUNK);
       chunks.forEach((markdown, index) => {
         blocks.push({
           type: 'callout',
           tone: 'warning',
-          title:
-            chunks.length === 1
-              ? '等待队列'
-              : `等待队列 (${index + 1}/${chunks.length})`,
+          title: chunks.length === 1 ? '等待队列' : `等待队列 (${index + 1}/${chunks.length})`,
           markdown,
         });
       });
     }
 
-    const hasSummary = allocationOptions.some(
-      (option) => option.summary !== undefined,
-    );
+    const hasSummary = allocationOptions.some((option) => option.summary !== undefined);
     const hasRisk = allocationOptions.some((option) => option.risk !== undefined);
     const columns = [{ name: 'option', display_name: '方案' }];
     if (hasSummary) columns.push({ name: 'summary', display_name: '概述' });
-    columns.push(
-      { name: 'pros', display_name: '优点' },
-      { name: 'cons', display_name: '缺点' },
-    );
+    columns.push({ name: 'pros', display_name: '优点' }, { name: 'cons', display_name: '缺点' });
     if (hasRisk) columns.push({ name: 'risk', display_name: '风险' });
     const rows = allocationOptions.map((option) => {
       const row = {
@@ -1105,18 +947,12 @@ class ResourceCoordinationTemplate extends BaseDecisionTemplate {
     }
 
     if (risks.length > 0) {
-      const chunks = chunkMarkdown(
-        risks.map((item) => `- ${item}`).join('\n'),
-        BLOCK_MARKDOWN_CHUNK,
-      );
+      const chunks = chunkMarkdown(risks.map((item) => `- ${item}`).join('\n'), BLOCK_MARKDOWN_CHUNK);
       chunks.forEach((markdown, index) => {
         blocks.push({
           type: 'callout',
           tone: 'warning',
-          title:
-            chunks.length === 1
-              ? '风险提示'
-              : `风险提示 (${index + 1}/${chunks.length})`,
+          title: chunks.length === 1 ? '风险提示' : `风险提示 (${index + 1}/${chunks.length})`,
           markdown,
         });
       });
@@ -1127,10 +963,7 @@ class ResourceCoordinationTemplate extends BaseDecisionTemplate {
       chunks.forEach((markdown, index) => {
         blocks.push({
           type: 'collapsible',
-          title:
-            chunks.length === 1
-              ? '查看完整证据'
-              : `查看完整证据 (${index + 1}/${chunks.length})`,
+          title: chunks.length === 1 ? '查看完整证据' : `查看完整证据 (${index + 1}/${chunks.length})`,
           expanded: false,
           markdown,
         });
@@ -1201,5 +1034,4 @@ export function getResourceCoordinationSchema(context = {}) {
   return resourceCoordinationInstance.getSchema(context);
 }
 
-export const resourceCoordinationTemplate =
-  resourceCoordinationInstance.toTemplate();
+export const resourceCoordinationTemplate = resourceCoordinationInstance.toTemplate();

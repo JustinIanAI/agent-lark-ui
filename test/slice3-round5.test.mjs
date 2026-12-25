@@ -42,7 +42,10 @@ test('P1-1 store operations leave no external lock, reclaim or claim artifacts',
     }
   };
   walk(path.join(path.dirname(file), 'requests.json.d'));
-  assert.equal(all.some((name) => /lock|reclaim|claim|\.tmp/i.test(name)), false);
+  assert.equal(
+    all.some((name) => /lock|reclaim|claim|\.tmp/i.test(name)),
+    false,
+  );
 });
 
 test('P1-2 no claim file is created by beginProcessing and strict lease fencing holds', (t) => {
@@ -57,5 +60,8 @@ test('P1-2 no claim file is created by beginProcessing and strict lease fencing 
   assert.equal(wrong.ok, false);
   assert.equal(wrong.reason, 'lease_mismatch');
   const names = fs.readdirSync(`${file}.d`);
-  assert.equal(names.some((name) => /claim|lock|reclaim/i.test(name)), false);
+  assert.equal(
+    names.some((name) => /claim|lock|reclaim/i.test(name)),
+    false,
+  );
 });

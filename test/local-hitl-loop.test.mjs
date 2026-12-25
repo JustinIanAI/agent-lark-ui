@@ -73,7 +73,7 @@ function rawDecisionRequest(requestId) {
 }
 
 function cardActionEvent({
-  requestId,
+  requestId = undefined,
   choiceId = 'plan_b',
   eventId = 'evt_loop_card_action_1',
   operator = 'ou_user',
@@ -107,7 +107,7 @@ function cardActionEvent({
   };
 }
 
-function setupLoop(t, { requestId, envOverrides = {} } = {}) {
+function setupLoop(t, { requestId = undefined, envOverrides = {} } = {}) {
   const dir = tempDir(t);
   const storePath = path.join(dir, 'hitl-requests.json');
   const env = {
@@ -348,12 +348,14 @@ test('zero-webhook local loop negative: non-allowlisted click cannot commit; wai
   assert.equal(loop.mcpPatches.length, 0);
   assert.equal(loop.forwardCalls.length, 0);
   assert.equal(loop.outboxCalls.length, 0);
-  assert.equal(loop.auditEvents.some((event) => event.event === 'decision_resolved'), false);
+  assert.equal(
+    loop.auditEvents.some((event) => event.event === 'decision_resolved'),
+    false,
+  );
   assert.equal(
     loop.lines.some(
       (line) =>
-        line.level === 'warn' &&
-        line.message === 'Feishu card action rejected: operator is not in ALLOWED_USER_IDS',
+        line.level === 'warn' && line.message === 'Feishu card action rejected: operator is not in ALLOWED_USER_IDS',
     ),
     true,
   );

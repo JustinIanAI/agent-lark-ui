@@ -8,19 +8,8 @@
  */
 
 import { MAX_BLOCK_MARKDOWN } from '../blocks.mjs';
-import {
-  BaseDecisionTemplate,
-  MAX_REQUEST_ID,
-  REQUEST_ID_RE,
-  buildEnvelopeJsonSchema,
-} from './base-template.mjs';
-import {
-  generateCandidate,
-  isSafeHttpUrlValue,
-  pickCandidate,
-  pickSafeUrl,
-  safeText,
-} from './example-safe.mjs';
+import { BaseDecisionTemplate, MAX_REQUEST_ID, REQUEST_ID_RE, buildEnvelopeJsonSchema } from './base-template.mjs';
+import { generateCandidate, isSafeHttpUrlValue, pickCandidate, pickSafeUrl, safeText } from './example-safe.mjs';
 import { sanitizeTemplateUrl } from './sanitize.mjs';
 import {
   chunkMarkdown,
@@ -59,7 +48,9 @@ export const DEFAULT_CONTRACT_CHANGE_OPTIONS = Object.freeze([
 const PROJECT_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/;
 const FEATURE_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const REVISION_RE = /^[0-9a-fA-F]{7,64}$/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const BLOCK_MARKDOWN_CHUNK = MAX_BLOCK_MARKDOWN - 256;
@@ -87,67 +78,32 @@ const DOMAIN_FIELDS = Object.freeze([
   'rollback_notes',
   'evidence_markdown',
 ]);
-const REQUIRED_DOMAIN_FIELDS = Object.freeze([
-  'contract',
-  'locked_decisions',
-  'scope_impact',
-]);
-const CONTRACT_FIELDS = Object.freeze([
-  'project',
-  'feature',
-  'title',
-  'revision',
-  'path',
-  'url',
-]);
+const REQUIRED_DOMAIN_FIELDS = Object.freeze(['contract', 'locked_decisions', 'scope_impact']);
+const CONTRACT_FIELDS = Object.freeze(['project', 'feature', 'title', 'revision', 'path', 'url']);
 const CONTRACT_HINT = `Allowed contract fields: ${CONTRACT_FIELDS.join(', ')}.`;
 
 function validateContract(contract, missing, errors) {
-  const nestedHint =
-    'Provide contract: { project, feature, title, revision, path?, url? }.';
+  const nestedHint = 'Provide contract: { project, feature, title, revision, path?, url? }.';
   if (contract === undefined || contract === null) {
     missing.push(missingEntry('contract', 'is required', nestedHint));
-    missing.push(
-      missingEntry('contract.project', 'is required', 'Provide contract.project.'),
-    );
-    missing.push(
-      missingEntry('contract.feature', 'is required', 'Provide contract.feature.'),
-    );
-    missing.push(
-      missingEntry('contract.title', 'is required', 'Provide contract.title.'),
-    );
-    missing.push(
-      missingEntry('contract.revision', 'is required', 'Provide contract.revision.'),
-    );
+    missing.push(missingEntry('contract.project', 'is required', 'Provide contract.project.'));
+    missing.push(missingEntry('contract.feature', 'is required', 'Provide contract.feature.'));
+    missing.push(missingEntry('contract.title', 'is required', 'Provide contract.title.'));
+    missing.push(missingEntry('contract.revision', 'is required', 'Provide contract.revision.'));
     return null;
   }
   if (!isPlainObject(contract)) {
     missing.push(missingEntry('contract', 'must be a plain object', nestedHint));
-    missing.push(
-      missingEntry('contract.project', 'is required', 'Provide contract.project.'),
-    );
-    missing.push(
-      missingEntry('contract.feature', 'is required', 'Provide contract.feature.'),
-    );
-    missing.push(
-      missingEntry('contract.title', 'is required', 'Provide contract.title.'),
-    );
-    missing.push(
-      missingEntry('contract.revision', 'is required', 'Provide contract.revision.'),
-    );
+    missing.push(missingEntry('contract.project', 'is required', 'Provide contract.project.'));
+    missing.push(missingEntry('contract.feature', 'is required', 'Provide contract.feature.'));
+    missing.push(missingEntry('contract.title', 'is required', 'Provide contract.title.'));
+    missing.push(missingEntry('contract.revision', 'is required', 'Provide contract.revision.'));
     return null;
   }
   for (const key of Object.keys(contract)) {
     if (FORBIDDEN_KEYS.has(key)) continue;
     if (!CONTRACT_FIELDS.includes(key)) {
-      errors.push(
-        errorEntry(
-          'contract',
-          'UNKNOWN_FIELD',
-          'is not part of contract-change.contract',
-          CONTRACT_HINT,
-        ),
-      );
+      errors.push(errorEntry('contract', 'UNKNOWN_FIELD', 'is not part of contract-change.contract', CONTRACT_HINT));
     }
   }
 
@@ -186,12 +142,7 @@ function validateContract(contract, missing, errors) {
   if (contract.url !== undefined) {
     if (typeof contract.url !== 'string') {
       errors.push(
-        errorEntry(
-          'contract.url',
-          'INVALID_TYPE',
-          'must be a string',
-          'Provide contract.url as an http(s) URL.',
-        ),
+        errorEntry('contract.url', 'INVALID_TYPE', 'must be a string', 'Provide contract.url as an http(s) URL.'),
       );
     } else if (!isHttpUrl(contract.url)) {
       errors.push(
@@ -303,8 +254,7 @@ export const CONTRACT_CHANGE_MINIMAL_EXAMPLE = deepFreeze({
     project: 'JustinIanAI/agent-lark-ui',
     feature: 'scene-templates',
     title: 'Add built-in contract-change and tech-decision scene templates',
-    revision:
-      'd8d084a62e7bf0ece7abfc5db5d431bb2ee2c9e7b6b1b06966e579090c11c0c4',
+    revision: 'd8d084a62e7bf0ece7abfc5db5d431bb2ee2c9e7b6b1b06966e579090c11c0c4',
     path: 'specs/features/scene-templates-and-external-loader/04-contract.md',
     url: 'https://github.com/JustinIanAI/agent-lark-ui/blob/main/specs/features/scene-templates-and-external-loader/04-contract.md',
   },
@@ -312,8 +262,7 @@ export const CONTRACT_CHANGE_MINIMAL_EXAMPLE = deepFreeze({
     'Adopt the frozen Slice 1 capsule contract: built-in scene templates, shared domain-separated sanitizer, and unchanged agent_hitl_v1 protocol semantics.',
   scope_impact:
     'Adds built-in templates and template discovery/schema integration. Existing pr-review behavior and protocol fields remain backward compatible.',
-  rollback_notes:
-    'Revert the Slice 1 template registration and docs commit; no store migration is required.',
+  rollback_notes: 'Revert the Slice 1 template registration and docs commit; no store migration is required.',
 });
 
 function safeContractIdentifier(secrets, seeds, pattern, maxLength, prefix) {
@@ -337,11 +286,7 @@ function safeContractIdentifier(secrets, seeds, pattern, maxLength, prefix) {
 function safeContractRevision(secrets) {
   return safeContractIdentifier(
     secrets,
-    [
-      '0123456789abcdef0123456789abcdef',
-      'fedcba9876543210fedcba9876543210',
-      'abcdefabcdefabcdefabcdefabcdefab',
-    ],
+    ['0123456789abcdef0123456789abcdef', 'fedcba9876543210fedcba9876543210', 'abcdefabcdefabcdefabcdefabcdefab'],
     REVISION_RE,
     64,
     'abc123',
@@ -350,12 +295,7 @@ function safeContractRevision(secrets) {
 
 function ensureContractExampleText(container, field, max, secrets, candidates) {
   const value = container[field];
-  if (
-    typeof value === 'string' &&
-    value.trim() !== '' &&
-    value.length <= max &&
-    !CONTROL_CHAR_RE.test(value)
-  ) {
+  if (typeof value === 'string' && value.trim() !== '' && value.length <= max && !CONTROL_CHAR_RE.test(value)) {
     return;
   }
   const safe = safeText(secrets, candidates);
@@ -375,18 +315,11 @@ function buildFallbackContractExample(secrets) {
       MAX_REQUEST_ID,
       'req',
     ),
-    source_bot:
-      safeText(secrets, ['contract-writer', 'safe-bot', 'review-bot']) ??
-      'bot',
+    source_bot: safeText(secrets, ['contract-writer', 'safe-bot', 'review-bot']) ?? 'bot',
     contract: {
       project: safeContractIdentifier(
         secrets,
-        [
-          'example/project',
-          'sample/project',
-          'repo/service',
-          'acme/service',
-        ],
+        ['example/project', 'sample/project', 'repo/service', 'acme/service'],
         PROJECT_RE,
         MAX_PROJECT,
         'example/',
@@ -399,25 +332,15 @@ function buildFallbackContractExample(secrets) {
         'feature',
       ),
       title:
-        safeText(secrets, [
-          'Sanitized contract change',
-          'Contract change approval',
-          'Safe contract title',
-        ]) ?? 'Contract title',
+        safeText(secrets, ['Sanitized contract change', 'Contract change approval', 'Safe contract title']) ??
+        'Contract title',
       revision: safeContractRevision(secrets),
     },
     locked_decisions:
-      safeText(secrets, [
-        'Sanitized minimal example.',
-        'Safe approved decisions.',
-        'Details omitted.',
-      ]) ?? 'Safe content.',
+      safeText(secrets, ['Sanitized minimal example.', 'Safe approved decisions.', 'Details omitted.']) ??
+      'Safe content.',
     scope_impact:
-      safeText(secrets, [
-        'Sanitized scope impact.',
-        'No unsafe impact details.',
-        'Safe scope.',
-      ]) ?? 'Safe content.',
+      safeText(secrets, ['Sanitized scope impact.', 'No unsafe impact details.', 'Safe scope.']) ?? 'Safe content.',
   };
 }
 
@@ -471,11 +394,8 @@ function repairContractChangeExample(sanitized, secrets) {
     SINGLE_LINE_CONTROL_RE.test(contract.title)
   ) {
     contract.title =
-      safeText(secrets, [
-        'Sanitized contract change',
-        'Contract change approval',
-        'Safe contract title',
-      ]) ?? 'Contract title';
+      safeText(secrets, ['Sanitized contract change', 'Contract change approval', 'Safe contract title']) ??
+      'Contract title';
   }
   if (
     typeof contract.revision !== 'string' ||
@@ -499,20 +419,16 @@ function repairContractChangeExample(sanitized, secrets) {
     if (safeUrl) contract.url = safeUrl;
     else delete contract.url;
   }
-  ensureContractExampleText(
-    sanitized,
-    'locked_decisions',
-    MAX_LOCKED_DECISIONS,
-    secrets,
-    ['Sanitized minimal example.', 'Safe approved decisions.', 'Details omitted.'],
-  );
-  ensureContractExampleText(
-    sanitized,
-    'scope_impact',
-    MAX_SCOPE_IMPACT,
-    secrets,
-    ['Sanitized scope impact.', 'No unsafe impact details.', 'Safe scope.'],
-  );
+  ensureContractExampleText(sanitized, 'locked_decisions', MAX_LOCKED_DECISIONS, secrets, [
+    'Sanitized minimal example.',
+    'Safe approved decisions.',
+    'Details omitted.',
+  ]);
+  ensureContractExampleText(sanitized, 'scope_impact', MAX_SCOPE_IMPACT, secrets, [
+    'Sanitized scope impact.',
+    'No unsafe impact details.',
+    'Safe scope.',
+  ]);
   return sanitized;
 }
 
@@ -558,12 +474,7 @@ class ContractChangeTemplate extends BaseDecisionTemplate {
         input.contract.url = sanitizeTemplateUrl(rawUrl, secrets);
       }
     }
-    for (const field of [
-      'locked_decisions',
-      'scope_impact',
-      'rollback_notes',
-      'evidence_markdown',
-    ]) {
+    for (const field of ['locked_decisions', 'scope_impact', 'rollback_notes', 'evidence_markdown']) {
       if (typeof input[field] === 'string') {
         input[field] = normalizeMultiline(input[field]);
       }
@@ -574,17 +485,12 @@ class ContractChangeTemplate extends BaseDecisionTemplate {
   validateDomainFields(input, missing, errors) {
     const contract = validateContract(input.contract, missing, errors);
 
-    const lockedDecisions = requiredText(
-      missing,
-      input.locked_decisions,
-      'locked_decisions',
-      {
-        max: MAX_LOCKED_DECISIONS,
-        singleLine: false,
-        multiline: true,
-        hint: 'List the locked decisions that the approver is accepting (max 4000 chars).',
-      },
-    );
+    const lockedDecisions = requiredText(missing, input.locked_decisions, 'locked_decisions', {
+      max: MAX_LOCKED_DECISIONS,
+      singleLine: false,
+      multiline: true,
+      hint: 'List the locked decisions that the approver is accepting (max 4000 chars).',
+    });
     const scopeImpact = requiredText(missing, input.scope_impact, 'scope_impact', {
       max: MAX_SCOPE_IMPACT,
       singleLine: false,
@@ -638,29 +544,17 @@ class ContractChangeTemplate extends BaseDecisionTemplate {
       risks,
       rollbackNotes,
       evidenceMarkdown,
-      title: contract
-        ? `${contract.project}/${contract.feature}: ${contract.title}`
-        : '',
+      title: contract ? `${contract.project}/${contract.feature}: ${contract.title}` : '',
       summary: lockedDecisions ?? '',
       probeSummary: 'probe',
-      subjectId: contract
-        ? `contract:${contract.project}:${contract.feature}`
-        : undefined,
+      subjectId: contract ? `contract:${contract.project}:${contract.feature}` : undefined,
       subjectRevision: contract?.revision,
     };
   }
 
   buildContentBlocks(prepared) {
-    const {
-      contract,
-      lockedDecisions,
-      scopeImpact,
-      breakingChanges,
-      risks,
-      rollbackNotes,
-      evidenceMarkdown,
-      request,
-    } = prepared;
+    const { contract, lockedDecisions, scopeImpact, breakingChanges, risks, rollbackNotes, evidenceMarkdown, request } =
+      prepared;
     const blocks = [];
 
     const linkParts = [`\`${contract.revision}\``];
@@ -687,36 +581,24 @@ class ContractChangeTemplate extends BaseDecisionTemplate {
     });
 
     if (breakingChanges.length > 0) {
-      const chunks = chunkMarkdown(
-        breakingChanges.map((item) => `- ${item}`).join('\n'),
-        BLOCK_MARKDOWN_CHUNK,
-      );
+      const chunks = chunkMarkdown(breakingChanges.map((item) => `- ${item}`).join('\n'), BLOCK_MARKDOWN_CHUNK);
       chunks.forEach((markdown, index) => {
         blocks.push({
           type: 'callout',
           tone: 'warning',
-          title:
-            chunks.length === 1
-              ? '破坏性变更'
-              : `破坏性变更 (${index + 1}/${chunks.length})`,
+          title: chunks.length === 1 ? '破坏性变更' : `破坏性变更 (${index + 1}/${chunks.length})`,
           markdown,
         });
       });
     }
 
     if (risks.length > 0) {
-      const chunks = chunkMarkdown(
-        risks.map((item) => `- ${item}`).join('\n'),
-        BLOCK_MARKDOWN_CHUNK,
-      );
+      const chunks = chunkMarkdown(risks.map((item) => `- ${item}`).join('\n'), BLOCK_MARKDOWN_CHUNK);
       chunks.forEach((markdown, index) => {
         blocks.push({
           type: 'callout',
           tone: 'warning',
-          title:
-            chunks.length === 1
-              ? '风险提示'
-              : `风险提示 (${index + 1}/${chunks.length})`,
+          title: chunks.length === 1 ? '风险提示' : `风险提示 (${index + 1}/${chunks.length})`,
           markdown,
         });
       });
@@ -736,10 +618,7 @@ class ContractChangeTemplate extends BaseDecisionTemplate {
       chunks.forEach((markdown, index) => {
         blocks.push({
           type: 'collapsible',
-          title:
-            chunks.length === 1
-              ? '查看完整证据'
-              : `查看完整证据 (${index + 1}/${chunks.length})`,
+          title: chunks.length === 1 ? '查看完整证据' : `查看完整证据 (${index + 1}/${chunks.length})`,
           expanded: false,
           markdown,
         });

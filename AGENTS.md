@@ -23,6 +23,9 @@ npm run typecheck
 npm run lint
 npm run build
 
+# Local auto-formatting (writes Biome formatting fixes)
+npm run format
+
 # Test suite & offline release gate (CI job: test, Node.js 22, 24 & 26)
 npm test
 npm run gate:release -- --stage static,c1,c2,c3,c4,c5,c6,c10,release-docs
@@ -30,9 +33,10 @@ npm run gate:release -- --stage static,c1,c2,c3,c4,c5,c6,c10,release-docs
 
 #### What Each Command Runs
 
-- `npm run typecheck` — runs `npm run check:arch` to verify zero circular dependencies and one-way layering boundaries across `src/**/*.mjs`.
-- `npm run lint` — runs `npm run check:leaks && npm run check:docs-onboarding && npm run check:links`.
-- `npm run build` — runs `npm run check:version && npm run check:tarball` to validate version consistency and npm tarball hygiene.
+- `npm run typecheck` — runs `tsc --noEmit` (TypeScript JSDoc type checking via `tsconfig.json` across `src/`, `bin/`, `scripts/`, and `test/`) and `npm run check:arch` (`scripts/check-arch.mjs`) to verify zero circular dependencies and one-way layering boundaries across `src/**/*.mjs`.
+- `npm run lint` — runs `biome check` (strict linting and formatting checks via `biome.json` across `src/`, `bin/`, `scripts/`, and `test/`), `npm run check:leaks`, `npm run check:docs-onboarding`, and `npm run check:links`.
+- `npm run format` — runs `biome format --write` to auto-format `.mjs` modules in `src/`, `bin/`, `scripts/`, and `test/`.
+- `npm run build` — runs `npm run check:version && npm run check:tarball` (`scripts/tarball-hygiene-guard.mjs`) to validate version consistency and npm tarball hygiene.
 - `npm test` — runs `node --test test/*.test.mjs`.
 - `npm run gate:release -- --stage static,c1,c2,c3,c4,c5,c6,c10,release-docs` — runs the automated offline release-gate stages (clean tarball install, offline smoke, CLI onboarding, host-pollution guard self-test, and release-docs checks). Stages `c8` (Codex CLI) and `c9` (live Feishu tenant sign-off) remain outside CI because they require external credentials. Note: when `c10` runs alongside other stages, the git worktree must be clean; to test `c10` or `c4` individually on a dirty worktree, run `npm run gate:release -- --stage c10` or `npm run gate:release -- --stage c4`.
 
@@ -82,6 +86,6 @@ node scripts/install-git-hooks.mjs
 
 ## Guardrails
 
-- Do not modify `package.json` `scripts`, `files`, `exports`, `bin`, or `dependencies` unless intentionally updating the corresponding expectations in `scripts/tarball-hygiene-guard.mjs`.
-- Keep `.githooks/`, `scripts/install-git-hooks.mjs`, `.github/` workflow files, and `AGENTS.md` outside the npm package `files` allowlist so `npm run check:tarball` remains green.
+- Do not modify `package.json` `scripts`, `files`, `exports`, `bin`, `dependencies`, or `devDependencies` unless intentionally updating the corresponding expectations in `scripts/tarball-hygiene-guard.mjs`.
+- Keep `.githooks/`, `scripts/install-git-hooks.mjs`, `.github/` workflow files, `AGENTS.md`, `biome.json`, and `tsconfig.json` outside the npm package `files` allowlist so `npm run check:tarball` remains green.
 - Do not weaken, skip, or ignore non-zero exit codes from any verification script or pre-commit hook.

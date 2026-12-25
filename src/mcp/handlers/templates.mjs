@@ -63,10 +63,7 @@ export function createTemplateHandlers(ctx) {
           ok: false,
           code: 'TEMPLATE_SCHEMA_ERROR',
           template: safeTemplateName(name, secrets),
-          message: sanitizeTemplateDiagnostic(
-            error?.message ?? 'template schema generation failed',
-            secrets,
-          ),
+          message: sanitizeTemplateDiagnostic(error?.message ?? 'template schema generation failed', secrets),
         },
         secrets,
       );

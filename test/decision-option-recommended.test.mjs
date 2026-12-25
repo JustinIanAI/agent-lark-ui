@@ -1,16 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  validateDecisionRequest,
-  normalizeDecisionRequest,
-} from '../src/hitl-protocol.mjs';
+import { validateDecisionRequest, normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
 import { renderDecisionCard } from '../src/hitl-card.mjs';
 import { listTemplates, getTemplate, compileTemplate } from '../src/templates/index.mjs';
-import {
-  validateExternalTemplateDefinition,
-  buildExternalTemplate,
-} from '../src/templates/external-template.mjs';
+import { validateExternalTemplateDefinition, buildExternalTemplate } from '../src/templates/external-template.mjs';
 import { compilePrReviewInput } from '../src/index.mjs';
 
 function request(overrides = {}) {
@@ -65,34 +59,40 @@ function externalDefinition(optionOverrides = {}) {
 }
 
 test('REQ-W35-013: protocol validates recommended and keeps true only', () => {
-  const normalized = normalizeDecisionRequest(request({
-    options: [
-      { id: 'a', label: 'A' },
-      { id: 'b', label: 'B', style: 'danger', recommended: true },
-      { id: 'c', label: 'C', recommended: false },
-    ],
-  }));
+  const normalized = normalizeDecisionRequest(
+    request({
+      options: [
+        { id: 'a', label: 'A' },
+        { id: 'b', label: 'B', style: 'danger', recommended: true },
+        { id: 'c', label: 'C', recommended: false },
+      ],
+    }),
+  );
   assert.equal(normalized.options[0].recommended, undefined);
   assert.equal(normalized.options[1].recommended, true);
   assert.equal(normalized.options[1].style, 'danger');
   assert.equal(normalized.options[2].recommended, undefined);
   assert.equal('recommended' in normalized.options[2], false);
 
-  const bad = validateDecisionRequest(request({
-    options: [
-      { id: 'a', label: 'A', recommended: 'yes' },
-      { id: 'b', label: 'B' },
-    ],
-  }));
+  const bad = validateDecisionRequest(
+    request({
+      options: [
+        { id: 'a', label: 'A', recommended: 'yes' },
+        { id: 'b', label: 'B' },
+      ],
+    }),
+  );
   assert.equal(bad.ok, false);
   assert.ok(bad.errors.some((e) => e.code === 'INVALID_TYPE' && e.path === '$.options[0].recommended'));
 
-  const badField = validateDecisionRequest(request({
-    options: [
-      { id: 'a', label: 'A', recommended: true, extra: 1 },
-      { id: 'b', label: 'B' },
-    ],
-  }));
+  const badField = validateDecisionRequest(
+    request({
+      options: [
+        { id: 'a', label: 'A', recommended: true, extra: 1 },
+        { id: 'b', label: 'B' },
+      ],
+    }),
+  );
   assert.equal(badField.ok, false);
   assert.ok(badField.errors.some((e) => e.code === 'UNKNOWN_FIELD'));
 });
@@ -157,9 +157,18 @@ test('REQ-W35-013: first recommended wins primary without reordering or mutation
   assert.equal(JSON.stringify(req), snapshot);
 
   const buttons = collectByTag(card.body.elements, 'button');
-  assert.deepEqual(buttons.map((b) => b.text.content), ['甲选项', '乙选项', '丙选项']);
-  assert.deepEqual(buttons.map((b) => b.type), ['primary', 'danger', 'default']);
-  assert.deepEqual(buttons.map((b) => b.value.choice_id), ['a', 'b', 'c']);
+  assert.deepEqual(
+    buttons.map((b) => b.text.content),
+    ['甲选项', '乙选项', '丙选项'],
+  );
+  assert.deepEqual(
+    buttons.map((b) => b.type),
+    ['primary', 'danger', 'default'],
+  );
+  assert.deepEqual(
+    buttons.map((b) => b.value.choice_id),
+    ['a', 'b', 'c'],
+  );
 
   // row_split: effective primary controls star copy and button type.
   const rowSplitReq = request({
@@ -177,16 +186,24 @@ test('REQ-W35-013: first recommended wins primary without reordering or mutation
   assert.equal(rowButtons[1].value.choice_id, 'b');
 
   // Later flags ignored; no flag preserves legacy styles/order.
-  const later = renderDecisionCard(request({
-    options: [
-      { id: 'a', label: '甲', style: 'danger' },
-      { id: 'b', label: '乙', style: 'default', recommended: true },
-    ],
-  }));
-  assert.deepEqual(collectByTag(later.body.elements, 'button').map((b) => b.type), ['danger', 'primary']);
+  const later = renderDecisionCard(
+    request({
+      options: [
+        { id: 'a', label: '甲', style: 'danger' },
+        { id: 'b', label: '乙', style: 'default', recommended: true },
+      ],
+    }),
+  );
+  assert.deepEqual(
+    collectByTag(later.body.elements, 'button').map((b) => b.type),
+    ['danger', 'primary'],
+  );
 
   const legacy = renderDecisionCard(request());
-  assert.deepEqual(collectByTag(legacy.body.elements, 'button').map((b) => b.type), ['primary', 'danger']);
+  assert.deepEqual(
+    collectByTag(legacy.body.elements, 'button').map((b) => b.type),
+    ['primary', 'danger'],
+  );
 });
 
 test('REQ-W35-012: allow_input parity across all built-in templates and external compile', () => {
@@ -205,12 +222,20 @@ test('REQ-W35-012: allow_input parity across all built-in templates and external
 
     const invalid = template.compile({ ...example, allow_input: 'yes' });
     assert.equal(invalid.ok, false, name);
-    assert.ok(invalid.errors.some((e) => e.code === 'INVALID_TYPE' && e.field === 'allow_input'), name);
+    assert.ok(
+      invalid.errors.some((e) => e.code === 'INVALID_TYPE' && e.field === 'allow_input'),
+      name,
+    );
   }
 
   const valid = validateExternalTemplateDefinition(externalDefinition());
   const template = buildExternalTemplate(valid.definition);
-  const externalBase = { request_id: 'req_external_allow_1', source_bot: 'bot', demo_title: 'Demo', demo_body: 'Body text' };
+  const externalBase = {
+    request_id: 'req_external_allow_1',
+    source_bot: 'bot',
+    demo_title: 'Demo',
+    demo_body: 'Body text',
+  };
   const omitted = template.compile(externalBase);
   assert.equal(omitted.ok, true);
   assert.equal(omitted.request.allow_input, false);

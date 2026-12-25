@@ -30,6 +30,7 @@ const PATH_LIKE_KEYS = new Set([
 const PATH_LIKE_SUFFIXES = ['_DIR', '_PATH', '_FILE', '_HOME'];
 
 function sandboxError(code, message) {
+  /** @type {Error & { code?: string }} */
   const error = new Error(message);
   error.code = code;
   return error;
@@ -131,7 +132,7 @@ function normalizedRoots(values) {
   return [...new Set(values.map((value) => path.resolve(String(value))))].sort();
 }
 
-export function assertIsolatedEnv(env, { sandbox, protectedRoots = [], forbiddenValues = [] } = {}) {
+export function assertIsolatedEnv(env, { sandbox = undefined, protectedRoots = [], forbiddenValues = [] } = {}) {
   if (!sandbox || typeof sandbox.root !== 'string') {
     throw sandboxError('GATE_ENV_LEAK', 'sandbox is required for env isolation checks');
   }
@@ -201,8 +202,7 @@ export function assertIsolatedEnv(env, { sandbox, protectedRoots = [], forbidden
       }
     }
     if (key === 'PATH') continue;
-    const isPathKey =
-      PATH_LIKE_KEYS.has(key) || PATH_LIKE_SUFFIXES.some((suffix) => key.endsWith(suffix));
+    const isPathKey = PATH_LIKE_KEYS.has(key) || PATH_LIKE_SUFFIXES.some((suffix) => key.endsWith(suffix));
     if (isPathKey && value !== '') {
       const resolved = path.isAbsolute(value) ? path.resolve(value) : path.resolve(sandbox.project, value);
       if (!isInsideOrEqual(resolved, root)) {

@@ -24,15 +24,8 @@
 
 import path from 'node:path';
 
-import {
-  ChannelAdapterError,
-  createChannelRegistry,
-  createFeishuChannel,
-} from './channels/index.mjs';
-import {
-  resolveConfigValues,
-  resolveHitlStorePath,
-} from './config.mjs';
+import { ChannelAdapterError, createChannelRegistry, createFeishuChannel } from './channels/index.mjs';
+import { resolveConfigValues, resolveHitlStorePath } from './config.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
 import { normalizeSecrets, scrubConfiguredSecrets } from './secret-scrub.mjs';
 import { redactSensitiveText } from './security/redact.mjs';
@@ -42,15 +35,8 @@ import { createMetricsHandler } from './mcp/handlers/metrics.mjs';
 import { createSendHandler } from './mcp/handlers/send.mjs';
 import { createTemplateHandlers } from './mcp/handlers/templates.mjs';
 import { createWaitHandler } from './mcp/handlers/wait.mjs';
-import {
-  McpPathContainmentError,
-  resolveContainedRuntimePath,
-} from './mcp/path-containment.mjs';
-import {
-  ExternalTemplateLoadError,
-  collectSecrets,
-  createSanitizer,
-} from './mcp/sanitize.mjs';
+import { McpPathContainmentError, resolveContainedRuntimePath } from './mcp/path-containment.mjs';
+import { ExternalTemplateLoadError, collectSecrets, createSanitizer } from './mcp/sanitize.mjs';
 import {
   ACK_INBOUND_MESSAGES_SCHEMA,
   CLAIM_INBOUND_BATCH_SCHEMA,
@@ -58,18 +44,8 @@ import {
   PEEK_INBOUND_INBOX_SCHEMA,
   WAIT_FOR_DECISION_SCHEMA,
 } from './mcp/schemas.mjs';
-import {
-  MAX_MCP_LINE_BYTES,
-  lineTooLargeError,
-  rpcError,
-  runMcpStdioLoop,
-  toolResult,
-} from './mcp/stdio.mjs';
-import {
-  invalidToolArguments,
-  isPlainObject,
-  validateSchema,
-} from './mcp/validator.mjs';
+import { MAX_MCP_LINE_BYTES, lineTooLargeError, rpcError, runMcpStdioLoop, toolResult } from './mcp/stdio.mjs';
+import { invalidToolArguments, isPlainObject, validateSchema } from './mcp/validator.mjs';
 import { loadExternalTemplates } from './templates/external-loader.mjs';
 import { createTemplateCatalog } from './templates/index.mjs';
 import { sanitizeTemplateDiagnostic } from './templates/sanitize.mjs';
@@ -96,9 +72,7 @@ const SERVER_INSTRUCTIONS =
 export function createMcpServer(options = {}) {
   const serverOptions = isPlainObject(options) ? options : {};
   const env = serverOptions.env ?? process.env;
-  const configuredConfig = isPlainObject(serverOptions.config)
-    ? serverOptions.config
-    : null;
+  const configuredConfig = isPlainObject(serverOptions.config) ? serverOptions.config : null;
   const sanitizer = createSanitizer({
     env,
     configuredConfig,
@@ -126,10 +100,7 @@ export function createMcpServer(options = {}) {
     // custom templates registered after construction (Slice 1 compatibility).
     currentCatalog = () => createTemplateCatalog();
   }
-  const clock =
-    typeof serverOptions.now === 'function'
-      ? serverOptions.now
-      : () => new Date().toISOString();
+  const clock = typeof serverOptions.now === 'function' ? serverOptions.now : () => new Date().toISOString();
 
   const inboxNow = () => {
     if (typeof serverOptions.inboxNow !== 'function') return Date.now();
@@ -152,10 +123,7 @@ export function createMcpServer(options = {}) {
   // `AGENT_HITL_STORE`, or `FEISHU_HITL_STORE`), or `<cwd>/.runtime`.
   const resolveAllowedRuntimeRoot = () => {
     const baseCwd = serverOptions.cwd ?? process.cwd();
-    if (
-      typeof serverOptions.storePath === 'string' &&
-      serverOptions.storePath.trim() !== ''
-    ) {
+    if (typeof serverOptions.storePath === 'string' && serverOptions.storePath.trim() !== '') {
       return path.dirname(path.resolve(baseCwd, serverOptions.storePath));
     }
     if (
@@ -174,9 +142,7 @@ export function createMcpServer(options = {}) {
         existsSync: serverOptions.existsSync,
         readFileSync: serverOptions.readFileSync,
       });
-      const fromEnv =
-        String(values?.AGENT_HITL_STORE ?? '').trim() ||
-        String(values?.FEISHU_HITL_STORE ?? '').trim();
+      const fromEnv = String(values?.AGENT_HITL_STORE ?? '').trim() || String(values?.FEISHU_HITL_STORE ?? '').trim();
       if (fromEnv !== '') {
         return path.dirname(path.resolve(baseCwd, fromEnv));
       }
@@ -199,17 +165,11 @@ export function createMcpServer(options = {}) {
         maxLength: 1024,
       });
       if (!contained.ok) {
-        throw new McpPathContainmentError(
-          'arguments.store_path',
-          contained.why,
-        );
+        throw new McpPathContainmentError('arguments.store_path', /** @type {any} */ (contained).why);
       }
       return contained.path;
     }
-    if (
-      typeof serverOptions.storePath === 'string' &&
-      serverOptions.storePath.trim() !== ''
-    ) {
+    if (typeof serverOptions.storePath === 'string' && serverOptions.storePath.trim() !== '') {
       return path.resolve(baseCwd, serverOptions.storePath);
     }
     if (
@@ -230,14 +190,12 @@ export function createMcpServer(options = {}) {
   };
 
   const injectedRegistry =
-    serverOptions.channelRegistry &&
-    typeof serverOptions.channelRegistry === 'object'
+    serverOptions.channelRegistry && typeof serverOptions.channelRegistry === 'object'
       ? serverOptions.channelRegistry
       : null;
   const channelRegistry = injectedRegistry ?? createChannelRegistry();
   const explicitChannelId =
-    typeof serverOptions.channelId === 'string' &&
-    serverOptions.channelId.trim() !== ''
+    typeof serverOptions.channelId === 'string' && serverOptions.channelId.trim() !== ''
       ? serverOptions.channelId.trim()
       : null;
 
@@ -254,11 +212,10 @@ export function createMcpServer(options = {}) {
     return 'feishu';
   };
 
-  const hasChannel = (requestedId) =>
-    channelRegistry.has(resolveActiveChannelId(requestedId));
+  const hasChannel = (requestedId) => channelRegistry.has(resolveActiveChannelId(requestedId));
 
   const pendingChannelInits = new Map();
-  const resolveChannel = async ({ config, secrets, channelId } = {}) => {
+  const resolveChannel = async ({ config = undefined, secrets = undefined, channelId = undefined } = {}) => {
     const id = resolveActiveChannelId(channelId);
     if (channelRegistry.has(id)) {
       return channelRegistry.get(id);
@@ -270,9 +227,7 @@ export function createMcpServer(options = {}) {
       return pendingChannelInits.get(id);
     }
     const initPromise = (async () => {
-      const client =
-        serverOptions.client ??
-        createFeishuClient(serverOptions.sdk ?? (await loadSdk()), config);
+      const client = serverOptions.client ?? createFeishuClient(serverOptions.sdk ?? (await loadSdk()), config);
       const adapter = createFeishuChannel({
         client,
         secrets: secrets ?? activeSecrets(),
@@ -318,8 +273,7 @@ export function createMcpServer(options = {}) {
   };
 
   const inFlightRequests = new Map();
-  const requestIdKey = (requestId) =>
-    typeof requestId === 'number' ? `n:${requestId}` : `s:${requestId}`;
+  const requestIdKey = (requestId) => (typeof requestId === 'number' ? `n:${requestId}` : `s:${requestId}`);
 
   const rawHandleMessage = async (message) => {
     if (!isPlainObject(message)) {
@@ -327,17 +281,10 @@ export function createMcpServer(options = {}) {
     }
     const hasId = Object.hasOwn(message, 'id');
     const id = hasId ? message.id : undefined;
-    if (
-      hasId &&
-      !(typeof id === 'string' || typeof id === 'number' || id === null)
-    ) {
+    if (hasId && !(typeof id === 'string' || typeof id === 'number' || id === null)) {
       return rpcError(null, -32600, 'Invalid Request');
     }
-    if (
-      message.jsonrpc !== '2.0' ||
-      typeof message.method !== 'string' ||
-      message.method === ''
-    ) {
+    if (message.jsonrpc !== '2.0' || typeof message.method !== 'string' || message.method === '') {
       return rpcError(hasId ? id : null, -32600, 'Invalid Request');
     }
 
@@ -349,11 +296,7 @@ export function createMcpServer(options = {}) {
       return hasId ? { jsonrpc: '2.0', id, result: {} } : null;
     }
     if (method === 'notifications/cancelled') {
-      if (
-        isPlainObject(params) &&
-        (typeof params.requestId === 'string' ||
-          typeof params.requestId === 'number')
-      ) {
+      if (isPlainObject(params) && (typeof params.requestId === 'string' || typeof params.requestId === 'number')) {
         const key = requestIdKey(params.requestId);
         const controller = inFlightRequests.get(key);
         if (controller && !controller.signal.aborted) {
@@ -371,8 +314,7 @@ export function createMcpServer(options = {}) {
         return rpcError(id, -32602, 'Invalid params');
       }
       const protocolVersion =
-        typeof params?.protocolVersion === 'string' &&
-        params.protocolVersion.trim() !== ''
+        typeof params?.protocolVersion === 'string' && params.protocolVersion.trim() !== ''
           ? params.protocolVersion
           : '2024-11-05';
       return {
@@ -414,21 +356,12 @@ export function createMcpServer(options = {}) {
       }
       const args = params.arguments === undefined ? {} : params.arguments;
       if (!isPlainObject(args)) {
-        return rpcError(
-          id,
-          -32602,
-          'Invalid params: arguments must be an object',
-        );
+        return rpcError(id, -32602, 'Invalid params: arguments must be an object');
       }
       let schemaArgs = args;
-      if (
-        tool.name === 'mark_decision_applied' ||
-        tool.name === 'mark_decision_failed'
-      ) {
+      if (tool.name === 'mark_decision_applied' || tool.name === 'mark_decision_failed') {
         const scrubForSchema = (value) =>
-          typeof value === 'string'
-            ? redactSensitiveText(scrubConfiguredSecrets(value, activeSecrets()))
-            : value;
+          typeof value === 'string' ? redactSensitiveText(scrubConfiguredSecrets(value, activeSecrets())) : value;
         const summary = scrubForSchema(args.summary);
         const reportedBy = scrubForSchema(args.reported_by);
         if (summary !== args.summary || reportedBy !== args.reported_by) {
@@ -441,12 +374,7 @@ export function createMcpServer(options = {}) {
           }
         }
       }
-      const argErrors = validateSchema(
-        tool.inputSchema,
-        schemaArgs,
-        'arguments',
-        [],
-      );
+      const argErrors = validateSchema(tool.inputSchema, schemaArgs, 'arguments', []);
       if (argErrors.length > 0) {
         const invalid = invalidToolArguments(tool.name, argErrors);
         if (
@@ -465,25 +393,17 @@ export function createMcpServer(options = {}) {
           result: toolResult(sanitizeToolPayload(invalid, true), true),
         };
       }
-      const cancellableKey =
-        typeof id === 'string' || typeof id === 'number'
-          ? requestIdKey(id)
-          : null;
+      const cancellableKey = typeof id === 'string' || typeof id === 'number' ? requestIdKey(id) : null;
       const controller = cancellableKey ? new AbortController() : null;
       if (controller && cancellableKey && !inFlightRequests.has(cancellableKey)) {
         inFlightRequests.set(cancellableKey, controller);
       }
       let payload;
       try {
-        payload = await toolHandlers[tool.name](
-          args,
-          controller ? { signal: controller.signal } : {},
-        );
+        payload = await toolHandlers[tool.name](args, controller ? { signal: controller.signal } : {});
       } catch (error) {
         if (error instanceof McpPathContainmentError) {
-          payload = invalidToolArguments(tool.name, [
-            { path: error.field, why: error.why },
-          ]);
+          payload = invalidToolArguments(tool.name, [{ path: error.field, why: error.why }]);
           if (
             tool.name === 'mark_decision_applied' ||
             tool.name === 'mark_decision_failed' ||
@@ -499,18 +419,11 @@ export function createMcpServer(options = {}) {
             ok: false,
             code: 'INTERNAL_ERROR',
             tool: tool.name,
-            message: scrubConfiguredSecrets(
-              error?.message ?? 'internal error',
-              activeSecrets(),
-            ).split('\n')[0],
+            message: scrubConfiguredSecrets(error?.message ?? 'internal error', activeSecrets()).split('\n')[0],
           };
         }
       } finally {
-        if (
-          controller &&
-          cancellableKey &&
-          inFlightRequests.get(cancellableKey) === controller
-        ) {
+        if (controller && cancellableKey && inFlightRequests.get(cancellableKey) === controller) {
           inFlightRequests.delete(cancellableKey);
         }
       }
@@ -537,6 +450,10 @@ export function createMcpServer(options = {}) {
     return rpcError(id, -32601, 'Method not found');
   };
 
+  /**
+   * @param {any} message
+   * @returns {Promise<Record<string, any> | null>}
+   */
   const handleMessage = async (message) => {
     try {
       const response = await rawHandleMessage(message);
@@ -549,18 +466,15 @@ export function createMcpServer(options = {}) {
       const hasValidId =
         isPlainObject(message) &&
         Object.hasOwn(message, 'id') &&
-        (typeof message.id === 'string' ||
-          typeof message.id === 'number' ||
-          message.id === null);
+        (typeof message.id === 'string' || typeof message.id === 'number' || message.id === null);
       return {
         jsonrpc: '2.0',
         id: hasValidId ? message.id : null,
         error: sanitizeRpcError({
           code: -32603,
-          message: `Internal error: ${scrubConfiguredSecrets(
-            error?.message ?? 'unexpected failure',
-            activeSecrets(),
-          ).split(/\r?\n/)[0]}`,
+          message: `Internal error: ${
+            scrubConfiguredSecrets(error?.message ?? 'unexpected failure', activeSecrets()).split(/\r?\n/)[0]
+          }`,
         }),
       };
     }
@@ -594,35 +508,25 @@ export function createMcpServer(options = {}) {
 /**
  * Run the lightweight MCP server over newline-delimited stdio.
  * Handles partial chunks, CRLF, malformed JSON lines and a final EOF line.
+ *
+ * @param {Record<string, any>} [options]
  */
 export async function runMcpStdio(options = {}) {
-  const {
-    stdin = process.stdin,
-    stdout = process.stdout,
-    stderr = process.stderr,
-    ...serverOptions
-  } = options;
+  const { stdin = process.stdin, stdout = process.stdout, stderr = process.stderr, ...serverOptions } = options;
   let server;
   try {
     server = createMcpServer(serverOptions);
   } catch (error) {
     const env = serverOptions.env ?? process.env;
-    const configuredConfig = isPlainObject(serverOptions.config)
-      ? serverOptions.config
-      : null;
-    const secrets = normalizeSecrets(
-      collectSecrets(env, configuredConfig, serverOptions.secrets),
-    );
+    const configuredConfig = isPlainObject(serverOptions.config) ? serverOptions.config : null;
+    const secrets = normalizeSecrets(collectSecrets(env, configuredConfig, serverOptions.secrets));
     const rawMessage =
       error instanceof ExternalTemplateLoadError
         ? error.message
         : error instanceof Error
           ? error.message
           : 'startup failed';
-    const line = sanitizeTemplateDiagnostic(
-      `agent-lark-mcp: ${rawMessage}`,
-      secrets,
-    );
+    const line = sanitizeTemplateDiagnostic(`agent-lark-mcp: ${rawMessage}`, secrets);
     if (stderr && typeof stderr.write === 'function') {
       try {
         stderr.write(`${line}\n`);

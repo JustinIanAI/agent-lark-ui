@@ -16,7 +16,11 @@ export function redactSecrets(text, secrets = []) {
 export function sanitizeText(text, { secrets = [], home = os.homedir() } = {}) {
   let out = redactSecrets(text, secrets);
   if (typeof home === 'string' && home.length > 1) {
-    out = out.split(home + '/').join('~/').split(home).join('~');
+    out = out
+      .split(home + '/')
+      .join('~/')
+      .split(home)
+      .join('~');
   }
   return out;
 }
@@ -34,7 +38,16 @@ export function sanitizeValue(value, options = {}) {
   return value;
 }
 
-export function createStage({ id, title, status = 'PASS', code = null, durationMs = 0, checks = [], failures = [], blockedAccesses = 0 }) {
+export function createStage({
+  id,
+  title,
+  status = 'PASS',
+  code = null,
+  durationMs = 0,
+  checks = [],
+  failures = [],
+  blockedAccesses = 0,
+}) {
   const blocked = Number(blockedAccesses);
   return {
     id,
@@ -84,13 +97,16 @@ export function createReport({
   };
 }
 
-export function finalizeReport(report, {
-  stages = report.stages,
-  failures = [],
-  hostPollution = report.host_pollution,
-  finishedAt = new Date().toISOString(),
-  options = {},
-} = {}) {
+export function finalizeReport(
+  report,
+  {
+    stages = report.stages,
+    failures = [],
+    hostPollution = report.host_pollution,
+    finishedAt = new Date().toISOString(),
+    options = {},
+  } = {},
+) {
   const cleanStages = stages.map((stage) => sanitizeValue(stage, options));
   const stageFailures = cleanStages.flatMap((stage) => stage.failures ?? []);
   const allFailures = [...failures, ...stageFailures].map((failure) => sanitizeValue(failure, options));

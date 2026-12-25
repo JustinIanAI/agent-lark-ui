@@ -5,21 +5,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import {
-  validateDecisionRequest,
-  normalizeDecisionRequest,
-  HitlProtocolError,
-} from '../src/hitl-protocol.mjs';
+import { validateDecisionRequest, normalizeDecisionRequest, HitlProtocolError } from '../src/hitl-protocol.mjs';
 import { renderDecisionCard } from '../src/hitl-card.mjs';
 import { sendDecisionRequest } from '../src/decision-send.mjs';
 import { main } from '../src/decision-send-cli.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { createCardActionHandler } from '../src/hitl-callback.mjs';
 import { createLogger } from '../src/logger.mjs';
-import { createMcpServer, MCP_TOOLS } from '../src/mcp-server.mjs';
+import { createMcpServer } from '../src/mcp-server.mjs';
 import { createFeedDedup } from '../src/feed-dedup.mjs';
 import { createAuditLog } from '../src/audit-metrics.mjs';
-
 
 function approval(overrides = {}) {
   return {
@@ -61,6 +56,7 @@ test('S2: non-array allowed_approvers is INVALID_TYPE', () => {
 });
 
 test('S2: sparse allowed_approvers array is a density error', () => {
+  // biome-ignore lint/suspicious/noSparseArray: intentional sparse array test fixture
   const result = validateDecisionRequest(approval({ allowed_approvers: ['ou_aaaa11', , 'ou_bbbb22'] }));
   assert.equal(result.ok, false);
   assert.ok(result.errors.some((e) => e.code === 'SPARSE_ARRAY'));
@@ -90,11 +86,7 @@ test('S2: allowed_approvers is trimmed and deduplicated preserving first-seen or
     }),
   );
   assert.equal(result.ok, true);
-  assert.deepEqual(result.request.allowed_approvers, [
-    'ou_aaaa11',
-    'ou_bbbb22',
-    'ou_cccc33',
-  ]);
+  assert.deepEqual(result.request.allowed_approvers, ['ou_aaaa11', 'ou_bbbb22', 'ou_cccc33']);
 });
 
 test('S2: assertValidDecisionRequest throws HitlProtocolError on empty allowlist', () => {
@@ -105,9 +97,7 @@ test('S2: assertValidDecisionRequest throws HitlProtocolError on empty allowlist
 });
 
 test('S2: renderDecisionCard renders the fixed indicator and leaks no raw open_id', () => {
-  const card = renderDecisionCard(
-    normalizeDecisionRequest(approval({ allowed_approvers: ['ou_xxxxyyyy'] })),
-  );
+  const card = renderDecisionCard(normalizeDecisionRequest(approval({ allowed_approvers: ['ou_xxxxyyyy'] })));
   const json = JSON.stringify(card);
   assert.ok(json.includes('🔒 限指定审批人操作'), `indicator missing in: ${json}`);
   assert.ok(!json.includes('ou_xxxxyyyy'), 'raw open_id leaked into card JSON');
@@ -169,11 +159,7 @@ test('S2-T5: sendDecisionRequest rejects invalid allowedApprovers fail-closed', 
   assert.equal(result.ok, false);
   assert.equal(result.error.code, 'INVALID_ALLOWED_APPROVERS');
   assert.equal(created.length, 0, 'no Feishu call on validation failure');
-  assert.equal(
-    fs.existsSync(path.join(dir, 'store.json')),
-    false,
-    'zero store writes on validation failure',
-  );
+  assert.equal(fs.existsSync(path.join(dir, 'store.json')), false, 'zero store writes on validation failure');
 });
 
 test('S2-T5: CLI --allowed-approvers attaches the allowlist on the send path', async (t) => {
@@ -216,10 +202,7 @@ test('S2-T5: CLI --allowed-approvers attaches the allowlist on the send path', a
   const result = JSON.parse(io.out);
   assert.equal(result.ok, true);
   const store = new HitlRequestStore({ filePath: storeFile });
-  assert.deepEqual(store.get('req_cli_1').request.allowed_approvers, [
-    'ou_aaaa11',
-    'ou_bbbb22',
-  ]);
+  assert.deepEqual(store.get('req_cli_1').request.allowed_approvers, ['ou_aaaa11', 'ou_bbbb22']);
 });
 
 test('S2-T5: CLI --allowed-approvers with an invalid open_id exits 2 before any send', async (t) => {
@@ -238,15 +221,7 @@ test('S2-T5: CLI --allowed-approvers with an invalid open_id exits 2 before any 
   };
   const io = captureIo();
   const code = await main(
-    [
-      '--request',
-      file,
-      '--chat-id',
-      'oc_cli_chat',
-      '--allowed-approvers',
-      'ou_short,ou_aaaa11',
-      '--json',
-    ],
+    ['--request', file, '--chat-id', 'oc_cli_chat', '--allowed-approvers', 'ou_short,ou_aaaa11', '--json'],
     {
       env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
       client,
@@ -396,7 +371,6 @@ function writeRequest(dir, overrides = {}) {
   return { file, request };
 }
 
-
 // ---------------------------------------------------------------------------
 // BLOCK-2 (Codex R1): fail-closed allowed_approvers for null / [] / non-arrays
 // ---------------------------------------------------------------------------
@@ -412,17 +386,13 @@ test('BLOCK-2: validateDecisionRequest rejects explicit allowed_approvers: null'
 test('BLOCK-2: validateDecisionRequest rejects non-array allowed_approvers', () => {
   const result = validateDecisionRequest(approval({ allowed_approvers: 'ou_aaaa11' }));
   assert.equal(result.ok, false);
-  assert.ok(
-    result.errors.some((e) => e.path === '$.allowed_approvers' && e.code === 'INVALID_TYPE'),
-  );
+  assert.ok(result.errors.some((e) => e.path === '$.allowed_approvers' && e.code === 'INVALID_TYPE'));
 });
 
 test('BLOCK-2: validateDecisionRequest rejects empty array allowed_approvers', () => {
   const result = validateDecisionRequest(approval({ allowed_approvers: [] }));
   assert.equal(result.ok, false);
-  assert.ok(
-    result.errors.some((e) => e.code === 'INVALID_REQUEST' && e.path === '$.allowed_approvers'),
-  );
+  assert.ok(result.errors.some((e) => e.code === 'INVALID_REQUEST' && e.path === '$.allowed_approvers'));
 });
 
 function makeConfig(overrides = {}) {
@@ -473,7 +443,7 @@ test('BLOCK-2: persisted malformed allowed_approvers fails closed on click (zero
       checkAndAddMany(keys) {
         const present = keys.filter(Boolean);
         if (present.some((key) => dedupeKeys.has(key))) return false;
-        present.forEach((key) => dedupeKeys.add(key));
+        for (const key of present) dedupeKeys.add(key);
         return true;
       },
     },
@@ -546,7 +516,7 @@ test('BLOCK-2 (R2): persisted allowed_approvers: null fails closed BEFORE any mu
       checkAndAddMany(keys) {
         const present = keys.filter(Boolean);
         if (present.some((key) => dedupeKeys.has(key))) return false;
-        present.forEach((key) => dedupeKeys.add(key));
+        for (const key of present) dedupeKeys.add(key);
         return true;
       },
     },
@@ -590,7 +560,6 @@ test('BLOCK-2 (R2): persisted allowed_approvers: null fails closed BEFORE any mu
   assert.equal(recorded[0].request_id, 'req_null_approvers');
 });
 
-
 // ---------------------------------------------------------------------------
 // BLOCK-3 (Codex R1): re-render card after orthogonal allowed_approvers attach
 // ---------------------------------------------------------------------------
@@ -625,27 +594,22 @@ test('BLOCK-3: sendDecisionRequest re-renders a prebuilt card after attach', asy
     JSON.stringify(sentCard).includes('限指定审批人操作'),
     'sent card MUST contain the indicator (re-rendered after attach)',
   );
-  assert.ok(
-    !JSON.stringify(sentCard).includes('ou_aaaa11'),
-    'no raw open_id in the sent card',
-  );
+  assert.ok(!JSON.stringify(sentCard).includes('ou_aaaa11'), 'no raw open_id in the sent card');
 });
 
 test('BLOCK-3: CLI --dry-run re-renders the card after --allowed-approvers attach', async (t) => {
   const dir = tmpDir(t);
   const { file } = writeRequest(dir);
   const io = captureIo();
-  const code = await main(
-    ['--request', file, '--dry-run', '--json', '--allowed-approvers', 'ou_aaaa11'],
-    { env: {}, stdout: io.stdout, stderr: io.stderr },
-  );
+  const code = await main(['--request', file, '--dry-run', '--json', '--allowed-approvers', 'ou_aaaa11'], {
+    env: {},
+    stdout: io.stdout,
+    stderr: io.stderr,
+  });
   assert.equal(code, 0, io.err);
   const result = JSON.parse(io.out);
   const cardJson = JSON.stringify(result.card);
-  assert.ok(
-    cardJson.includes('限指定审批人操作'),
-    'dry-run card MUST contain the indicator after attach',
-  );
+  assert.ok(cardJson.includes('限指定审批人操作'), 'dry-run card MUST contain the indicator after attach');
   assert.ok(!cardJson.includes('ou_aaaa11'), 'no raw open_id in dry-run card');
 });
 
@@ -668,10 +632,7 @@ test('BLOCK-3: MCP send_decision_card raw path card contains the indicator', asy
   });
   assert.equal(result.result.isError, false);
   const cardJson = JSON.stringify(result.payload.card);
-  assert.ok(
-    cardJson.includes('限指定审批人操作'),
-    'raw-path card MUST contain the indicator after attach',
-  );
+  assert.ok(cardJson.includes('限指定审批人操作'), 'raw-path card MUST contain the indicator after attach');
   assert.ok(!cardJson.includes('ou_aaaa11'), 'no raw open_id in card');
 });
 
@@ -685,10 +646,7 @@ test('BLOCK-3: MCP send_decision_card template path card contains the indicator'
   });
   assert.equal(result.result.isError, false);
   const cardJson = JSON.stringify(result.payload.card);
-  assert.ok(
-    cardJson.includes('限指定审批人操作'),
-    'template-path card MUST contain the indicator after re-render',
-  );
+  assert.ok(cardJson.includes('限指定审批人操作'), 'template-path card MUST contain the indicator after re-render');
   assert.ok(!cardJson.includes('ou_aaaa11'), 'no raw open_id in card');
 });
 
@@ -764,13 +722,22 @@ test('BLOCK-5: CLI feedDedupKey uses subject_id/request_id/kind, not bare chatId
   const io = captureIo();
   const code = await main(
     [
-      '--request', file,
-      '--chat-id', 'oc_blk5_chat',
-      '--store', path.join(dir, 'store.json'),
-      '--feed-dedup-path', feedPath,
+      '--request',
+      file,
+      '--chat-id',
+      'oc_blk5_chat',
+      '--store',
+      path.join(dir, 'store.json'),
+      '--feed-dedup-path',
+      feedPath,
       '--json',
     ],
-    { env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' }, client, stdout: io.stdout, stderr: io.stderr },
+    {
+      env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
+      client,
+      stdout: io.stdout,
+      stderr: io.stderr,
+    },
   );
   assert.equal(code, 0, io.err);
   const guard = createFeedDedup({ filePath: feedPath });
@@ -780,13 +747,22 @@ test('BLOCK-5: CLI feedDedupKey uses subject_id/request_id/kind, not bare chatId
   // semantics.
   const second = await main(
     [
-      '--request', file,
-      '--chat-id', 'oc_blk5_chat',
-      '--store', path.join(dir, 'store2.json'),
-      '--feed-dedup-path', feedPath,
+      '--request',
+      file,
+      '--chat-id',
+      'oc_blk5_chat',
+      '--store',
+      path.join(dir, 'store2.json'),
+      '--feed-dedup-path',
+      feedPath,
       '--json',
     ],
-    { env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' }, client, stdout: io.stdout, stderr: io.stderr },
+    {
+      env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
+      client,
+      stdout: io.stdout,
+      stderr: io.stderr,
+    },
   );
   assert.equal(second, 0, 'same request_id re-send within window still allowed via semantics key');
   assert.equal(created.length, 2, 'both sends delivered');
@@ -810,13 +786,22 @@ test('BLOCK-5: CLI kind=approval always bypasses the feed guard', async (t) => {
   const io = captureIo();
   const code = await main(
     [
-      '--request', file,
-      '--chat-id', 'oc_blk5_chat',
-      '--store', path.join(dir, 'store.json'),
-      '--feed-dedup-path', feedPath,
+      '--request',
+      file,
+      '--chat-id',
+      'oc_blk5_chat',
+      '--store',
+      path.join(dir, 'store.json'),
+      '--feed-dedup-path',
+      feedPath,
       '--json',
     ],
-    { env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' }, client, stdout: io.stdout, stderr: io.stderr },
+    {
+      env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
+      client,
+      stdout: io.stdout,
+      stderr: io.stderr,
+    },
   );
   assert.equal(code, 0, io.err);
   assert.equal(created.length, 1, 'approval kind bypasses the guard');
@@ -827,10 +812,7 @@ test('BLOCK-5: CLI kind=approval always bypasses the feed guard', async (t) => {
 test('BLOCK-5: CLI suppressed send never claims "Sent" on stdout/log', async (t) => {
   const dir = tmpDir(t);
   const feedPath = path.join(dir, 'feed.json');
-  const { file } = writeRequest(
-    dir,
-    { kind: 'single_choice', options: [{ id: 'a', label: 'A', style: 'default' }] },
-  );
+  const { file } = writeRequest(dir, { kind: 'single_choice', options: [{ id: 'a', label: 'A', style: 'default' }] });
   const created = [];
   const client = {
     im: {
@@ -846,29 +828,52 @@ test('BLOCK-5: CLI suppressed send never claims "Sent" on stdout/log', async (t)
   // First send fills the window; second identical request within cooldown is suppressed.
   const first = await main(
     [
-      '--request', file,
-      '--chat-id', 'oc_blk5_honest_chat',
-      '--store', path.join(dir, 'store.json'),
-      '--feed-dedup-path', feedPath,
+      '--request',
+      file,
+      '--chat-id',
+      'oc_blk5_honest_chat',
+      '--store',
+      path.join(dir, 'store.json'),
+      '--feed-dedup-path',
+      feedPath,
       '--json',
     ],
-    { env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' }, client, stdout: io.stdout, stderr: io.stderr, now: () => '2026-12-18T00:00:00.000Z' },
+    {
+      env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
+      client,
+      stdout: io.stdout,
+      stderr: io.stderr,
+      now: () => '2026-12-18T00:00:00.000Z',
+    },
   );
   assert.equal(first, 0, io.err);
   const io2 = captureIo();
   const second = await main(
     [
-      '--request', file,
-      '--chat-id', 'oc_blk5_honest_chat',
-      '--store', path.join(dir, 'store2.json'),
-      '--feed-dedup-path', feedPath,
+      '--request',
+      file,
+      '--chat-id',
+      'oc_blk5_honest_chat',
+      '--store',
+      path.join(dir, 'store2.json'),
+      '--feed-dedup-path',
+      feedPath,
       '--json',
     ],
-    { env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' }, client, stdout: io2.stdout, stderr: io2.stderr, now: () => '2026-12-18T00:00:05.000Z' },
+    {
+      env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
+      client,
+      stdout: io2.stdout,
+      stderr: io2.stderr,
+      now: () => '2026-12-18T00:00:05.000Z',
+    },
   );
   assert.equal(second, 0, io2.err);
   const result = JSON.parse(io2.out);
-  assert.ok((result.warnings ?? []).some((w) => w.code === 'FEED_SUPPRESSED'), 'second send suppressed');
+  assert.ok(
+    (result.warnings ?? []).some((w) => w.code === 'FEED_SUPPRESSED'),
+    'second send suppressed',
+  );
   assert.equal(created.length, 1, 'only the first card was delivered');
   assert.doesNotMatch(io2.out, /Sent decision card/, 'stdout must not claim Sent');
 });
@@ -891,13 +896,27 @@ test('BLOCK-5: feed guard rejects control chars incl \\t \\n \\r in chatId and d
   const guard = createFeedDedup({ filePath: feedPath });
   for (const evil of ['oc_a\tb', 'oc_a\nb', 'oc_a\rb']) {
     assert.throws(
-      () => guard.decide({ chatId: evil, dedupKey: 'k1', priority: 'normal', urgency: 'normal', at: '2026-12-18T00:00:00.000Z' }),
+      () =>
+        guard.decide({
+          chatId: evil,
+          dedupKey: 'k1',
+          priority: 'normal',
+          urgency: 'normal',
+          at: '2026-12-18T00:00:00.000Z',
+        }),
       /control characters/,
       `chatId with ${JSON.stringify(evil)} must throw`,
     );
   }
   assert.throws(
-    () => guard.decide({ chatId: 'oc_ok', dedupKey: 'k1\t2', priority: 'normal', urgency: 'normal', at: '2026-12-18T00:00:00.000Z' }),
+    () =>
+      guard.decide({
+        chatId: 'oc_ok',
+        dedupKey: 'k1\t2',
+        priority: 'normal',
+        urgency: 'normal',
+        at: '2026-12-18T00:00:00.000Z',
+      }),
     /control characters/,
     'dedupKey with \\t must throw',
   );
@@ -911,11 +930,7 @@ function countStoreRevisions(store, requestId) {
   const hash = createHash('sha256').update(requestId).digest('hex');
   const shard = hash.slice(0, 2);
   let count = 0;
-  for (const scanDir of [
-    path.join(dir, 'active', shard),
-    path.join(dir, 'tombstones', shard),
-    dir,
-  ]) {
+  for (const scanDir of [path.join(dir, 'active', shard), path.join(dir, 'tombstones', shard), dir]) {
     try {
       count += fs.readdirSync(scanDir).filter((name) => {
         const match = /^r-([0-9a-f]{64})\.r(\d{6})\.json$/.exec(name);
@@ -950,7 +965,10 @@ function seedAuthorizedStore(t, requestOverrides = {}) {
   return { store, request };
 }
 
-function authSetup(t, { requestOverrides = {}, auditRecorder = null, operator = 'ou_owner11', allowForeign = false } = {}) {
+function authSetup(
+  t,
+  { requestOverrides = {}, auditRecorder = null, operator = 'ou_owner11', allowForeign = false } = {},
+) {
   const { store, request } = seedAuthorizedStore(t, requestOverrides);
   const { lines, logger } = captureLogger();
   const forwarded = [];
@@ -960,7 +978,7 @@ function authSetup(t, { requestOverrides = {}, auditRecorder = null, operator = 
     checkAndAddMany(keys) {
       const present = keys.filter(Boolean);
       if (present.some((key) => dedupeKeys.has(key))) return false;
-      present.forEach((key) => dedupeKeys.add(key));
+      for (const key of present) dedupeKeys.add(key);
       return true;
     },
   };
@@ -1046,17 +1064,10 @@ test('S2-T2: missing open_id actor is rejected fail-closed (zero writes)', async
   const revisionsBefore = countStoreRevisions(store, request.request_id);
   const response = await handler(event);
   assert.equal(response.toast.type, 'warning', 'fail-closed warning toast');
-  assert.ok(
-    !JSON.stringify(response).includes('ou_owner11'),
-    'toast never echoes the allowlist',
-  );
+  assert.ok(!JSON.stringify(response).includes('ou_owner11'), 'toast never echoes the allowlist');
   assert.equal(forwarded.length, 0);
   assert.equal(patched.length, 0);
-  assert.equal(
-    countStoreRevisions(store, request.request_id),
-    revisionsBefore,
-    'store revision count unchanged',
-  );
+  assert.equal(countStoreRevisions(store, request.request_id), revisionsBefore, 'store revision count unchanged');
 });
 
 test('S2-T2: rejection emits exactly one unauthorized_attempt audit event carrying actor open_id', async (t) => {
@@ -1087,10 +1098,7 @@ test('S2-T2: real audit log hashes the actor and never persists the raw open_id'
   assert.equal(event.request_id, 'req_auth_1');
   assert.match(event.actor_hash, /^[0-9a-f]{64}$/, 'HMAC-SHA256 hex actor_hash');
   assert.equal(event.actor_open_id_display, 'ou_s****nger');
-  assert.ok(
-    !JSON.stringify(event).includes('ou_stranger'),
-    'raw open_id never persisted',
-  );
+  assert.ok(!JSON.stringify(event).includes('ou_stranger'), 'raw open_id never persisted');
 });
 
 test('S2-T2: request without allowed_approvers lets any allowlisted actor proceed', async (t) => {
@@ -1116,10 +1124,7 @@ test('S2-T2: rejection on an already-resolved card also fails closed before term
   assert.deepEqual(response, {
     toast: { type: 'warning', content: '仅指定审批人可操作此决策' },
   });
-  assert.ok(
-    !JSON.stringify(response).includes('ou_owner'),
-    'toast never echoes the allowlist',
-  );
+  assert.ok(!JSON.stringify(response).includes('ou_owner'), 'toast never echoes the allowlist');
   assert.equal(countStoreRevisions(store, request.request_id), revisionsBefore);
 });
 

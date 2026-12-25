@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 
 import {
   createOutboxStore,
-  OutboxStoreError,
   OUTBOX_MAX_ENTRY_BYTES,
   OUTBOX_COMPACT_AFTER_MS,
   ORPHAN_TMP_MAX_AGE_MS,
@@ -72,14 +71,9 @@ test('S1-T1: versioned immutable revision layout with zero renameSync and zero l
   assert.match(filesAfterClaim[1], /-r000002\.json$/);
 
   // Every state transition publishes a new revision; zero lock files exist.
-  assert.ok(
-    filesAfterClaim.every((name) => !/\.lock$|\.claim$|\.reclaim$/.test(name)),
-  );
+  assert.ok(filesAfterClaim.every((name) => !/\.lock$|\.claim$|\.reclaim$/.test(name)));
 
-  const source = fs.readFileSync(
-    fileURLToPath(new URL('../src/outbox-store.mjs', import.meta.url)),
-    'utf8',
-  );
+  const source = fs.readFileSync(fileURLToPath(new URL('../src/outbox-store.mjs', import.meta.url)), 'utf8');
   assert.ok(!/\bfs\.renameSync\b/.test(source), 'module must never call fs.renameSync');
   assert.ok(!/\.lock/.test(source), 'module must never create lock files');
 });
@@ -178,7 +172,7 @@ test('S1-T1: markDelivered/markFailed lease fencing rejects stale completions', 
   // Wrong lease id -> STALE_LEASE.
   assert.throws(
     () => store.markDelivered(claimed.outbox_id, 'wrong-lease'),
-    (error) => error.code === 'STALE_LEASE',
+    (/** @type {any} */ error) => error.code === 'STALE_LEASE',
   );
 
   // Correct lease -> delivered, terminal.
@@ -188,11 +182,11 @@ test('S1-T1: markDelivered/markFailed lease fencing rejects stale completions', 
   // A delivered entry can never be resurrected.
   assert.throws(
     () => store.markFailed(claimed.outbox_id, leaseId, 'late failure'),
-    (error) => error.code === 'ALREADY_TERMINAL',
+    (/** @type {any} */ error) => error.code === 'ALREADY_TERMINAL',
   );
   assert.throws(
     () => store.markDelivered(claimed.outbox_id, leaseId),
-    (error) => error.code === 'ALREADY_TERMINAL',
+    (/** @type {any} */ error) => error.code === 'ALREADY_TERMINAL',
   );
 });
 
@@ -270,15 +264,16 @@ test('S1-T1: compact publishes a tombstone revision first, then unlinks enumerat
   const names = listStoreFiles(storeDir);
   assert.ok(names.some((name) => /-r000004\.json$/.test(name)));
   assert.ok(
-    !names.some(
-      (name) =>
-        /-r000001\.json$/.test(name) ||
-        /-r000002\.json$/.test(name) ||
-        /-r000003\.json$/.test(name),
-    ),
+    !names.some((name) => /-r000001\.json$/.test(name) || /-r000002\.json$/.test(name) || /-r000003\.json$/.test(name)),
   );
   const tombstone = JSON.parse(
-    fs.readFileSync(path.join(storeDir, names.find((n) => /-r000004\.json$/.test(n))), 'utf8'),
+    fs.readFileSync(
+      path.join(
+        storeDir,
+        names.find((n) => /-r000004\.json$/.test(n)),
+      ),
+      'utf8',
+    ),
   );
   assert.equal(tombstone.state, 'compacted');
 });
@@ -369,7 +364,7 @@ test('B2: expired lease markDelivered throws STALE_LEASE (never commits delivere
   const later = new Date(NOW_MS + 5000).toISOString();
   assert.throws(
     () => store.markDelivered(claimed.outbox_id, claimed.lease_id, { now: later }),
-    (error) => error.code === 'STALE_LEASE',
+    (/** @type {any} */ error) => error.code === 'STALE_LEASE',
   );
   assert.equal(store.status().delivered, 0);
   assert.equal(store.status().in_flight, 1);
@@ -389,7 +384,7 @@ test('B2: wrong generation throws STALE_LEASE', async (t) => {
 
   assert.throws(
     () => store.markDelivered(claimed.outbox_id, claimed.lease_id, { generation: claimed.generation + 99 }),
-    (error) => error.code === 'STALE_LEASE',
+    (/** @type {any} */ error) => error.code === 'STALE_LEASE',
   );
 });
 
@@ -588,14 +583,8 @@ test('claimNext honors optional opts.leaseMs override and validates invalid valu
   });
   store.enqueueUnique('webhook', { request_id: 'lease_override', execution_id: null });
 
-  assert.throws(
-    () => store.claimNext(NOW_ISO, { leaseMs: 0 }),
-    /leaseMs must be a positive number/,
-  );
-  assert.throws(
-    () => store.claimNext(NOW_ISO, { leaseMs: -10 }),
-    /leaseMs must be a positive number/,
-  );
+  assert.throws(() => store.claimNext(NOW_ISO, { leaseMs: 0 }), /leaseMs must be a positive number/);
+  assert.throws(() => store.claimNext(NOW_ISO, { leaseMs: -10 }), /leaseMs must be a positive number/);
 
   const claimed = store.claimNext(NOW_ISO, { leaseMs: 5_000 });
   assert.ok(claimed);
@@ -693,10 +682,12 @@ test('repeated claimNext skips confirmed terminal files after first scan and rea
 
   const readFiles = [];
   const origReadFileSync = fs.readFileSync;
-  fs.readFileSync = (filePathArg, ...rest) => {
-    readFiles.push(path.basename(String(filePathArg)));
-    return origReadFileSync(filePathArg, ...rest);
-  };
+  fs.readFileSync = /** @type {any} */ (
+    (filePathArg, ...rest) => {
+      readFiles.push(path.basename(String(filePathArg)));
+      return origReadFileSync(filePathArg, ...rest);
+    }
+  );
   t.after(() => {
     fs.readFileSync = origReadFileSync;
   });
@@ -707,10 +698,7 @@ test('repeated claimNext skips confirmed terminal files after first scan and rea
   assert.ok(claimed);
   assert.equal(claimed.outbox_id, active.outbox_id);
   for (const histId of histIds) {
-    assert.ok(
-      !readFiles.some((name) => name.startsWith(`${histId}-r`)),
-      `must not re-read already-terminal ${histId}`,
-    );
+    assert.ok(!readFiles.some((name) => name.startsWith(`${histId}-r`)), `must not re-read already-terminal ${histId}`);
   }
   for (const extId of extIds) {
     assert.ok(
@@ -808,5 +796,3 @@ test('compact preserves tombstone-first fencing and prunes tombstones older than
   assert.deepEqual(listStoreFiles(storeDir), []);
   assert.equal(store.status().compacted, 0);
 });
-
-

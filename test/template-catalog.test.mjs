@@ -15,10 +15,7 @@ import {
 } from '../src/templates/index.mjs';
 import { INFO_REQUEST_MINIMAL_EXAMPLE } from '../src/templates/info-request.mjs';
 import { PR_REVIEW_MINIMAL_EXAMPLE } from '../src/templates/pr-review.mjs';
-import {
-  buildExternalTemplate,
-  validateExternalTemplateDefinition,
-} from '../src/templates/external-template.mjs';
+import { buildExternalTemplate, validateExternalTemplateDefinition } from '../src/templates/external-template.mjs';
 import { loadExternalTemplates } from '../src/templates/external-loader.mjs';
 
 const tempDirs = [];
@@ -197,17 +194,10 @@ test('catalog overlays builtin/custom/external with sorted descriptors, snapshot
   descriptors[0].name = 'mutated';
   descriptors[0].description = 'mutated';
   assert.equal(catalogA.listTemplateDescriptors()[0].name, 'catalog-custom-one');
-  assert.equal(
-    catalogA.listTemplateDescriptors()[0].description,
-    'Catalog custom description.',
-  );
+  assert.equal(catalogA.listTemplateDescriptors()[0].description, 'Catalog custom description.');
 
   const context = { secrets: ['catalog-secret-ctx'] };
-  const compiled = catalogA.compileTemplate(
-    customName,
-    { echo: 'echo catalog-secret-ctx' },
-    context,
-  );
+  const compiled = catalogA.compileTemplate(customName, { echo: 'echo catalog-secret-ctx' }, context);
   assert.equal(capturedContext, context);
   assert.equal(compiled.ok, true);
   assert.equal(JSON.stringify(compiled).includes('catalog-secret-ctx'), false);
@@ -229,10 +219,7 @@ test('catalog overlays builtin/custom/external with sorted descriptors, snapshot
   assert.equal(catalogA.listTemplates().includes('catalog-late-custom'), false);
   assert.equal(catalogA.getTemplate('catalog-late-custom'), null);
   assert.equal(listTemplates().includes('catalog-late-custom'), true);
-  assert.equal(
-    createTemplateCatalog().listTemplates().includes('catalog-late-custom'),
-    true,
-  );
+  assert.equal(createTemplateCatalog().listTemplates().includes('catalog-late-custom'), true);
   assert.equal(listTemplates().includes('catalog-external-a'), false);
   assert.equal(getTemplate('catalog-external-a'), null);
 });
@@ -242,14 +229,16 @@ test('catalog direct collisions fail closed and leave the global registry usable
   for (const name of BUILTIN_TEMPLATE_NAMES) {
     assert.throws(
       () => createTemplateCatalog({ external: [external(name)] }),
-      (error) => {
-        assert.ok(error instanceof TemplateRegistryError);
-        assert.equal(error.code, 'TEMPLATE_NAME_CONFLICT');
-        assert.ok(Array.isArray(error.errors) && error.errors.length > 0);
-        assert.equal(error.errors[0].code, 'TEMPLATE_NAME_CONFLICT');
-        assert.equal(error.errors[0].field, 'external[0].name');
-        return true;
-      },
+      /** @type {(error: any) => any} */ (
+        (error) => {
+          assert.ok(error instanceof TemplateRegistryError);
+          assert.equal(error.code, 'TEMPLATE_NAME_CONFLICT');
+          assert.ok(Array.isArray(error.errors) && error.errors.length > 0);
+          assert.equal(error.errors[0].code, 'TEMPLATE_NAME_CONFLICT');
+          assert.equal(error.errors[0].field, 'external[0].name');
+          return true;
+        }
+      ),
       name,
     );
   }
@@ -260,22 +249,26 @@ test('catalog direct collisions fail closed and leave the global registry usable
   });
   assert.throws(
     () => createTemplateCatalog({ external: [external(customName)] }),
-    (error) => {
-      assert.ok(error instanceof TemplateRegistryError);
-      assert.equal(error.code, 'TEMPLATE_NAME_CONFLICT');
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.ok(error instanceof TemplateRegistryError);
+        assert.equal(error.code, 'TEMPLATE_NAME_CONFLICT');
+        return true;
+      }
+    ),
   );
   assert.throws(
     () =>
       createTemplateCatalog({
         external: [external('catalog-dup'), external('catalog-dup')],
       }),
-    (error) => {
-      assert.equal(error.code, 'TEMPLATE_NAME_CONFLICT');
-      assert.equal(error.errors[0].field, 'external[1].name');
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.equal(error.code, 'TEMPLATE_NAME_CONFLICT');
+        assert.equal(error.errors[0].field, 'external[1].name');
+        return true;
+      }
+    ),
   );
   for (const name of BUILTIN_TEMPLATE_NAMES) {
     assert.ok(getTemplate(name));
@@ -331,7 +324,10 @@ test('loader collision policy covers builtin, registered custom and duplicate ex
   assert.equal(result.templates, undefined);
   const okLoad = loadExternalTemplates({ file: validFile });
   assert.equal(okLoad.ok, true);
-  assert.deepEqual(okLoad.templates.map((template) => template.name), ['catalog-valid-atomic']);
+  assert.deepEqual(
+    okLoad.templates.map((template) => template.name),
+    ['catalog-valid-atomic'],
+  );
   assert.equal(Object.isFrozen(okLoad.templates), true);
 });
 
@@ -354,15 +350,15 @@ test('repeated loads are deterministic and catalog descriptors/results sanitize 
   const second = loadExternalTemplates({ dir, secrets: [secret] });
   assert.equal(first.ok, true);
   assert.equal(second.ok, true);
-  const firstDescriptors = createTemplateCatalog({ external: first.templates })
-    .listTemplateDescriptors({ secrets: [secret] });
-  const secondDescriptors = createTemplateCatalog({ external: second.templates })
-    .listTemplateDescriptors({ secrets: [secret] });
+  const firstDescriptors = createTemplateCatalog({ external: first.templates }).listTemplateDescriptors({
+    secrets: [secret],
+  });
+  const secondDescriptors = createTemplateCatalog({ external: second.templates }).listTemplateDescriptors({
+    secrets: [secret],
+  });
   assert.deepEqual(firstDescriptors, secondDescriptors);
   assert.deepEqual(
-    firstDescriptors
-      .filter((entry) => entry.source !== 'custom')
-      .map((entry) => entry.name),
+    firstDescriptors.filter((entry) => entry.source !== 'custom').map((entry) => entry.name),
     [
       'catalog-alpha-det',
       'catalog-deterministic',
@@ -380,6 +376,7 @@ test('repeated loads are deterministic and catalog descriptors/results sanitize 
   assert.equal(extDescriptor.source, 'external');
   assert.equal(extDescriptor.description.includes(secret), false);
   assert.equal(extDescriptor.description.includes('token=abc'), false);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(JSON.stringify(firstDescriptors)), false);
 
   const catalog = createTemplateCatalog({ external: first.templates });
@@ -395,12 +392,14 @@ test('repeated loads are deterministic and catalog descriptors/results sanitize 
   const serialized = JSON.stringify(compiled);
   assert.equal(serialized.includes(secret), false);
   assert.equal(serialized.includes('token=abc'), false);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(serialized), false);
 
   const unknown = catalog.compileTemplate(`ghost-${secret}${control}`, {}, { secrets: [secret] });
   assert.equal(unknown.ok, false);
   assert.equal(unknown.code, 'UNKNOWN_TEMPLATE');
   assert.equal(JSON.stringify(unknown).includes(secret), false);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(JSON.stringify(unknown)), false);
 });
 
@@ -429,11 +428,7 @@ test('compileTemplateAsync runs async ComposerAdapter for pr-review and info-req
       ];
     },
   };
-  const prAsync = await catalog.compileTemplateAsync(
-    'pr-review',
-    PR_REVIEW_MINIMAL_EXAMPLE,
-    { adapter: prAdapter },
-  );
+  const prAsync = await catalog.compileTemplateAsync('pr-review', PR_REVIEW_MINIMAL_EXAMPLE, { adapter: prAdapter });
   assert.equal(prAdapterCalled, true);
   assert.equal(prAsync.ok, true, JSON.stringify(prAsync));
   assert.equal(prAsync.blocks[0].markdown, 'Async PR adapter summary');
@@ -447,17 +442,12 @@ test('compileTemplateAsync runs async ComposerAdapter for pr-review and info-req
       infoAdapterCalled = true;
       await new Promise((resolve) => setTimeout(resolve, 5));
       const actionsBlock = blocks.find((b) => b.type === 'actions');
-      return [
-        { type: 'summary', markdown: 'Async info-request adapter summary' },
-        actionsBlock,
-      ];
+      return [{ type: 'summary', markdown: 'Async info-request adapter summary' }, actionsBlock];
     },
   };
-  const infoAsync = await catalog.compileTemplateAsync(
-    'info-request',
-    INFO_REQUEST_MINIMAL_EXAMPLE,
-    { adapter: infoAdapter },
-  );
+  const infoAsync = await catalog.compileTemplateAsync('info-request', INFO_REQUEST_MINIMAL_EXAMPLE, {
+    adapter: infoAdapter,
+  });
   assert.equal(infoAdapterCalled, true);
   assert.equal(infoAsync.ok, true, JSON.stringify(infoAsync));
   assert.equal(infoAsync.blocks[0].markdown, 'Async info-request adapter summary');
@@ -487,11 +477,7 @@ test('compileTemplateAsync runs async ComposerAdapter for pr-review and info-req
   assert.equal(JSON.stringify(fallbackResult).includes(secret), false);
 
   // Module-level compileTemplateAsync works identically
-  const modResult = await compileTemplateAsync(
-    'info-request',
-    INFO_REQUEST_MINIMAL_EXAMPLE,
-    { adapter: infoAdapter },
-  );
+  const modResult = await compileTemplateAsync('info-request', INFO_REQUEST_MINIMAL_EXAMPLE, { adapter: infoAdapter });
   assert.equal(modResult.ok, true);
   assert.equal(modResult.blocks[0].markdown, 'Async info-request adapter summary');
 

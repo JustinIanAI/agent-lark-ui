@@ -51,11 +51,7 @@ function extractPriorChangelogVersions(changelogText, currentVersion) {
   const seen = new Set();
   for (const match of changelogText.matchAll(CHANGELOG_VERSION_HEADING_RE)) {
     const candidate = match[1];
-    if (
-      candidate !== currentVersion &&
-      !NON_STALE_BASELINE_VERSIONS.has(candidate) &&
-      !seen.has(candidate)
-    ) {
+    if (candidate !== currentVersion && !NON_STALE_BASELINE_VERSIONS.has(candidate) && !seen.has(candidate)) {
       seen.add(candidate);
       versions.push(candidate);
     }
@@ -109,7 +105,9 @@ function checkChangelog(text, version, findings) {
     push(findings, 'VERSION_CHANGELOG_MISSING', 'CHANGELOG.md', `CHANGELOG.md is missing the [${version}] section`);
     return;
   }
-  const headingPattern = new RegExp(`^## \\[${version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\] - \\d{4}-\\d{2}-\\d{2}$`);
+  const headingPattern = new RegExp(
+    `^## \\[${version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\] - \\d{4}-\\d{2}-\\d{2}$`,
+  );
   if (!headingPattern.test(lines[sectionStart].trim())) {
     push(
       findings,
@@ -185,7 +183,12 @@ function scanStatic(root, expectedVersion, findings) {
     return { version: null, pkg };
   }
   if (pkg && pkg.version !== version) {
-    push(findings, 'VERSION_PACKAGE_INVALID', 'package.json', `package.json version ${pkg.version} does not equal expected ${version}`);
+    push(
+      findings,
+      'VERSION_PACKAGE_INVALID',
+      'package.json',
+      `package.json version ${pkg.version} does not equal expected ${version}`,
+    );
   }
 
   const lockText = readText(root, 'package-lock.json');
@@ -316,8 +319,10 @@ function minimalEnv(tmpDir) {
 }
 
 function normalizeRun(result) {
-  const stdout = typeof result?.stdout === 'string' ? result.stdout : (result?.stdout ? result.stdout.toString('utf8') : '');
-  const stderr = typeof result?.stderr === 'string' ? result.stderr : (result?.stderr ? result.stderr.toString('utf8') : '');
+  const stdout =
+    typeof result?.stdout === 'string' ? result.stdout : result?.stdout ? result.stdout.toString('utf8') : '';
+  const stderr =
+    typeof result?.stderr === 'string' ? result.stderr : result?.stderr ? result.stderr.toString('utf8') : '';
   const status = result?.status !== undefined ? result.status : result?.code;
   return { status, stdout, stderr };
 }
@@ -331,7 +336,10 @@ function runRuntimeChecks(root, version, spawn, findings) {
       push(findings, 'VERSION_BIN_MISMATCH', 'bin', 'bin directory is missing');
       return;
     }
-    const bins = fs.readdirSync(binDir).filter((name) => name.endsWith('.mjs')).sort();
+    const bins = fs
+      .readdirSync(binDir)
+      .filter((name) => name.endsWith('.mjs'))
+      .sort();
     for (const name of bins) {
       const rel = `bin/${name}`;
       for (const flag of ['--version', '-v']) {
@@ -384,7 +392,12 @@ function runRuntimeChecks(root, version, spawn, findings) {
           timeout: 10000,
         });
       } catch (error) {
-        push(findings, 'VERSION_MCP_INIT_MISMATCH', mcpRel, `MCP initialize failed to spawn: ${error?.message ?? error}`);
+        push(
+          findings,
+          'VERSION_MCP_INIT_MISMATCH',
+          mcpRel,
+          `MCP initialize failed to spawn: ${error?.message ?? error}`,
+        );
         return;
       }
       if (result?.error) {
@@ -449,9 +462,7 @@ Exit codes: 0 = OK, 1 = findings, 2 = usage error
 
 function formatHuman(result) {
   if (result.ok) return `version-consistency-guard: OK (${result.version})\n`;
-  const lines = result.findings.map(
-    (finding) => `${finding.code} ${finding.path}: ${finding.message}\n`,
-  );
+  const lines = result.findings.map((finding) => `${finding.code} ${finding.path}: ${finding.message}\n`);
   lines.push(`version-consistency-guard: ${result.findings.length} finding(s)\n`);
   return lines.join('');
 }
@@ -467,10 +478,11 @@ runGuardCli({
   valueFlags: {
     '--expected-version': { key: 'expectedVersion', defaultValue: undefined },
   },
-  run: (options) => runGuard({
-    root: options.root,
-    runRuntime: options.runRuntime,
-    expectedVersion: options.expectedVersion,
-  }),
+  run: (options) =>
+    runGuard({
+      root: options.root,
+      runRuntime: options.runRuntime,
+      expectedVersion: options.expectedVersion,
+    }),
   formatHuman,
 });

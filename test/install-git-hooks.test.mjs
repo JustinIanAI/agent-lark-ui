@@ -175,7 +175,14 @@ test('skips cleanly when git executable is unavailable', () => {
 
     const result = installGitHooks({
       root: dir,
-      gitRunner: () => ({ error: Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT' }), status: null, stdout: '', stderr: '' }),
+      gitRunner: /** @type {any} */ (
+        () => ({
+          error: Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT' }),
+          status: null,
+          stdout: '',
+          stderr: '',
+        })
+      ),
     });
     assert.equal(result.ok, true);
     assert.equal(result.status, 'skipped');

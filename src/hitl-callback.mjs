@@ -16,12 +16,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import {
-  parseActionValue,
-  PROTOCOL_VERSION,
-  REQUEST_ID_RE,
-  SUPPORTED_PROTOCOLS,
-} from './hitl-protocol.mjs';
+import { parseActionValue, PROTOCOL_VERSION, REQUEST_ID_RE, SUPPORTED_PROTOCOLS } from './hitl-protocol.mjs';
 import {
   renderAppliedDecisionCard,
   renderCancelledDecisionCard,
@@ -32,11 +27,7 @@ import {
   renderProcessingDecisionCard,
   renderResolvedDecisionCard,
 } from './hitl-card.mjs';
-import {
-  DEFAULT_PROCESSING_LEASE_MS,
-  HitlStoreError,
-  redactSensitiveText,
-} from './hitl-store.mjs';
+import { DEFAULT_PROCESSING_LEASE_MS, HitlStoreError, redactSensitiveText } from './hitl-store.mjs';
 import { sanitizeError } from './error-redact.mjs';
 
 const MAX_INPUT_CHARS = 2000;
@@ -66,9 +57,7 @@ function isStoreBusyError(error) {
   }
   if (error?.code === 'ELOCKTIMEOUT') return true;
   const message = String(error?.message ?? '');
-  return /HITL request store lock|HITL store lock|lock timed out|lock timeout|timed out .*lock/i.test(
-    message,
-  );
+  return /HITL request store lock|HITL store lock|lock timed out|lock timeout|timed out .*lock/i.test(message);
 }
 
 function rawCard(card) {
@@ -79,23 +68,15 @@ function extractChoiceId(value, action) {
   if (typeof value?.choice_id === 'string' && value.choice_id.trim() !== '') {
     return value.choice_id.trim();
   }
-  const formValue =
-    action?.form_value && typeof action.form_value === 'object'
-      ? action.form_value
-      : null;
+  const formValue = action?.form_value && typeof action.form_value === 'object' ? action.form_value : null;
   if (formValue) {
     const field =
-      typeof value?.select_field === 'string' && value.select_field
-        ? value.select_field
-        : 'selected_choice';
+      typeof value?.select_field === 'string' && value.select_field ? value.select_field : 'selected_choice';
     const selected = formValue[field];
     if (typeof selected === 'string' && selected.trim() !== '') {
       return selected.trim();
     }
-    if (
-      typeof formValue.selected_choice === 'string' &&
-      formValue.selected_choice.trim() !== ''
-    ) {
+    if (typeof formValue.selected_choice === 'string' && formValue.selected_choice.trim() !== '') {
       return formValue.selected_choice.trim();
     }
   }
@@ -103,19 +84,14 @@ function extractChoiceId(value, action) {
     return action.option.trim();
   }
   if (Array.isArray(action?.options)) {
-    const first = action.options.find(
-      (entry) => typeof entry === 'string' && entry.trim() !== '',
-    );
+    const first = action.options.find((entry) => typeof entry === 'string' && entry.trim() !== '');
     if (first) return first.trim();
   }
   return '';
 }
 
 function extractInputText(action) {
-  const formValue =
-    action?.form_value && typeof action.form_value === 'object'
-      ? action.form_value
-      : null;
+  const formValue = action?.form_value && typeof action.form_value === 'object' ? action.form_value : null;
   let raw = '';
   if (formValue && typeof formValue.remark === 'string') {
     raw = formValue.remark;
@@ -170,10 +146,7 @@ function cancelledResponse(record, content, at) {
 }
 
 function receiptInfoForRecord(record, fallbackAt) {
-  const execution =
-    record?.execution && typeof record.execution === 'object'
-      ? record.execution
-      : {};
+  const execution = record?.execution && typeof record.execution === 'object' ? record.execution : {};
   return {
     ...execution,
     choice_label: record?.resolution?.choice_label ?? null,
@@ -184,24 +157,14 @@ function receiptInfoForRecord(record, fallbackAt) {
 function appliedResponse(record, content, fallbackAt) {
   return {
     toast: { type: 'warning', content },
-    card: rawCard(
-      renderAppliedDecisionCard(
-        record.request,
-        receiptInfoForRecord(record, fallbackAt),
-      ),
-    ),
+    card: rawCard(renderAppliedDecisionCard(record.request, receiptInfoForRecord(record, fallbackAt))),
   };
 }
 
 function failedResponse(record, content, fallbackAt) {
   return {
     toast: { type: 'warning', content },
-    card: rawCard(
-      renderFailedDecisionCard(
-        record.request,
-        receiptInfoForRecord(record, fallbackAt),
-      ),
-    ),
+    card: rawCard(renderFailedDecisionCard(record.request, receiptInfoForRecord(record, fallbackAt))),
   };
 }
 
@@ -221,9 +184,9 @@ function processingResponse(request, processing, content, targetLabel) {
 /**
  * @param {object} params
  * @param {Readonly<object>} params.config
- * @param {{checkAndAddMany?: Function}} [params.dedupe]
+ * @param {{checkAndAddMany?: Function, deleteMany?: Function, remove?: Function}} [params.dedupe]
  * @param {import('./hitl-store.mjs').HitlRequestStore} params.hitlStore
- * @param {(payload: object) => Promise<{ok?: boolean, error?: string}>} params.forwardToWebhook
+ * @param {(payload: object, meta?: object) => Promise<{ok?: boolean, error?: string}>} [params.forwardToWebhook]
  * @param {(args: {messageId: string, card: object}) => Promise<unknown>} [params.patchCard]
  * @param {object} [params.logger]
  * @param {() => string} [params.now]
@@ -245,15 +208,12 @@ export function createCardActionHandler({
   auditLog = null,
   localHitl,
 }) {
-  const effectiveLocalHitl =
-    localHitl === undefined ? config?.localHitl === true : localHitl === true;
+  const effectiveLocalHitl = localHitl === undefined ? config?.localHitl === true : localHitl === true;
   const callbackSecrets = [config?.webhookUrl, config?.appSecret].filter(
     (value) => typeof value === 'string' && value.trim() !== '',
   );
   const sanitizeCallbackError = (error) => {
-    const raw = redactSensitiveText(
-      String(error?.message ?? error ?? 'unknown error'),
-    ).split(/\r?\n/)[0];
+    const raw = redactSensitiveText(String(error?.message ?? error ?? 'unknown error')).split(/\r?\n/)[0];
     return sanitizeError(new Error(raw), { secrets: callbackSecrets }).message;
   };
   if (
@@ -370,19 +330,9 @@ export function createCardActionHandler({
     }
   };
 
-  const targetLabel =
-    (typeof config?.targetLabel === 'string' && config.targetLabel.trim()) ||
-    'Agent';
+  const targetLabel = (typeof config?.targetLabel === 'string' && config.targetLabel.trim()) || 'Agent';
 
-  const deliverInBackground = async ({
-    request,
-    option,
-    payload,
-    messageId,
-    chatId,
-    resolution,
-    leaseId,
-  }) => {
+  const deliverInBackground = async ({ request, option, payload, messageId, chatId, resolution, leaseId }) => {
     let committed;
     if (effectiveLocalHitl) {
       try {
@@ -390,14 +340,11 @@ export function createCardActionHandler({
           lease_id: leaseId,
         });
       } catch (error) {
-        logger?.error?.(
-          'Failed to commit local card action resolution; request rolled back to pending',
-          {
-            request_id: request.request_id,
-            choice_id: option.id,
-            error: sanitizeCallbackError(error),
-          },
-        );
+        logger?.error?.('Failed to commit local card action resolution; request rolled back to pending', {
+          request_id: request.request_id,
+          choice_id: option.id,
+          error: sanitizeCallbackError(error),
+        });
         let rolled;
         try {
           rolled = hitlStore.rollbackPending(request.request_id, {
@@ -443,9 +390,7 @@ export function createCardActionHandler({
       }
 
       if (!delivery || delivery.ok !== true) {
-        const deliveryError = sanitizeCallbackError(
-          delivery?.error ?? 'unknown delivery failure',
-        );
+        const deliveryError = sanitizeCallbackError(delivery?.error ?? 'unknown delivery failure');
         let rolled;
         try {
           rolled = hitlStore.rollbackPending(request.request_id, {
@@ -462,15 +407,12 @@ export function createCardActionHandler({
             error: sanitizeCallbackError(rollbackError),
           });
         }
-        logger?.error?.(
-          'Failed to forward card action to webhook; request rolled back to pending',
-          {
-            request_id: request.request_id,
-            choice_id: option.id,
-            error: deliveryError,
-            rollback: rolled?.ok ? 'pending' : rolled?.reason,
-          },
-        );
+        logger?.error?.('Failed to forward card action to webhook; request rolled back to pending', {
+          request_id: request.request_id,
+          choice_id: option.id,
+          error: deliveryError,
+          rollback: rolled?.ok ? 'pending' : rolled?.reason,
+        });
         // v0.8.0: enqueue the failed webhook payload into the outbox so a
         // later drain can retry it. Best-effort — never breaks the callback.
         if (outboxStore && typeof outboxStore.enqueueUnique === 'function') {
@@ -504,20 +446,12 @@ export function createCardActionHandler({
           lease_id: leaseId,
         });
       } catch (error) {
-        logger?.error?.(
-          'Card action webhook delivered but failed to commit resolved state',
-          {
-            request_id: request.request_id,
-            choice_id: option.id,
-            error: sanitizeCallbackError(error),
-          },
-        );
-        await safePatch(
-          messageId,
-          renderResolvedDecisionCard(request, resolution),
-          request.request_id,
-          'resolved',
-        );
+        logger?.error?.('Card action webhook delivered but failed to commit resolved state', {
+          request_id: request.request_id,
+          choice_id: option.id,
+          error: sanitizeCallbackError(error),
+        });
+        await safePatch(messageId, renderResolvedDecisionCard(request, resolution), request.request_id, 'resolved');
         return;
       }
     }
@@ -575,20 +509,14 @@ export function createCardActionHandler({
       } else if (record?.status === 'applied') {
         await safePatch(
           messageId,
-          renderAppliedDecisionCard(
-            record.request,
-            receiptInfoForRecord(record, resolution.resolved_at),
-          ),
+          renderAppliedDecisionCard(record.request, receiptInfoForRecord(record, resolution.resolved_at)),
           record.request?.request_id ?? request.request_id,
           'applied',
         );
       } else if (record?.status === 'failed') {
         await safePatch(
           messageId,
-          renderFailedDecisionCard(
-            record.request,
-            receiptInfoForRecord(record, resolution.resolved_at),
-          ),
+          renderFailedDecisionCard(record.request, receiptInfoForRecord(record, resolution.resolved_at)),
           record.request?.request_id ?? request.request_id,
           'failed',
         );
@@ -614,10 +542,7 @@ export function createCardActionHandler({
     // v0.8.0: audit `decision_resolved` when an audit log is configured.
     // B4: use the persisted store record's created_at (never null when the
     // store record carries one).
-    if (
-      auditLog &&
-      (typeof auditLog.recordAsync === 'function' || typeof auditLog.record === 'function')
-    ) {
+    if (auditLog && (typeof auditLog.recordAsync === 'function' || typeof auditLog.record === 'function')) {
       let persisted = null;
       try {
         persisted = hitlStore.get(request.request_id);
@@ -651,11 +576,7 @@ export function createCardActionHandler({
         },
       );
     }
-    await safePatch(
-      messageId,
-      renderResolvedDecisionCard(request, resolution),
-      request.request_id,
-    );
+    await safePatch(messageId, renderResolvedDecisionCard(request, resolution), request.request_id);
   };
 
   /**
@@ -698,31 +619,19 @@ export function createCardActionHandler({
 
     // 1. Fail-closed operator allowlist. Never touches the store or webhook.
     const allowlist = allowlistFor(config);
-    if (
-      allowlist.length === 0 ||
-      !operatorOpenId ||
-      !allowlist.includes(operatorOpenId)
-    ) {
-      logger?.warn?.(
-        'Feishu card action rejected: operator is not in ALLOWED_USER_IDS',
-        {
-          operator_open_id: operatorOpenId || '(unknown)',
-          request_id: requestId || '(unknown)',
-          event_id: eventId || null,
-          reason: allowlist.length === 0 ? 'empty_allowlist' : 'not_allowlisted',
-        },
-      );
+    if (allowlist.length === 0 || !operatorOpenId || !allowlist.includes(operatorOpenId)) {
+      logger?.warn?.('Feishu card action rejected: operator is not in ALLOWED_USER_IDS', {
+        operator_open_id: operatorOpenId || '(unknown)',
+        request_id: requestId || '(unknown)',
+        event_id: eventId || null,
+        reason: allowlist.length === 0 ? 'empty_allowlist' : 'not_allowlisted',
+      });
       return toast('warning', '无权限操作此决策卡片');
     }
 
     // 2. Protocol validation (agent_hitl_v1 or legacy orca_hitl_v1).
     const parsedValue = parseActionValue(value);
-    if (
-      !parsedValue &&
-      value &&
-      typeof value === 'object' &&
-      !SUPPORTED_PROTOCOLS.has(value.protocol)
-    ) {
+    if (!parsedValue && value && typeof value === 'object' && !SUPPORTED_PROTOCOLS.has(value.protocol)) {
       logger?.warn?.('Feishu card action rejected: unsupported protocol', {
         protocol: value.protocol ?? null,
         request_id: requestId || '(unknown)',
@@ -767,12 +676,9 @@ export function createCardActionHandler({
       allowedApprovers !== undefined &&
       (!Array.isArray(allowedApprovers) ||
         allowedApprovers.length === 0 ||
-        allowedApprovers.some(
-          (entry) =>
-            typeof entry !== 'string' ||
-            !OPEN_ID_ALLOWLIST_RE.test(entry),
-        ) ||
-        (!operatorOpenId || !allowedApprovers.includes(operatorOpenId)))
+        allowedApprovers.some((entry) => typeof entry !== 'string' || !OPEN_ID_ALLOWLIST_RE.test(entry)) ||
+        !operatorOpenId ||
+        !allowedApprovers.includes(operatorOpenId))
     ) {
       return rejectUnauthorized(recordId, operatorOpenId);
     }
@@ -803,22 +709,17 @@ export function createCardActionHandler({
     }
     if (record.status === 'invalidated') {
       auditTerminal(record, 'decision_invalidated', 'invalidated');
-      return invalidatedResponse(
-        record,
-        '该决策已失效（对象版本已更新）',
-        now(),
-      );
+      return invalidatedResponse(record, '该决策已失效（对象版本已更新）', now());
     }
     if (record.status === 'cancelled') {
       auditTerminal(record, 'decision_cancelled', 'cancelled');
       return cancelledResponse(record, '该决策已取消', now());
     }
     const storedRevision =
-      typeof record.request?.subject_revision === 'string' &&
-      record.request.subject_revision.trim() !== ''
+      typeof record.request?.subject_revision === 'string' && record.request.subject_revision.trim() !== ''
         ? record.request.subject_revision.trim()
         : null;
-    if (storedRevision !== null && parsedValue?.subject_revision !== storedRevision) {
+    if (storedRevision !== null && /** @type {any} */ (parsedValue)?.subject_revision !== storedRevision) {
       logger?.warn?.('Feishu card action rejected: subject_revision mismatch', {
         request_id: recordId,
         operator_open_id: operatorOpenId,
@@ -853,12 +754,7 @@ export function createCardActionHandler({
       }
     }
     if (record.status === 'processing') {
-      return processingResponse(
-        record.request,
-        record.processing,
-        '⏳ 正在处理中，请勿重复点击',
-        targetLabel,
-      );
+      return processingResponse(record.request, record.processing, '⏳ 正在处理中，请勿重复点击', targetLabel);
     }
     if (duplicate) {
       return toast('warning', '该操作正在处理中，请稍候');
@@ -870,9 +766,7 @@ export function createCardActionHandler({
     }
     const choiceId = extractChoiceId(parsedValue ?? value, action);
     if (!choiceId) return toast('error', '请先选择一个选项');
-    const option = (record.request.options ?? []).find(
-      (entry) => entry.id === choiceId,
-    );
+    const option = (record.request.options ?? []).find((entry) => entry.id === choiceId);
     if (!option) {
       logger?.warn?.('Feishu card action has an unknown choice_id', {
         request_id: recordId,
@@ -885,8 +779,7 @@ export function createCardActionHandler({
     const inputText = extractInputText(action);
     const triggeredAt = now();
     const context = event.context ?? {};
-    const messageId =
-      str(context.open_message_id) || str(record.message_id) || '';
+    const messageId = str(context.open_message_id) || str(record.message_id) || '';
     const chatId = str(context.open_chat_id) || str(record.chat_id) || '';
     const request = record.request;
 
@@ -919,11 +812,7 @@ export function createCardActionHandler({
         );
       }
       if (begun.reason === 'invalidated' && begun.record) {
-        return invalidatedResponse(
-          begun.record,
-          '该决策已失效（对象版本已更新）',
-          triggeredAt,
-        );
+        return invalidatedResponse(begun.record, '该决策已失效（对象版本已更新）', triggeredAt);
       }
       if (begun.reason === 'cancelled' && begun.record) {
         return cancelledResponse(begun.record, '该决策已取消', triggeredAt);

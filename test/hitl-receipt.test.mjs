@@ -6,24 +6,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import {
-  HitlRequestStore,
-  isDecisionResolved,
-  normalizeDecisionRequest,
-} from '../src/index.mjs';
+import { HitlRequestStore, isDecisionResolved, normalizeDecisionRequest } from '../src/index.mjs';
 
 const STORE_MODULE_URL = new URL('../src/hitl-store.mjs', import.meta.url).href;
 const NOW_ISO = '2026-12-17T12:00:00.000Z';
 const PAST_ISO = '2026-12-16T00:00:00.000Z';
 const REVISION_RE = /^r-[0-9a-f]{64}\.r\d{6}\.json$/;
-const TERMINAL = [
-  'resolved',
-  'applied',
-  'failed',
-  'expired',
-  'invalidated',
-  'cancelled',
-];
+const TERMINAL = ['resolved', 'applied', 'failed', 'expired', 'invalidated', 'cancelled'];
 
 function tmpDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-receipt-'));
@@ -41,12 +30,7 @@ function storeDir(file) {
 
 function revPath(file, requestId, revision) {
   const hash = sha256(requestId);
-  return path.join(
-    storeDir(file),
-    'active',
-    hash.slice(0, 2),
-    `r-${hash}.r${String(revision).padStart(6, '0')}.json`,
-  );
+  return path.join(storeDir(file), 'active', hash.slice(0, 2), `r-${hash}.r${String(revision).padStart(6, '0')}.json`);
 }
 
 function revFiles(file, requestId) {
@@ -209,12 +193,12 @@ const TERMINAL_REASONS = {
   cancelled: 'cancelled',
 };
 
-const PRE_EXPIRY_METHODS = [
+const PRE_EXPIRY_METHODS = /** @type {any[]} */ ([
   ['resolve', (store, id) => store.resolve(id, { choice_id: 'approve' })],
   ['beginProcessing', (store, id) => store.beginProcessing(id)],
   ['commitResolved', (store, id) => store.commitResolved(id, { choice_id: 'approve' })],
   ['rollbackPending', (store, id) => store.rollbackPending(id)],
-];
+]);
 
 test('S2-T1.1 resolved transitions to applied or failed and preserves immutable fields', (t) => {
   const appliedCase = seedResolved(t, { request_id: 'req_app' }, { requestId: 'req_app' });
@@ -373,10 +357,7 @@ test('S2-T1.1 9-status x mutation-method terminal guard matrix with past expires
       const before = snapshotDir(file);
       const result = store.markExpired(requestId, 'gone');
       assert.equal(result.ok, false);
-      assert.equal(
-        result.reason,
-        status === 'expired' ? 'already_expired' : TERMINAL_REASONS[status],
-      );
+      assert.equal(result.reason, status === 'expired' ? 'already_expired' : TERMINAL_REASONS[status]);
       assert.deepEqual(snapshotDir(file), before);
       assert.equal(store.get(requestId).status, status);
     }
@@ -515,15 +496,10 @@ test('S2-T1.1 terminal guard exceptions (a)(b)(c) and not_resolved matrix', (t) 
 test('S2-T1.1 compacted tombstone rejects every mutation with compacted and zero writes', (t) => {
   const file = path.join(tmpDir(t), 'requests.json');
   const requestId = 'req_tomb';
-  writeRawRevision(
-    file,
-    requestId,
-    1,
-    rawRecord(requestId, 'compacted', { compacted_at: PAST_ISO }),
-  );
+  writeRawRevision(file, requestId, 1, rawRecord(requestId, 'compacted', { compacted_at: PAST_ISO }));
   const store = new HitlRequestStore({ filePath: file, now: () => new Date(NOW_ISO) });
   const before = snapshotDir(file);
-  const calls = [
+  const calls = /** @type {any[]} */ ([
     ['resolve', () => store.resolve(requestId, { choice_id: 'approve' })],
     ['beginProcessing', () => store.beginProcessing(requestId)],
     ['commitResolved', () => store.commitResolved(requestId, { choice_id: 'approve' })],
@@ -535,7 +511,7 @@ test('S2-T1.1 compacted tombstone rejects every mutation with compacted and zero
     ['markApplied', () => store.markApplied(requestId)],
     ['markFailed', () => store.markFailed(requestId)],
     ['recordExecutionPatch', () => store.recordExecutionPatch(requestId, { ok: true })],
-  ];
+  ]);
   for (const [name, call] of calls) {
     const result = call();
     assert.equal(result.ok, false, name);
@@ -550,7 +526,7 @@ test('S2-T1.1 compacted tombstone rejects every mutation with compacted and zero
 test('S2-T1.1 validation failures return invalid_execution with zero writes', (t) => {
   const { store, file, requestId } = seedResolved(t);
   const before = snapshotDir(file);
-  const invalidCases = [
+  const invalidCases = /** @type {any[]} */ ([
     ['bad outcome', { outcome: 'done' }],
     ['summary wrong type', { outcome: 'applied', summary: 42 }],
     ['reported_by wrong type', { outcome: 'applied', reported_by: { a: 1 } }],
@@ -562,7 +538,7 @@ test('S2-T1.1 validation failures return invalid_execution with zero writes', (t
     ['summary control', { outcome: 'applied', summary: 'x\u0001y' }],
     ['reported_by too long', { outcome: 'applied', reported_by: 'r'.repeat(129) }],
     ['reported_by newline', { outcome: 'applied', reported_by: 'bot\nx' }],
-  ];
+  ]);
   for (const [label, input] of invalidCases) {
     const result = store.recordExecution(requestId, { ...input, now: NOW_ISO });
     assert.equal(result.ok, false, label);
@@ -613,8 +589,7 @@ test('S2-T1.4 scrub-before-validate applies built-in redaction and injected scru
   const { store, file, requestId } = seedResolved(t);
   const result = store.recordExecution(requestId, {
     outcome: 'applied',
-    summary:
-      'done Bearer xyz123 token=abc123 password: hunter2 https://host.example/path?q=1',
+    summary: 'done Bearer xyz123 token=abc123 password: hunter2 https://host.example/path?q=1',
     reported_by: 'bot token=reptoken',
     now: NOW_ISO,
   });
@@ -720,14 +695,11 @@ test('S2-T1.4 scrub-before-validate applies built-in redaction and injected scru
 
   // Control chars are rejected even after scrubbing runs.
   const controlCase = seedResolved(t, {}, { requestId: 'req_control_after_scrub' });
-  const controlAfterScrub = controlCase.store.recordExecution(
-    'req_control_after_scrub',
-    {
-      outcome: 'applied',
-      summary: 'ok\u0007SECRET',
-      now: NOW_ISO,
-    },
-  );
+  const controlAfterScrub = controlCase.store.recordExecution('req_control_after_scrub', {
+    outcome: 'applied',
+    summary: 'ok\u0007SECRET',
+    now: NOW_ISO,
+  });
   assert.equal(controlAfterScrub.ok, false);
   assert.equal(controlAfterScrub.reason, 'invalid_execution');
   assert.equal(controlCase.store.get('req_control_after_scrub').status, 'resolved');
@@ -859,11 +831,7 @@ ${def.body}
   fs.writeFileSync(barrier, 'go');
   const results = await Promise.all(spawns);
   for (const [index, result] of results.entries()) {
-    assert.equal(
-      result.code,
-      0,
-      `child ${childDefs[index].id} failed: ${result.stderr}`,
-    );
+    assert.equal(result.code, 0, `child ${childDefs[index].id} failed: ${result.stderr}`);
   }
   return results.map((result) => {
     const lines = result.stdout.trim().split('\n').filter(Boolean);
@@ -900,8 +868,7 @@ test('S2-T1.1 barrier: concurrent applied vs failed reports have exactly one win
   assert.equal(winners[0].result.changed, true);
   const finalStatus = winners[0].result.record.status;
   assert.ok(finalStatus === 'applied' || finalStatus === 'failed');
-  const expectedLoserReason =
-    finalStatus === 'applied' ? 'already_applied' : 'already_failed';
+  const expectedLoserReason = finalStatus === 'applied' ? 'already_applied' : 'already_failed';
   assert.equal(losers[0].result.reason, expectedLoserReason);
   const revisions = revFiles(file, requestId);
   assert.equal(revisions.length, 2);
@@ -911,13 +878,13 @@ test('S2-T1.1 barrier: concurrent applied vs failed reports have exactly one win
 
 test('R1-F1 guard order: existence and terminal guards precede malformed input', (t) => {
   const now = () => new Date(NOW_ISO);
-  const malformedExecs = [
+  const malformedExecs = /** @type {any[]} */ ([
     ['bad outcome', { outcome: 'done' }],
     ['bad summary type', { outcome: 'applied', summary: 42 }],
     ['bad summary newline', { outcome: 'applied', summary: 'bad\n' }],
     ['bad execution id', { outcome: 'applied', execution_id: 'bad space' }],
     ['bad reported_by', { outcome: 'applied', reported_by: 'bad\u0001' }],
-  ];
+  ]);
 
   // Missing id: existence guard wins before any input validation (no throw).
   const missingFile = path.join(tmpDir(t), 'requests.json');
@@ -945,21 +912,19 @@ test('R1-F1 guard order: existence and terminal guards precede malformed input',
   // Compacted tombstone: fails closed with compacted before any input validation.
   const compactFile = path.join(tmpDir(t), 'requests.json');
   const compactId = 'req_compacted_r1';
-  writeRawRevision(
-    compactFile,
-    compactId,
-    1,
-    rawRecord(compactId, 'compacted', { compacted_at: PAST_ISO }),
-  );
+  writeRawRevision(compactFile, compactId, 1, rawRecord(compactId, 'compacted', { compacted_at: PAST_ISO }));
   const compactStore = new HitlRequestStore({ filePath: compactFile, now });
   const compactBefore = snapshotDir(compactFile);
-  const compactCalls = [
-    ['recordExecution', () => compactStore.recordExecution(compactId, { outcome: 'applied', summary: 'bad\n', now: NOW_ISO })],
+  const compactCalls = /** @type {any[]} */ ([
+    [
+      'recordExecution',
+      () => compactStore.recordExecution(compactId, { outcome: 'applied', summary: 'bad\n', now: NOW_ISO }),
+    ],
     ['markApplied', () => compactStore.markApplied(compactId, 'not-object')],
     ['markFailed', () => compactStore.markFailed(compactId, { summary: 42 })],
     ['invalidate', () => compactStore.invalidate(compactId, { reason: 'bad\n' })],
     ['cancel', () => compactStore.cancel(compactId, { reason: 'bad\n' })],
-  ];
+  ]);
   for (const [name, call] of compactCalls) {
     const result = call();
     assert.equal(result.ok, false, name);

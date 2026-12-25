@@ -63,9 +63,7 @@ function runCli(cwd, envOverrides = {}) {
 test('secret-patterns.mjs has zero dependencies and all five guards import from it', () => {
   const patternsPath = path.join(REPO_ROOT, 'scripts/lib/secret-patterns.mjs');
   const patternsSource = fs.readFileSync(patternsPath, 'utf8');
-  const patternImports = [...patternsSource.matchAll(/from\s+['"]([^'"]+)['"]/g)].map(
-    (match) => match[1],
-  );
+  const patternImports = [...patternsSource.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((match) => match[1]);
   assert.deepEqual(patternImports, []);
   assert.equal(/\brequire\s*\(/.test(patternsSource), false);
 
@@ -152,8 +150,16 @@ test('detects generic Feishu IDs, bearer tokens, secret assignments, webhook URL
   ];
 
   // Track a clean file and put half the leaks in a tracked file, half in an untracked file.
-  const trackedLines = cases.slice(0, 7).map((entry) => entry.line).join('\n') + '\n';
-  const untrackedLines = cases.slice(7).map((entry) => entry.line).join('\n') + '\n';
+  const trackedLines =
+    cases
+      .slice(0, 7)
+      .map((entry) => entry.line)
+      .join('\n') + '\n';
+  const untrackedLines =
+    cases
+      .slice(7)
+      .map((entry) => entry.line)
+      .join('\n') + '\n';
   fs.writeFileSync(path.join(dir, 'tracked.txt'), trackedLines);
   git(['add', 'tracked.txt']);
   fs.writeFileSync(path.join(dir, 'untracked.txt'), untrackedLines);
@@ -161,10 +167,7 @@ test('detects generic Feishu IDs, bearer tokens, secret assignments, webhook URL
   const res = runCli(dir);
   assert.equal(res.status, 1, `expected exit 1, got ${res.status}; stderr=${res.stderr}`);
   for (const entry of cases) {
-    assert.ok(
-      res.stderr.includes(`[${entry.rule}]`),
-      `expected rule [${entry.rule}] in stderr:\n${res.stderr}`,
-    );
+    assert.ok(res.stderr.includes(`[${entry.rule}]`), `expected rule [${entry.rule}] in stderr:\n${res.stderr}`);
   }
   assert.match(res.stderr, /tracked\.txt:1 \[feishu_app_id\]/);
   assert.match(res.stderr, /untracked\.txt:1 \[secret_assignment\]/);

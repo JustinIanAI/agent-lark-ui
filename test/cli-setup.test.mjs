@@ -51,16 +51,8 @@ function makePkgRoot(dir, { skill = false } = {}) {
     const skillDir = path.join(pkgRoot, 'skills', 'agent-lark-ui');
     fs.mkdirSync(path.join(skillDir, 'references'), { recursive: true });
     fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '# skill sentinel bytes\n', 'utf8');
-    fs.writeFileSync(
-      path.join(skillDir, 'references', 'b-schema.json'),
-      '{"name":"b"}\n',
-      'utf8',
-    );
-    fs.writeFileSync(
-      path.join(skillDir, 'references', 'a-schema.json'),
-      '{"name":"a"}\n',
-      'utf8',
-    );
+    fs.writeFileSync(path.join(skillDir, 'references', 'b-schema.json'), '{"name":"b"}\n', 'utf8');
+    fs.writeFileSync(path.join(skillDir, 'references', 'a-schema.json'), '{"name":"a"}\n', 'utf8');
   }
   return pkgRoot;
 }
@@ -107,10 +99,7 @@ test('setup codex creates canonical TOML block from CODEX_HOME, 0600, idempotent
   const target = path.join(codexHome, 'config.toml');
   const io = setupIo(dir, pkgRoot, { env: { CODEX_HOME: codexHome } });
 
-  const first = await runSetupJson(
-    ['--client', 'codex', '--env-file', envFile, '--json'],
-    io,
-  );
+  const first = await runSetupJson(['--client', 'codex', '--env-file', envFile, '--json'], io);
   assert.equal(first.code, 0);
   assert.equal(first.stderr, '');
   assert.deepEqual(first.json, {
@@ -130,10 +119,7 @@ test('setup codex creates canonical TOML block from CODEX_HOME, 0600, idempotent
   assert.equal(fs.statSync(target).mode & 0o777, 0o600);
 
   const before = fs.statSync(target);
-  const second = await runSetupJson(
-    ['--client', 'codex', '--env-file', envFile, '--json'],
-    io,
-  );
+  const second = await runSetupJson(['--client', 'codex', '--env-file', envFile, '--json'], io);
   assert.equal(second.code, 0);
   assert.equal(second.json.status, 'already_configured');
   assert.equal(second.json.config_changed, false);
@@ -191,10 +177,7 @@ test('setup codex differing canonical block conflicts without --force and --forc
   const before = fs.statSync(target);
   const io = setupIo(dir, pkgRoot);
 
-  const conflict = await runSetupJson(
-    ['--client', 'codex', '--env-file', envFile, '--out', target, '--json'],
-    io,
-  );
+  const conflict = await runSetupJson(['--client', 'codex', '--env-file', envFile, '--out', target, '--json'], io);
   assert.equal(conflict.code, 1);
   assert.equal(conflict.json.ok, false);
   assert.equal(conflict.json.code, 'MCP_SERVER_EXISTS');
@@ -233,11 +216,7 @@ test('setup codex canonical block comparison tolerates trailing whitespace', asy
   const envFile = path.join(dir, 'lark.env');
   const command = defaultCommand(pkgRoot);
   const block = canonicalBlock(command, envFile);
-  const target = writeFile(
-    dir,
-    'config.toml',
-    `${block.replace(/\n/g, '  \n')}\n\n`,
-  );
+  const target = writeFile(dir, 'config.toml', `${block.replace(/\n/g, '  \n')}\n\n`);
   const original = fs.readFileSync(target, 'utf8');
   const result = await runSetupJson(
     ['--client', 'codex', '--env-file', envFile, '--out', target, '--json'],
@@ -275,10 +254,7 @@ test('setup codex preserves sibling server declarations byte-for-byte', async (t
     assert.equal(dry.json.config_changed, true);
     assert.equal(fs.readFileSync(target, 'utf8'), fixture);
 
-    const first = await runSetupJson(
-      ['--client', 'codex', '--env-file', envFile, '--out', target, '--json'],
-      io,
-    );
+    const first = await runSetupJson(['--client', 'codex', '--env-file', envFile, '--out', target, '--json'], io);
     assert.equal(first.code, 0, `fixture ${index} first`);
     assert.equal(first.json.status, 'configured');
     const content = fs.readFileSync(target, 'utf8');
@@ -286,10 +262,7 @@ test('setup codex preserves sibling server declarations byte-for-byte', async (t
     assert.equal(content, `${prefix}\n${canonicalBlock(command, envFile)}\n`);
     assert.ok(content.startsWith(fixture));
 
-    const second = await runSetupJson(
-      ['--client', 'codex', '--env-file', envFile, '--out', target, '--json'],
-      io,
-    );
+    const second = await runSetupJson(['--client', 'codex', '--env-file', envFile, '--out', target, '--json'], io);
     assert.equal(second.code, 0);
     assert.equal(second.json.status, 'already_configured');
   }
@@ -374,10 +347,7 @@ test('setup codex dry-run previews snippet without creating dirs/files; --force 
 
   const stdout = makeStream();
   const stderr = makeStream();
-  const code = await runSetup(
-    ['--client', 'codex', '--env-file', envFile, '--dry-run'],
-    { ...io, stdout, stderr },
-  );
+  const code = await runSetup(['--client', 'codex', '--env-file', envFile, '--dry-run'], { ...io, stdout, stderr });
   assert.equal(code, 0);
   assert.equal(stderr.text, '');
   assert.ok(stdout.text.includes(target));
@@ -385,10 +355,7 @@ test('setup codex dry-run previews snippet without creating dirs/files; --force 
   assert.ok(stdout.text.includes('dry_run'));
   assert.ok(!fs.existsSync(codexHome));
 
-  const jsonDry = await runSetupJson(
-    ['--client', 'codex', '--env-file', envFile, '--dry-run', '--json'],
-    io,
-  );
+  const jsonDry = await runSetupJson(['--client', 'codex', '--env-file', envFile, '--dry-run', '--json'], io);
   assert.equal(jsonDry.code, 0);
   assert.equal(jsonDry.json.status, 'dry_run');
   assert.equal(jsonDry.json.dry_run, true);
@@ -401,17 +368,7 @@ test('setup codex dry-run previews snippet without creating dirs/files; --force 
   const oldBlock = canonicalBlock('/old/mcp.mjs', '/old/env');
   const existing = writeFile(dir, 'existing.toml', `${oldBlock}\n`, 0o600);
   const forcedDry = await runSetupJson(
-    [
-      '--client',
-      'codex',
-      '--env-file',
-      envFile,
-      '--out',
-      existing,
-      '--dry-run',
-      '--force',
-      '--json',
-    ],
+    ['--client', 'codex', '--env-file', envFile, '--out', existing, '--dry-run', '--force', '--json'],
     io,
   );
   assert.equal(forcedDry.code, 0);
@@ -450,18 +407,13 @@ test('setup claude creates .mcp.json in cwd with 0600, prints claude mcp add ref
 
   const stdout = makeStream();
   const stderr = makeStream();
-  const code = await runSetup(
-    ['--client', 'claude', '--env-file', envFile],
-    { ...io, stdout, stderr },
-  );
+  const code = await runSetup(['--client', 'claude', '--env-file', envFile], { ...io, stdout, stderr });
   assert.equal(code, 0);
   assert.equal(stderr.text, '');
   assert.ok(stdout.text.includes('configured'));
   assert.ok(stdout.text.includes(target));
   assert.ok(
-    stdout.text.includes(
-      `claude mcp add --transport stdio agent-lark-ui -e AGENT_ENV_FILE=${envFile} -- ${command}`,
-    ),
+    stdout.text.includes(`claude mcp add --transport stdio agent-lark-ui -e AGENT_ENV_FILE=${envFile} -- ${command}`),
   );
   const expectedObj = {
     mcpServers: {
@@ -476,10 +428,7 @@ test('setup claude creates .mcp.json in cwd with 0600, prints claude mcp add ref
   assert.equal(fs.readFileSync(target, 'utf8'), expectedText);
   assert.equal(fs.statSync(target).mode & 0o777, 0o600);
 
-  const second = await runSetupJson(
-    ['--client', 'claude', '--env-file', envFile, '--json'],
-    io,
-  );
+  const second = await runSetupJson(['--client', 'claude', '--env-file', envFile, '--json'], io);
   assert.equal(second.code, 0);
   assert.equal(second.json.status, 'already_configured');
   assert.equal(second.json.config_changed, false);
@@ -534,19 +483,13 @@ test('setup claude merges into existing JSON preserving keys/servers and mode, b
   const target = writeFile(dir, '.mcp.json', original, 0o640);
   const io = setupIo(dir, pkgRoot);
 
-  const conflict = await runSetupJson(
-    ['--client', 'claude', '--env-file', envFile, '--json'],
-    io,
-  );
+  const conflict = await runSetupJson(['--client', 'claude', '--env-file', envFile, '--json'], io);
   assert.equal(conflict.code, 1);
   assert.equal(conflict.json.code, 'MCP_SERVER_EXISTS');
   assert.equal(fs.readFileSync(target, 'utf8'), original);
   assert.ok(!fs.existsSync(`${target}.bak`));
 
-  const forced = await runSetupJson(
-    ['--client', 'claude', '--env-file', envFile, '--force', '--json'],
-    io,
-  );
+  const forced = await runSetupJson(['--client', 'claude', '--env-file', envFile, '--force', '--json'], io);
   assert.equal(forced.code, 0);
   assert.equal(forced.json.status, 'configured');
   assert.equal(forced.json.backup_path, `${target}.bak`);
@@ -564,10 +507,7 @@ test('setup claude merges into existing JSON preserving keys/servers and mode, b
   assert.equal(fs.statSync(`${target}.bak`).mode & 0o777, 0o640);
 
   const before = fs.statSync(target);
-  const second = await runSetupJson(
-    ['--client', 'claude', '--env-file', envFile, '--force', '--json'],
-    io,
-  );
+  const second = await runSetupJson(['--client', 'claude', '--env-file', envFile, '--force', '--json'], io);
   assert.equal(second.code, 0);
   assert.equal(second.json.status, 'already_configured');
   assert.equal(second.json.backup_path, null);
@@ -581,10 +521,7 @@ test('setup claude adds missing mcpServers key while preserving other top-level 
   const envFile = path.join(dir, 'lark.env');
   const original = '{"theme":"light","other":{"a":1}}\n';
   const target = writeFile(dir, '.mcp.json', original);
-  const result = await runSetupJson(
-    ['--client', 'claude', '--env-file', envFile, '--json'],
-    setupIo(dir, pkgRoot),
-  );
+  const result = await runSetupJson(['--client', 'claude', '--env-file', envFile, '--json'], setupIo(dir, pkgRoot));
   assert.equal(result.code, 0);
   const merged = JSON.parse(fs.readFileSync(target, 'utf8'));
   assert.equal(merged.theme, 'light');
@@ -610,10 +547,7 @@ test('setup claude rejects invalid existing JSON/non-object/non-object mcpServer
     const target = writeFile(dir, '.mcp.json', fixture, 0o640);
     const io = setupIo(dir, pkgRoot);
     for (const extra of [[], ['--force'], ['--dry-run'], ['--dry-run', '--force']]) {
-      const result = await runSetupJson(
-        ['--client', 'claude', '--env-file', envFile, '--json', ...extra],
-        io,
-      );
+      const result = await runSetupJson(['--client', 'claude', '--env-file', envFile, '--json', ...extra], io);
       assert.equal(result.code, 1, `fixture ${index} ${extra.join(' ')}`);
       assert.equal(result.json.code, 'INVALID_CLIENT_CONFIG');
       assert.equal(fs.readFileSync(target, 'utf8'), fixture);
@@ -632,10 +566,7 @@ test('setup claude dry-run previews planned merge without writes and fails on co
   const io = setupIo(dir, pkgRoot);
   const stdout = makeStream();
   const stderr = makeStream();
-  const code = await runSetup(
-    ['--client', 'claude', '--env-file', envFile, '--dry-run'],
-    { ...io, stdout, stderr },
-  );
+  const code = await runSetup(['--client', 'claude', '--env-file', envFile, '--dry-run'], { ...io, stdout, stderr });
   assert.equal(code, 0);
   assert.equal(stderr.text, '');
   assert.ok(stdout.text.includes(target));
@@ -643,10 +574,7 @@ test('setup claude dry-run previews planned merge without writes and fails on co
   assert.equal(fs.readFileSync(target, 'utf8'), original);
   assert.ok(!fs.existsSync(`${target}.bak`));
 
-  const jsonDry = await runSetupJson(
-    ['--client', 'claude', '--env-file', envFile, '--dry-run', '--json'],
-    io,
-  );
+  const jsonDry = await runSetupJson(['--client', 'claude', '--env-file', envFile, '--dry-run', '--json'], io);
   assert.equal(jsonDry.code, 0);
   assert.equal(jsonDry.json.status, 'dry_run');
   assert.equal(jsonDry.json.dry_run, true);
@@ -659,16 +587,7 @@ test('setup claude dry-run previews planned merge without writes and fails on co
     '{"mcpServers":{"agent-lark-ui":{"command":"/old","args":[],"env":{"AGENT_ENV_FILE":"/x"}}}}\n',
   );
   const conflictDry = await runSetupJson(
-    [
-      '--client',
-      'claude',
-      '--env-file',
-      envFile,
-      '--out',
-      conflictTarget,
-      '--dry-run',
-      '--json',
-    ],
+    ['--client', 'claude', '--env-file', envFile, '--out', conflictTarget, '--dry-run', '--json'],
     io,
   );
   assert.equal(conflictDry.code, 1);
@@ -698,8 +617,7 @@ test('setup env path precedence: --env-file > AGENT_ENV_FILE > FEISHU_ENV_FILE >
   );
   assert.equal(p1.code, 0);
   assert.equal(
-    JSON.parse(fs.readFileSync(targetFor('p1'), 'utf8')).mcpServers['agent-lark-ui'].env
-      .AGENT_ENV_FILE,
+    JSON.parse(fs.readFileSync(targetFor('p1'), 'utf8')).mcpServers['agent-lark-ui'].env.AGENT_ENV_FILE,
     path.resolve(dir, 'rel-flag.env'),
   );
 
@@ -712,8 +630,7 @@ test('setup env path precedence: --env-file > AGENT_ENV_FILE > FEISHU_ENV_FILE >
   );
   assert.equal(p2.code, 0);
   assert.equal(
-    JSON.parse(fs.readFileSync(targetFor('p2'), 'utf8')).mcpServers['agent-lark-ui'].env
-      .AGENT_ENV_FILE,
+    JSON.parse(fs.readFileSync(targetFor('p2'), 'utf8')).mcpServers['agent-lark-ui'].env.AGENT_ENV_FILE,
     path.resolve(dir, 'rel-agent.env'),
   );
 
@@ -726,8 +643,7 @@ test('setup env path precedence: --env-file > AGENT_ENV_FILE > FEISHU_ENV_FILE >
   );
   assert.equal(p3.code, 0);
   assert.equal(
-    JSON.parse(fs.readFileSync(targetFor('p3'), 'utf8')).mcpServers['agent-lark-ui'].env
-      .AGENT_ENV_FILE,
+    JSON.parse(fs.readFileSync(targetFor('p3'), 'utf8')).mcpServers['agent-lark-ui'].env.AGENT_ENV_FILE,
     path.resolve(feishuPath),
   );
 
@@ -738,8 +654,7 @@ test('setup env path precedence: --env-file > AGENT_ENV_FILE > FEISHU_ENV_FILE >
   );
   assert.equal(p4.code, 0);
   assert.equal(
-    JSON.parse(fs.readFileSync(targetFor('p4'), 'utf8')).mcpServers['agent-lark-ui'].env
-      .AGENT_ENV_FILE,
+    JSON.parse(fs.readFileSync(targetFor('p4'), 'utf8')).mcpServers['agent-lark-ui'].env.AGENT_ENV_FILE,
     path.resolve(cwdEnv),
   );
   for (const name of ['p1', 'p2', 'p3', 'p4']) {
@@ -801,17 +716,7 @@ test('setup --command and --out overrides; usage errors and help', async (t) => 
   const pkgRoot = makePkgRoot(dir);
   const envFile = path.join(dir, 'lark.env');
   const result = await runSetupJson(
-    [
-      '--client',
-      'claude',
-      '--env-file',
-      envFile,
-      '--command',
-      '/custom/node',
-      '--out',
-      'nested/out.json',
-      '--json',
-    ],
+    ['--client', 'claude', '--env-file', envFile, '--command', '/custom/node', '--out', 'nested/out.json', '--json'],
     setupIo(dir, pkgRoot),
   );
   assert.equal(result.code, 0);
@@ -874,10 +779,7 @@ test('setup --command and --out overrides; usage errors and help', async (t) => 
     assert.ok(stderr.text.length > 0);
   }
 
-  const jsonUsage = await runSetupJson(
-    ['--client', 'vscode', '--json'],
-    setupIo(dir, pkgRoot),
-  );
+  const jsonUsage = await runSetupJson(['--client', 'vscode', '--json'], setupIo(dir, pkgRoot));
   assert.equal(jsonUsage.code, 2);
   assert.equal(jsonUsage.json.code, 'USAGE_ERROR');
   assert.ok(!fs.existsSync(path.join(dir, '.mcp.json')));
@@ -890,11 +792,7 @@ test('setup --install-skill copies SKILL.md and sorted references/*.json to clie
   const pkgRoot = makePkgRoot(dir, { skill: true });
   const envFile = path.join(dir, 'lark.env');
   const skillSource = path.join(pkgRoot, 'skills', 'agent-lark-ui');
-  const expectedFiles = [
-    'SKILL.md',
-    'references/a-schema.json',
-    'references/b-schema.json',
-  ];
+  const expectedFiles = ['SKILL.md', 'references/a-schema.json', 'references/b-schema.json'];
 
   const targets = [
     {
@@ -916,35 +814,17 @@ test('setup --install-skill copies SKILL.md and sorted references/*.json to clie
   for (const entry of targets) {
     const out = path.join(dir, `${entry.client}-mcp.json`);
     const result = await runSetupJson(
-      [
-        '--client',
-        entry.client,
-        '--env-file',
-        envFile,
-        '--out',
-        out,
-        '--install-skill',
-        '--json',
-      ],
+      ['--client', entry.client, '--env-file', envFile, '--out', out, '--install-skill', '--json'],
       setupIo(dir, pkgRoot, { env: entry.env }),
     );
     assert.equal(result.code, 0, `client ${entry.client}`);
     assert.equal(result.json.skill_path, entry.skillDir);
     assert.deepEqual(result.json.skill_files, expectedFiles);
     for (const rel of expectedFiles) {
-      assert.deepEqual(
-        fs.readFileSync(path.join(entry.skillDir, rel)),
-        fs.readFileSync(path.join(skillSource, rel)),
-      );
+      assert.deepEqual(fs.readFileSync(path.join(entry.skillDir, rel)), fs.readFileSync(path.join(skillSource, rel)));
     }
-    assert.equal(
-      fs.statSync(entry.skillDir).mode & 0o777,
-      0o700,
-    );
-    assert.equal(
-      fs.statSync(path.join(entry.skillDir, 'references')).mode & 0o777,
-      0o700,
-    );
+    assert.equal(fs.statSync(entry.skillDir).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(path.join(entry.skillDir, 'references')).mode & 0o777, 0o700);
   }
 });
 
@@ -974,14 +854,8 @@ test('setup --install-skill --skill-dir overrides destination, preserves unrelat
   );
   assert.equal(result.code, 0);
   assert.equal(result.json.skill_path, skillDest);
-  assert.equal(
-    fs.readFileSync(path.join(skillDest, 'unrelated.txt'), 'utf8'),
-    'keep me\n',
-  );
-  assert.equal(
-    fs.readFileSync(path.join(skillDest, 'SKILL.md'), 'utf8'),
-    '# skill sentinel bytes\n',
-  );
+  assert.equal(fs.readFileSync(path.join(skillDest, 'unrelated.txt'), 'utf8'), 'keep me\n');
+  assert.equal(fs.readFileSync(path.join(skillDest, 'SKILL.md'), 'utf8'), '# skill sentinel bytes\n');
 
   // Overwrite package-owned file changed at destination idempotently.
   fs.writeFileSync(path.join(skillDest, 'SKILL.md'), 'stale\n', 'utf8');
@@ -1002,14 +876,8 @@ test('setup --install-skill --skill-dir overrides destination, preserves unrelat
   );
   assert.equal(again.code, 0);
   assert.equal(again.json.status, 'already_configured');
-  assert.equal(
-    fs.readFileSync(path.join(skillDest, 'SKILL.md'), 'utf8'),
-    '# skill sentinel bytes\n',
-  );
-  assert.equal(
-    fs.readFileSync(path.join(skillDest, 'unrelated.txt'), 'utf8'),
-    'keep me\n',
-  );
+  assert.equal(fs.readFileSync(path.join(skillDest, 'SKILL.md'), 'utf8'), '# skill sentinel bytes\n');
+  assert.equal(fs.readFileSync(path.join(skillDest, 'unrelated.txt'), 'utf8'), 'keep me\n');
 });
 
 test('setup --install-skill --dry-run lists planned copies with zero writes/dirs', async (t) => {
@@ -1065,11 +933,7 @@ test('setup --install-skill --dry-run lists planned copies with zero writes/dirs
   assert.equal(jsonDry.json.dry_run, true);
   assert.equal(jsonDry.json.status, 'dry_run');
   assert.equal(jsonDry.json.skill_path, skillDest);
-  assert.deepEqual(jsonDry.json.skill_files, [
-    'SKILL.md',
-    'references/a-schema.json',
-    'references/b-schema.json',
-  ]);
+  assert.deepEqual(jsonDry.json.skill_files, ['SKILL.md', 'references/a-schema.json', 'references/b-schema.json']);
   assert.deepEqual(jsonDry.json.skill_copies, [
     {
       from: 'skills/agent-lark-ui/SKILL.md',
@@ -1096,18 +960,7 @@ test('setup --install-skill fails closed on missing source or unexpected symlink
   const out1 = path.join(dir1, 'out.json');
   const dest1 = path.join(dir1, 'skill-dest');
   const missing = await runSetupJson(
-    [
-      '--client',
-      'claude',
-      '--env-file',
-      envFile1,
-      '--out',
-      out1,
-      '--install-skill',
-      '--skill-dir',
-      dest1,
-      '--json',
-    ],
+    ['--client', 'claude', '--env-file', envFile1, '--out', out1, '--install-skill', '--skill-dir', dest1, '--json'],
     setupIo(dir1, pkgMissing),
   );
   assert.equal(missing.code, 1);
@@ -1119,26 +972,12 @@ test('setup --install-skill fails closed on missing source or unexpected symlink
   const dir2 = tmpDir(t);
   const pkgSymlink = makePkgRoot(dir2, { skill: true });
   const outside = writeFile(dir2, 'outside-secret.json', '{"outside":true}\n');
-  fs.symlinkSync(
-    outside,
-    path.join(pkgSymlink, 'skills', 'agent-lark-ui', 'references', 'evil.json'),
-  );
+  fs.symlinkSync(outside, path.join(pkgSymlink, 'skills', 'agent-lark-ui', 'references', 'evil.json'));
   const envFile2 = path.join(dir2, 'lark.env');
   const out2 = path.join(dir2, 'out.json');
   const dest2 = path.join(dir2, 'skill-dest');
   const symlinkResult = await runSetupJson(
-    [
-      '--client',
-      'claude',
-      '--env-file',
-      envFile2,
-      '--out',
-      out2,
-      '--install-skill',
-      '--skill-dir',
-      dest2,
-      '--json',
-    ],
+    ['--client', 'claude', '--env-file', envFile2, '--out', out2, '--install-skill', '--skill-dir', dest2, '--json'],
     setupIo(dir2, pkgSymlink),
   );
   assert.equal(symlinkResult.code, 1);
@@ -1159,16 +998,7 @@ test('setup install-skill does not run when config step fails closed', async (t)
   );
   const before = fs.statSync(conflictTarget);
   const result = await runSetupJson(
-    [
-      '--client',
-      'claude',
-      '--env-file',
-      envFile,
-      '--install-skill',
-      '--skill-dir',
-      skillDest,
-      '--json',
-    ],
+    ['--client', 'claude', '--env-file', envFile, '--install-skill', '--skill-dir', skillDest, '--json'],
     setupIo(dir, pkgRoot),
   );
   assert.equal(result.code, 1);
@@ -1252,11 +1082,7 @@ test('P2-2: setup --dry-run and actual run fail closed for a symlink --skill-dir
     assert.deepEqual(fs.readdirSync(realDir), []);
   }
   assert.equal(fs.lstatSync(skillLink).isSymbolicLink(), true);
-  assert.deepEqual(fs.readdirSync(dir).sort(), [
-    'pkg',
-    'real-skill-target',
-    'skill-link-target',
-  ]);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['pkg', 'real-skill-target', 'skill-link-target']);
 });
 
 // ── Codex Round 1 P2-3: TOML value syntax completeness ─────────────────────
@@ -1297,23 +1123,14 @@ test('P2-3: codex TOML accepts escaped triple quotes, line continuations, multil
   assert.equal(dry.json.config_changed, true);
   assert.equal(fs.readFileSync(target, 'utf8'), fixture);
 
-  const first = await runSetupJson(
-    ['--client', 'codex', '--env-file', envFile, '--out', target, '--json'],
-    io,
-  );
+  const first = await runSetupJson(['--client', 'codex', '--env-file', envFile, '--out', target, '--json'], io);
   assert.equal(first.code, 0, JSON.stringify(first.json));
   assert.equal(first.json.status, 'configured');
   const content = fs.readFileSync(target, 'utf8');
   assert.ok(content.startsWith(fixture));
-  assert.equal(
-    content.slice(fixture.length),
-    `\n${canonicalBlock(command, envFile)}\n`,
-  );
+  assert.equal(content.slice(fixture.length), `\n${canonicalBlock(command, envFile)}\n`);
 
-  const second = await runSetupJson(
-    ['--client', 'codex', '--env-file', envFile, '--out', target, '--json'],
-    io,
-  );
+  const second = await runSetupJson(['--client', 'codex', '--env-file', envFile, '--out', target, '--json'], io);
   assert.equal(second.code, 0);
   assert.equal(second.json.status, 'already_configured');
 });
@@ -1419,10 +1236,7 @@ test('P2-2: codex TOML accepts valid scalar syntaxes and preserves sibling conte
   assert.equal(dry.code, 0, JSON.stringify(dry.json));
   assert.equal(fs.readFileSync(target, 'utf8'), fixture);
 
-  const live = await runSetupJson(
-    ['--client', 'codex', '--env-file', envFile, '--out', target, '--json'],
-    io,
-  );
+  const live = await runSetupJson(['--client', 'codex', '--env-file', envFile, '--out', target, '--json'], io);
   assert.equal(live.code, 0, JSON.stringify(live.json));
   const content = fs.readFileSync(target, 'utf8');
   assert.ok(content.startsWith(fixture));
@@ -1430,10 +1244,7 @@ test('P2-2: codex TOML accepts valid scalar syntaxes and preserves sibling conte
 });
 
 test('setup module source contains no child_process or process-spawning helpers', () => {
-  const source = fs.readFileSync(
-    new URL('../src/cli-setup.mjs', import.meta.url),
-    'utf8',
-  );
+  const source = fs.readFileSync(new URL('../src/cli-setup.mjs', import.meta.url), 'utf8');
   assert.ok(!/child_process/.test(source));
   assert.ok(!/\bspawn(Sync)?\b/.test(source));
   assert.ok(!/\bexec(File|Sync)?\b/.test(source));

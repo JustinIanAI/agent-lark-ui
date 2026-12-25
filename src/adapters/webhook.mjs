@@ -30,9 +30,7 @@ function defaultSleep(ms) {
 function normalizeMaxRetries(value) {
   if (value === undefined || value === null) return DEFAULT_WEBHOOK_MAX_RETRIES;
   if (!Number.isInteger(value) || value < 0 || value > MAX_WEBHOOK_MAX_RETRIES) {
-    throw new WebhookError(
-      `maxRetries must be an integer between 0 and ${MAX_WEBHOOK_MAX_RETRIES}.`,
-    );
+    throw new WebhookError(`maxRetries must be an integer between 0 and ${MAX_WEBHOOK_MAX_RETRIES}.`);
   }
   return value;
 }
@@ -55,7 +53,7 @@ function isRetryableStatus(status) {
 }
 
 export class WebhookError extends Error {
-  constructor(message, { status, cause } = {}) {
+  constructor(message, { status = undefined, cause = undefined } = {}) {
     super(message, cause ? { cause } : undefined);
     this.name = 'WebhookError';
     this.status = status;
@@ -66,10 +64,12 @@ export class WebhookError extends Error {
  * Clean structured payload for an inbound Feishu/Lark message event.
  *
  * @param {object} params
- * @param {object} params.message Feishu event.message
+ * @param {any} params.message Feishu event.message
  * @param {string} params.senderOpenId
  * @param {string} params.text clean extracted text
- * @param {string} params.receivedAt ISO timestamp
+ * @param {string} [params.receivedAt] ISO timestamp
+ * @param {any[]} [params.attachments]
+ * @param {any} [params.contextHint]
  */
 export function buildIncomingMessagePayload({
   message,
@@ -77,8 +77,9 @@ export function buildIncomingMessagePayload({
   text,
   receivedAt = new Date().toISOString(),
   attachments = [],
-  contextHint,
+  contextHint = undefined,
 }) {
+  /** @type {Record<string, any>} */
   const payload = {
     event_type: 'im.message.receive_v1',
     sender_open_id: senderOpenId ?? '',
@@ -100,16 +101,19 @@ export function buildIncomingMessagePayload({
   return payload;
 }
 
-const ADAPTERS = new Map([
-  [
-    'generic',
-    Object.freeze({
-      name: 'generic',
-      format: (payload) => payload,
-    }),
-  ],
-  ['orca-inbound', Object.freeze({ name: 'orca-inbound', format: formatOrcaInboundPayload })],
-]);
+/** @type {Map<string, { name: string, format: (payload: any, context?: any) => any }>} */
+const ADAPTERS = new Map(
+  /** @type {[string, { name: string, format: (payload: any, context?: any) => any }][]} */ ([
+    [
+      'generic',
+      Object.freeze({
+        name: 'generic',
+        format: (payload) => payload,
+      }),
+    ],
+    ['orca-inbound', Object.freeze({ name: 'orca-inbound', format: formatOrcaInboundPayload })],
+  ]),
+);
 
 /**
  * Resolve a registered webhook adapter by format name.
@@ -120,9 +124,7 @@ const ADAPTERS = new Map([
 export function resolveWebhookAdapter(format = 'generic') {
   const adapter = ADAPTERS.get(format ?? 'generic');
   if (!adapter) {
-    throw new WebhookError(
-      `Unknown webhook format "${format}". Expected one of: ${WEBHOOK_FORMATS.join(', ')}.`,
-    );
+    throw new WebhookError(`Unknown webhook format "${format}". Expected one of: ${WEBHOOK_FORMATS.join(', ')}.`);
   }
   return adapter;
 }
@@ -153,8 +155,8 @@ function secretMatcher(secret) {
   let pattern = '';
   let lastIndex = 0;
   const escapeRe = /%[0-9a-fA-F]{2}/g;
-  let match;
-  while ((match = escapeRe.exec(secret)) !== null) {
+  let match = escapeRe.exec(secret);
+  while (match !== null) {
     pattern += escapeRegExp(secret.slice(lastIndex, match.index));
     for (const ch of match[0]) {
       const lower = ch.toLowerCase();
@@ -162,6 +164,7 @@ function secretMatcher(secret) {
       pattern += lower === upper ? escapeRegExp(ch) : `[${lower}${upper}]`;
     }
     lastIndex = match.index + match[0].length;
+    match = escapeRe.exec(secret);
   }
   pattern += escapeRegExp(secret.slice(lastIndex));
   return new RegExp(pattern, 'g');
@@ -300,8 +303,7 @@ function redactionSecrets(url) {
     for (const segment of parsed.pathname.split('/')) {
       addSeed(segment);
     }
-    const rawPathMatch =
-      /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#]*(\/[^?#]*)?/.exec(rawUrl);
+    const rawPathMatch = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#]*(\/[^?#]*)?/.exec(rawUrl);
     if (rawPathMatch && rawPathMatch[1]) {
       for (const segment of rawPathMatch[1].split('/')) {
         addSeed(segment);
@@ -312,10 +314,7 @@ function redactionSecrets(url) {
     const queryStart = rawUrl.indexOf('?');
     if (queryStart !== -1) {
       const hashIndex = rawUrl.indexOf('#', queryStart);
-      const rawQuery = rawUrl.slice(
-        queryStart + 1,
-        hashIndex === -1 ? undefined : hashIndex,
-      );
+      const rawQuery = rawUrl.slice(queryStart + 1, hashIndex === -1 ? undefined : hashIndex);
       for (const pair of rawQuery.split('&')) {
         if (!pair) continue;
         const eq = pair.indexOf('=');
@@ -374,9 +373,9 @@ function describeFetchError(error, secrets) {
  * @param {number} [params.timeoutMs]
  * @param {number} [params.maxRetries] bounded retries for transient failures (0..5, default 2)
  * @param {number} [params.retryDelayMs] base backoff delay (default 500ms, exponential)
- * @param {(ms: number) => Promise<void> | void} [params.sleep] injectable delay for tests
+ * @param {(ms: number) => Promise<any> | any} [params.sleep] injectable delay for tests
  * @param {string} [params.idempotencyKey] stable key sent as Idempotency-Key on every attempt
- * @param {typeof fetch} [params.fetchImpl]
+ * @param {Function} [params.fetchImpl]
  * @param {object} [params.logger]
  * @param {string} [params.packageRoot] package root for the dynamic User-Agent version
  * @returns {Promise<{status: number, body: string}>}
@@ -396,9 +395,7 @@ export async function forwardWebhook({
   packageRoot,
 }) {
   if (typeof fetchImpl !== 'function') {
-    throw new WebhookError(
-      'No fetch implementation is available (Node.js 22+ required).',
-    );
+    throw new WebhookError('No fetch implementation is available (Node.js 22+ required).');
   }
   if (typeof sleep !== 'function') {
     throw new WebhookError('sleep must be a function.');
@@ -413,8 +410,7 @@ export async function forwardWebhook({
     'content-type': 'application/json',
     'user-agent': `agent-lark-ui/${readPackageVersion({ packageRoot })}`,
   };
-  const normalizedIdempotencyKey =
-    typeof idempotencyKey === 'string' ? idempotencyKey.trim() : '';
+  const normalizedIdempotencyKey = typeof idempotencyKey === 'string' ? idempotencyKey.trim() : '';
   if (normalizedIdempotencyKey !== '') {
     headers['Idempotency-Key'] = normalizedIdempotencyKey;
   }
@@ -441,7 +437,7 @@ export async function forwardWebhook({
         max_retries: retries,
         delay_ms: delayMs,
         elapsed_ms: Date.now() - startedAt,
-        error: sanitizeError(failure, { secrets }),
+        error: sanitizeError(failure, { secrets: /** @type {any} */ (secrets) }),
       });
       await sleep(delayMs);
       continue;
@@ -457,26 +453,18 @@ export async function forwardWebhook({
       }
       // Scrub the complete body BEFORE truncating so a secret crossing the
       // 300-char boundary cannot leak a prefix.
-      const snippet = scrub(String(rawBody), secrets)
-        .replace(/\s+/g, ' ')
-        .slice(0, MAX_ERROR_BODY);
+      const snippet = scrub(String(rawBody), secrets).replace(/\s+/g, ' ').slice(0, MAX_ERROR_BODY);
       const suffix = snippet ? `: ${snippet}` : '';
-      const failure = new WebhookError(
-        `Webhook returned HTTP ${status || 'unknown'}${suffix}`,
-        { status },
-      );
+      const failure = new WebhookError(`Webhook returned HTTP ${status || 'unknown'}${suffix}`, { status });
       if (!isLastAttempt && isRetryableStatus(status)) {
         const delayMs = retryDelayMsFor(baseDelayMs, attempt);
-        logger?.warn?.(
-          'Webhook returned a retryable response; retrying',
-          {
-            attempt: attempt + 1,
-            max_retries: retries,
-            delay_ms: delayMs,
-            http_status: status,
-            elapsed_ms: Date.now() - startedAt,
-          },
-        );
+        logger?.warn?.('Webhook returned a retryable response; retrying', {
+          attempt: attempt + 1,
+          max_retries: retries,
+          delay_ms: delayMs,
+          http_status: status,
+          elapsed_ms: Date.now() - startedAt,
+        });
         await sleep(delayMs);
         continue;
       }

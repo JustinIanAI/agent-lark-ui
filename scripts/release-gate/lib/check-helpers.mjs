@@ -26,12 +26,7 @@ export function listFilesRecursive(dir, base = dir) {
   return out;
 }
 
-export function createStageCollector({
-  id,
-  title,
-  defaultFailureCode,
-  includeCode = false,
-}) {
+export function createStageCollector({ id, title, defaultFailureCode, includeCode = false }) {
   const checks = [];
   const failures = [];
 

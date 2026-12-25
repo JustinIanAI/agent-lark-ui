@@ -33,11 +33,12 @@ function collectStdout() {
   const stream = {
     write(chunk) {
       buf += String(chunk);
-      let idx;
-      while ((idx = buf.indexOf('\n')) !== -1) {
+      let idx = buf.indexOf('\n');
+      while (idx !== -1) {
         const line = buf.slice(0, idx);
         buf = buf.slice(idx + 1);
         if (line.trim()) lines.push(JSON.parse(line));
+        idx = buf.indexOf('\n');
       }
       return true;
     },

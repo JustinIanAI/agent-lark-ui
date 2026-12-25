@@ -41,8 +41,11 @@ test('R2 channel capabilities reject sparse protocols holes and non-string entri
   const invalid = [
     ['all-hole array', new Array(1)],
     ['multi-hole array', new Array(2)],
+    // biome-ignore lint/suspicious/noSparseArray: intentional sparse array test fixture
     ['leading hole', [, 'agent_hitl_v1']],
+    // biome-ignore lint/suspicious/noSparseArray: intentional sparse array test fixture
     ['trailing hole', ['agent_hitl_v1', ,]],
+    // biome-ignore lint/suspicious/noSparseArray: intentional sparse array test fixture
     ['middle hole', ['agent_hitl_v1', , 'orca_hitl_v1']],
     ['dense undefined', ['agent_hitl_v1', undefined]],
     ['number entry', ['agent_hitl_v1', 123]],
@@ -53,7 +56,7 @@ test('R2 channel capabilities reject sparse protocols holes and non-string entri
 
   for (const [label, protocols] of invalid) {
     const definition = makeDefinition();
-    definition.capabilities.protocols = protocols;
+    definition.capabilities.protocols = /** @type {any} */ (protocols);
     assert.throws(
       () => defineChannelAdapter(definition),
       ChannelAdapterError,

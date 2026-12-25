@@ -9,6 +9,7 @@ import {
 import { validateBlocks, renderBlocksToElements } from '../src/blocks.mjs';
 import { DEFAULT_APPROVAL_OPTIONS } from '../src/hitl-protocol.mjs';
 
+/** @returns {Record<string, any>} */
 function baseDefinition() {
   return {
     template_schema_version: '1.0',
@@ -74,6 +75,7 @@ function baseDefinition() {
   };
 }
 
+/** @returns {Record<string, any>} */
 function exampleInput(overrides = {}) {
   return {
     request_id: 'req_release_001',
@@ -108,17 +110,17 @@ test('valid compile produces normalized request, blocks, elements and card', () 
   assert.equal(result.request.source_bot, 'release-bot');
   assert.equal(result.request.kind, 'approval');
   assert.equal(result.request.title, 'Release lark-bridge v1.4.0');
-  assert.equal(
-    result.request.summary,
-    '**lark-bridge v1.4.0**\n\nAdds external template loading.',
-  );
+  assert.equal(result.request.summary, '**lark-bridge v1.4.0**\n\nAdds external template loading.');
   assert.equal(result.request.subject_id, 'release:lark-bridge@v1.4.0');
   assert.equal(result.request.allow_input, false);
   assert.equal(result.request.goal_id, null);
   assert.equal(result.request.item_id, null);
   assert.equal(result.request.urgency, 'normal');
   assert.equal(result.request.expires_at, null);
-  assert.deepEqual(result.request.options, DEFAULT_APPROVAL_OPTIONS.map((o) => ({ ...o })));
+  assert.deepEqual(
+    result.request.options,
+    DEFAULT_APPROVAL_OPTIONS.map((o) => ({ ...o })),
+  );
   assert.deepEqual(result.request.images, []);
   assert.deepEqual(result.request.tables, []);
 
@@ -134,10 +136,7 @@ test('valid compile produces normalized request, blocks, elements and card', () 
   assert.equal(result.card.schema, '2.0');
   assert.equal(result.card.config.width_mode, 'fill');
   assert.equal(result.card.config.update_multi, true);
-  assert.equal(
-    result.card.header.title.content,
-    '[release-readiness · release-bot] Release lark-bridge v1.4.0',
-  );
+  assert.equal(result.card.header.title.content, '[release-readiness · release-bot] Release lark-bridge v1.4.0');
   assert.equal(result.card.header.title.tag, 'plain_text');
   assert.ok(result.card.header.title.content.length <= 200);
   assert.deepEqual(result.card.body.elements, result.elements);
@@ -208,9 +207,7 @@ test('interpolation is single-pass, literal, and handles optional fields and whe
     ];
   });
   const tricky = "{{version}} $& $1 $' $` \\ literal";
-  const result = template.compile(
-    exampleInput({ service: tricky, risks: ['first risk', 'second risk'] }),
-  );
+  const result = template.compile(exampleInput({ service: tricky, risks: ['first risk', 'second risk'] }));
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(result.request.title, `T ${tricky} v1.4.0`);
   assert.equal(result.blocks[0].markdown, `S: ${tricky}`);
@@ -228,7 +225,10 @@ test('interpolation is single-pass, literal, and handles optional fields and whe
   assert.equal(result.request.title.includes('{{version}}'), true);
 
   const noRisks = template.compile(exampleInput());
-  assert.equal(noRisks.blocks.some((block) => block.type === 'callout'), false);
+  assert.equal(
+    noRisks.blocks.some((block) => block.type === 'callout'),
+    false,
+  );
   assert.equal(noRisks.blocks.at(-1).type, 'actions');
 });
 
@@ -251,9 +251,7 @@ test('optional fields, subject rendering, common input fields and alias preceden
       id_template: '  {{service}}  ',
       revision_template: '{{version}}',
     };
-    raw.blocks = [
-      { type: 'summary', markdown: 'A {{notes}} B {{items}}' },
-    ];
+    raw.blocks = [{ type: 'summary', markdown: 'A {{notes}} B {{items}}' }];
   });
   const aliasInput = exampleInput({
     source_agent: 'alias-bot',
@@ -278,9 +276,7 @@ test('optional fields, subject rendering, common input fields and alias preceden
   assert.equal(result.request.subject_revision, 'v1.4.0');
   assert.equal(result.blocks[0].markdown, 'A note B - one\n- two');
 
-  const aliasWinner = template.compile(
-    exampleInput({ source_bot: 'primary-bot', source_agent: 'alias-bot' }),
-  );
+  const aliasWinner = template.compile(exampleInput({ source_bot: 'primary-bot', source_agent: 'alias-bot' }));
   assert.equal(aliasWinner.request.source_bot, 'primary-bot');
 
   const undefinedWinnerInput = exampleInput({ source_agent: 'alias-bot' });
@@ -288,11 +284,12 @@ test('optional fields, subject rendering, common input fields and alias preceden
   const undefinedWinner = template.compile(undefinedWinnerInput);
   assert.equal(undefinedWinner.ok, false);
   assert.equal(undefinedWinner.code, 'MISSING_REQUIRED_EVIDENCE');
-  assert.equal(undefinedWinner.missing.some((m) => m.field === 'source_bot'), true);
-
-  const emptyOptional = template.compile(
-    exampleInput({ notes: '   ', items: [] }),
+  assert.equal(
+    undefinedWinner.missing.some((m) => m.field === 'source_bot'),
+    true,
   );
+
+  const emptyOptional = template.compile(exampleInput({ notes: '   ', items: [] }));
   assert.equal(emptyOptional.ok, true);
   assert.equal(emptyOptional.blocks[0].markdown, 'A  B');
   assert.equal(emptyOptional.request.subject_id, 'lark-bridge');
@@ -343,7 +340,10 @@ test('options align with kind, static options and allow_input pass through proto
     const compiled = template.compile(exampleInput());
     assert.equal(compiled.ok, true, JSON.stringify(compiled));
     assert.equal(compiled.request.kind, kind);
-    assert.deepEqual(compiled.request.options.map((o) => o.id), ['go', 'stop']);
+    assert.deepEqual(
+      compiled.request.options.map((o) => o.id),
+      ['go', 'stop'],
+    );
   }
 });
 
@@ -353,8 +353,14 @@ test('required and optional field validation envelopes are self-healing', () => 
   const nonObject = template.compile(null);
   assert.equal(nonObject.ok, false);
   assert.equal(nonObject.code, 'MISSING_REQUIRED_EVIDENCE');
-  assert.equal(nonObject.missing.some((m) => m.field === 'request_id'), true);
-  assert.equal(nonObject.missing.some((m) => m.field === 'service'), true);
+  assert.equal(
+    nonObject.missing.some((m) => m.field === 'request_id'),
+    true,
+  );
+  assert.equal(
+    nonObject.missing.some((m) => m.field === 'service'),
+    true,
+  );
 
   const missing = template.compile({ request_id: 'req_1', source_bot: 'bot' });
   assert.equal(missing.ok, false);
@@ -362,30 +368,27 @@ test('required and optional field validation envelopes are self-healing', () => 
   const serviceEntry = missing.missing.find((m) => m.field === 'service');
   assert.equal(serviceEntry.why, 'is required');
   assert.equal(serviceEntry.hint, 'Service name, e.g. "lark-bridge".');
-  assert.equal(missing.missing.some((m) => m.field === 'version'), true);
-  assert.equal(missing.missing.some((m) => m.field === 'release_summary'), true);
+  assert.equal(
+    missing.missing.some((m) => m.field === 'version'),
+    true,
+  );
+  assert.equal(
+    missing.missing.some((m) => m.field === 'release_summary'),
+    true,
+  );
 
   const wrongType = template.compile(exampleInput({ service: 123 }));
   assert.equal(wrongType.code, 'MISSING_REQUIRED_EVIDENCE');
-  assert.equal(
-    wrongType.missing.find((m) => m.field === 'service').why,
-    'must be a string',
-  );
+  assert.equal(wrongType.missing.find((m) => m.field === 'service').why, 'must be a string');
 
   const blank = template.compile(exampleInput({ service: '   ' }));
   assert.equal(blank.missing.find((m) => m.field === 'service').why, 'must not be blank');
 
   const tooLong = template.compile(exampleInput({ service: 's'.repeat(101) }));
-  assert.equal(
-    tooLong.missing.find((m) => m.field === 'service').why,
-    'must be at most 100 characters',
-  );
+  assert.equal(tooLong.missing.find((m) => m.field === 'service').why, 'must be at most 100 characters');
 
   const control = template.compile(exampleInput({ service: 'line\nbreak' }));
-  assert.equal(
-    control.missing.find((m) => m.field === 'service').why,
-    'must not contain control characters',
-  );
+  assert.equal(control.missing.find((m) => m.field === 'service').why, 'must not contain control characters');
 
   const optionalType = template.compile(exampleInput({ risks: 'not-array' }));
   assert.equal(optionalType.code, 'INVALID_TEMPLATE_INPUT');
@@ -401,7 +404,10 @@ test('required and optional field validation envelopes are self-healing', () => 
   sparse.risks = new Array(2);
   sparse.risks[0] = 'ok';
   const sparseResult = template.compile(sparse);
-  assert.equal(sparseResult.errors.some((e) => e.code === 'SPARSE_ARRAY' && e.field === 'risks[1]'), true);
+  assert.equal(
+    sparseResult.errors.some((e) => e.code === 'SPARSE_ARRAY' && e.field === 'risks[1]'),
+    true,
+  );
 
   const blankItem = template.compile(exampleInput({ risks: ['  '] }));
   assert.equal(blankItem.errors[0].field, 'risks[0]');
@@ -411,24 +417,21 @@ test('required and optional field validation envelopes are self-healing', () => 
   assert.equal(longItem.errors[0].field, 'risks[0]');
   assert.equal(longItem.errors[0].code, 'INVALID_LENGTH');
 
-  const manyItems = template.compile(
-    exampleInput({ risks: Array.from({ length: 21 }, (_, i) => `risk-${i}`) }),
-  );
+  const manyItems = template.compile(exampleInput({ risks: Array.from({ length: 21 }, (_, i) => `risk-${i}`) }));
   assert.equal(manyItems.errors[0].field, 'risks');
   assert.equal(manyItems.errors[0].code, 'INVALID_LENGTH');
 
-  const twentyItems = template.compile(
-    exampleInput({ risks: Array.from({ length: 20 }, (_, i) => `risk-${i}`) }),
-  );
+  const twentyItems = template.compile(exampleInput({ risks: Array.from({ length: 20 }, (_, i) => `risk-${i}`) }));
   assert.equal(twentyItems.ok, true);
   assert.equal(twentyItems.blocks[1].markdown.split('\n').length, 20);
 
-  const both = template.compile(
-    exampleInput({ service: '', risks: 'bad' }),
-  );
+  const both = template.compile(exampleInput({ service: '', risks: 'bad' }));
   assert.equal(both.code, 'MISSING_REQUIRED_EVIDENCE');
   assert.ok(both.missing.length > 0);
-  assert.equal(both.errors.some((e) => e.field === 'risks'), true);
+  assert.equal(
+    both.errors.some((e) => e.field === 'risks'),
+    true,
+  );
 });
 
 test('required string_list errors and common protocol errors map to structured envelopes', () => {
@@ -449,24 +452,13 @@ test('required string_list errors and common protocol errors map to structured e
   assert.equal(entry.why, 'is required');
 
   const wrong = template.compile(exampleInput({ required_list: 'x' }));
-  assert.equal(
-    wrong.missing.find((m) => m.field === 'required_list').why,
-    'must be an array of strings',
-  );
+  assert.equal(wrong.missing.find((m) => m.field === 'required_list').why, 'must be an array of strings');
 
   const empty = template.compile(exampleInput({ required_list: [] }));
-  assert.equal(
-    empty.missing.find((m) => m.field === 'required_list').why,
-    'must contain at least one item',
-  );
+  assert.equal(empty.missing.find((m) => m.field === 'required_list').why, 'must contain at least one item');
 
-  const tooMany = template.compile(
-    exampleInput({ required_list: Array.from({ length: 21 }, (_, i) => `x${i}`) }),
-  );
-  assert.equal(
-    tooMany.missing.find((m) => m.field === 'required_list').why,
-    'must contain at most 20 items',
-  );
+  const tooMany = template.compile(exampleInput({ required_list: Array.from({ length: 21 }, (_, i) => `x${i}`) }));
+  assert.equal(tooMany.missing.find((m) => m.field === 'required_list').why, 'must contain at most 20 items');
 
   const includingList = (overrides) => exampleInput({ required_list: ['one'], ...overrides });
   const badUrgency = template.compile(includingList({ urgency: 'soon' }));
@@ -476,13 +468,22 @@ test('required string_list errors and common protocol errors map to structured e
   assert.equal(typeof urgencyError.hint, 'string');
 
   const badExpiry = template.compile(includingList({ expires_at: 'tomorrow' }));
-  assert.equal(badExpiry.errors.some((e) => e.field === 'expires_at'), true);
+  assert.equal(
+    badExpiry.errors.some((e) => e.field === 'expires_at'),
+    true,
+  );
 
   const badAllow = template.compile(includingList({ allow_input: 'yes' }));
-  assert.equal(badAllow.errors.some((e) => e.field === 'allow_input'), true);
+  assert.equal(
+    badAllow.errors.some((e) => e.field === 'allow_input'),
+    true,
+  );
 
   const badGoal = template.compile(includingList({ goal_id: '' }));
-  assert.equal(badGoal.errors.some((e) => e.field === 'goal_id'), true);
+  assert.equal(
+    badGoal.errors.some((e) => e.field === 'goal_id'),
+    true,
+  );
 });
 
 test('unknown input keys, forbidden keys and flat-input rules are fail-closed', () => {
@@ -514,8 +515,11 @@ test('unknown input keys, forbidden keys and flat-input rules are fail-closed', 
   const forbidden = template.compile(withForbidden);
   assert.equal(forbidden.ok, false);
   assert.equal(forbidden.code, 'INVALID_TEMPLATE_INPUT');
-  assert.equal(forbidden.errors.some((e) => e.code === 'FORBIDDEN_KEY'), true);
-  assert.equal(({}).polluted, undefined);
+  assert.equal(
+    forbidden.errors.some((e) => e.code === 'FORBIDDEN_KEY'),
+    true,
+  );
+  assert.equal({}.polluted, undefined);
 
   const nested = exampleInput({ risks: ['ok'] });
   const forbiddenNested = exampleInput();
@@ -526,7 +530,10 @@ test('unknown input keys, forbidden keys and flat-input rules are fail-closed', 
     writable: true,
   });
   const nestedForbidden = template.compile(forbiddenNested);
-  assert.equal(nestedForbidden.errors.some((e) => e.code === 'FORBIDDEN_KEY'), true);
+  assert.equal(
+    nestedForbidden.errors.some((e) => e.code === 'FORBIDDEN_KEY'),
+    true,
+  );
   assert.equal(nested.code, undefined);
 });
 
@@ -538,9 +545,7 @@ test('pre-join budgets, amplification controls and post-scrub growth fail closed
     raw.summary_template = '{{release_summary}}';
     raw.title_template = 'Title {{service}}';
     raw.subject = { id_template: '{{service}}' };
-    raw.blocks = [
-      { type: 'summary', markdown: '{{release_summary}}' },
-    ];
+    raw.blocks = [{ type: 'summary', markdown: '{{release_summary}}' }];
     raw.minimal_example.service = 'svc';
   });
 
@@ -570,9 +575,7 @@ test('pre-join budgets, amplification controls and post-scrub growth fail closed
     raw.summary_template = 'x{{release_summary}}';
     raw.blocks = [{ type: 'summary', markdown: 'Body' }];
   });
-  const summaryOver = summaryTemplate.compile(
-    exampleInput({ release_summary: 's'.repeat(4000) }),
-  );
+  const summaryOver = summaryTemplate.compile(exampleInput({ release_summary: 's'.repeat(4000) }));
   assert.equal(summaryOver.code, 'INVALID_TEMPLATE_INPUT');
   assert.equal(summaryOver.errors[0].field, 'summary_template');
   assert.equal(summaryOver.errors[0].code, 'INVALID_LENGTH');
@@ -584,13 +587,9 @@ test('pre-join budgets, amplification controls and post-scrub growth fail closed
     raw.title_template = 'Fixed title';
     raw.summary_template = '{{release_summary}}';
     raw.subject = {};
-    raw.blocks = [
-      { type: 'summary', when_field: 'service', markdown: '{{service}}' },
-    ];
+    raw.blocks = [{ type: 'summary', when_field: 'service', markdown: '{{service}}' }];
   });
-  const markdownOver = markdownTemplate.compile(
-    exampleInput({ service: 's'.repeat(20001) }),
-  );
+  const markdownOver = markdownTemplate.compile(exampleInput({ service: 's'.repeat(20001) }));
   assert.equal(markdownOver.ok, false);
   // Input string max_length 20000 rejects at input validation first; use list amplification.
   assert.equal(markdownOver.code, 'INVALID_TEMPLATE_INPUT');
@@ -600,9 +599,7 @@ test('pre-join budgets, amplification controls and post-scrub growth fail closed
     raw.title_template = 'Fixed title';
     raw.summary_template = '{{release_summary}}';
     raw.subject = {};
-    raw.blocks = [
-      { type: 'summary', when_field: 'risks', markdown: '{{risks}}' },
-    ];
+    raw.blocks = [{ type: 'summary', when_field: 'risks', markdown: '{{risks}}' }];
   });
   const listOver = listMarkdownTemplate.compile(
     exampleInput({ risks: Array.from({ length: 20 }, () => 'r'.repeat(2000)) }),
@@ -624,9 +621,7 @@ test('pre-join budgets, amplification controls and post-scrub growth fail closed
     ];
     raw.minimal_example.service = 'x';
   });
-  const repeated = repeatedTemplate.compile(
-    exampleInput({ service: 's'.repeat(2000) }),
-  );
+  const repeated = repeatedTemplate.compile(exampleInput({ service: 's'.repeat(2000) }));
   assert.equal(repeated.code, 'INVALID_TEMPLATE_INPUT');
   assert.equal(repeated.errors[0].field, 'blocks[0].markdown');
   assert.equal(repeated.errors[0].code, 'INVALID_LENGTH');
@@ -637,13 +632,9 @@ test('pre-join budgets, amplification controls and post-scrub growth fail closed
     raw.title_template = 'Fixed title';
     raw.summary_template = '{{release_summary}}';
     raw.subject = {};
-    raw.blocks = [
-      { type: 'callout', title: '{{service}}', markdown: 'Body' },
-    ];
+    raw.blocks = [{ type: 'callout', title: '{{service}}', markdown: 'Body' }];
   });
-  const blockTitleOver = blockTitleTemplate.compile(
-    exampleInput({ service: 's'.repeat(201) }),
-  );
+  const blockTitleOver = blockTitleTemplate.compile(exampleInput({ service: 's'.repeat(201) }));
   assert.equal(blockTitleOver.errors[0].field, 'blocks[0].title');
   assert.equal(blockTitleOver.errors[0].code, 'INVALID_LENGTH');
 
@@ -652,9 +643,7 @@ test('pre-join budgets, amplification controls and post-scrub growth fail closed
     raw.title_template = 'Fixed title';
     raw.summary_template = '{{release_summary}}';
     raw.subject = {};
-    raw.blocks = [
-      { type: 'image', img_key: 'img_x', alt: '{{service}}' },
-    ];
+    raw.blocks = [{ type: 'image', img_key: 'img_x', alt: '{{service}}' }];
   });
   const altOver = altTemplate.compile(exampleInput({ service: 's'.repeat(201) }));
   assert.equal(altOver.errors[0].field, 'blocks[0].alt');
@@ -671,9 +660,7 @@ test('pre-join budgets, amplification controls and post-scrub growth fail closed
       markdown: 'z'.repeat(9000),
     }));
   });
-  const cumulative = cumulativeTemplate.compile(
-    exampleInput({ risks: ['render'] }),
-  );
+  const cumulative = cumulativeTemplate.compile(exampleInput({ risks: ['render'] }));
   assert.equal(cumulative.code, 'INVALID_TEMPLATE_INPUT');
   assert.equal(cumulative.errors[0].code, 'INVALID_LENGTH');
   assert.ok(cumulative.errors[0].field.startsWith('blocks['));
@@ -689,10 +676,7 @@ test('pre-join budgets, amplification controls and post-scrub growth fail closed
     raw.blocks = [{ type: 'summary', markdown: 'Body' }];
     raw.minimal_example.service = 'x';
   });
-  const growth = growthTemplate.compile(
-    { ...exampleInput(), service: 'I' },
-    { secrets: [secret] },
-  );
+  const growth = growthTemplate.compile({ ...exampleInput(), service: 'I' }, { secrets: [secret] });
   assert.equal(growth.ok, false);
   assert.equal(growth.code, 'INVALID_TEMPLATE_INPUT');
   assert.equal(growth.errors[0].field, 'title_template');
@@ -785,17 +769,13 @@ test('compiled output blank/control failures and block bounds are structured', (
     raw.summary_template = '{{release_summary}}';
     raw.blocks = [{ type: 'summary', markdown: '{{release_summary}}' }];
   });
-  const withCrlf = multilineTemplate.compile(
-    exampleInput({ release_summary: 'line1\r\nline2\rline3\tend' }),
-  );
+  const withCrlf = multilineTemplate.compile(exampleInput({ release_summary: 'line1\r\nline2\rline3\tend' }));
   assert.equal(withCrlf.ok, true, JSON.stringify(withCrlf));
   assert.equal(withCrlf.request.summary, 'line1\nline2\nline3\tend');
   assert.equal(withCrlf.blocks[0].markdown, 'line1\nline2\nline3\tend');
 
   for (const badControl of ['\u0000', '\u0008', '\u000b', '\u000c', '\u001f', '\u007f', '\u009f']) {
-    const result = multilineTemplate.compile(
-      exampleInput({ release_summary: `ok${badControl}bad` }),
-    );
+    const result = multilineTemplate.compile(exampleInput({ release_summary: `ok${badControl}bad` }));
     assert.equal(result.ok, false);
     assert.equal(result.code, 'INVALID_TEMPLATE_INPUT');
     assert.equal(result.errors[0].field, 'release_summary');
@@ -804,15 +784,10 @@ test('compiled output blank/control failures and block bounds are structured', (
   }
 
   for (const badControl of ['\t', '\n', '\r', '\u0000', '\u007f']) {
-    const result = makeTemplate().compile(
-      exampleInput({ service: `svc${badControl}x` }),
-    );
+    const result = makeTemplate().compile(exampleInput({ service: `svc${badControl}x` }));
     assert.equal(result.ok, false);
     assert.equal(result.code, 'MISSING_REQUIRED_EVIDENCE');
-    assert.equal(
-      JSON.stringify(result).includes(badControl),
-      false,
-    );
+    assert.equal(JSON.stringify(result).includes(badControl), false);
   }
 });
 
@@ -825,7 +800,10 @@ test('configured secrets and built-in patterns are scrubbed everywhere on compil
   const clean = template.compile(exampleInput());
   const unrelated = template.compile(exampleInput(), { secrets: ['UNRELATED_SECRET_XYZ'] });
   assert.deepEqual(JSON.parse(JSON.stringify(unrelated)), JSON.parse(JSON.stringify(clean)));
-  assert.deepEqual(JSON.parse(JSON.stringify(template.compile(exampleInput(), { secrets: [] }))), JSON.parse(JSON.stringify(clean)));
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(template.compile(exampleInput(), { secrets: [] }))),
+    JSON.parse(JSON.stringify(clean)),
+  );
 
   const secrets = [secret];
   const input = exampleInput({
@@ -846,17 +824,11 @@ test('configured secrets and built-in patterns are scrubbed everywhere on compil
   assert.equal(Array.isArray(secrets), true);
   assert.deepEqual(secrets, [secret]);
 
-  const failing = template.compile(
-    exampleInput({ service: `x ${secret}`, version: 'v1\nbad' }),
-    { secrets },
-  );
+  const failing = template.compile(exampleInput({ service: `x ${secret}`, version: 'v1\nbad' }), { secrets });
   assert.equal(failing.ok, false);
   assert.equal(JSON.stringify(failing).includes(secret), false);
 
-  const redactedOnly = template.compile(
-    exampleInput({ service: secret, risks: [secret] }),
-    { secrets: [secret] },
-  );
+  const redactedOnly = template.compile(exampleInput({ service: secret, risks: [secret] }), { secrets: [secret] });
   assert.equal(redactedOnly.ok, true, JSON.stringify(redactedOnly));
   assert.equal(JSON.stringify(redactedOnly).includes(secret), false);
 });
@@ -869,24 +841,13 @@ test('getSchema generates draft 2020-12 schema, preserves literals and is mutati
   const schema = template.getSchema();
   assert.equal(schema.template, 'release-readiness');
   assert.equal(schema.schema_version, '1.0');
-  assert.equal(
-    schema.json_schema.$schema,
-    'https://json-schema.org/draft/2020-12/schema',
-  );
+  assert.equal(schema.json_schema.$schema, 'https://json-schema.org/draft/2020-12/schema');
   assert.equal(schema.json_schema.title, 'agent-lark-ui release-readiness external template input');
   assert.equal(schema.json_schema.description, 'Release readiness schema description.');
   assert.equal(schema.json_schema.type, 'object');
   assert.equal(schema.json_schema.additionalProperties, false);
-  assert.deepEqual(schema.json_schema.required, [
-    'request_id',
-    'service',
-    'version',
-    'release_summary',
-  ]);
-  assert.deepEqual(schema.json_schema.anyOf, [
-    { required: ['source_bot'] },
-    { required: ['source_agent'] },
-  ]);
+  assert.deepEqual(schema.json_schema.required, ['request_id', 'service', 'version', 'release_summary']);
+  assert.deepEqual(schema.json_schema.anyOf, [{ required: ['source_bot'] }, { required: ['source_agent'] }]);
   const props = schema.json_schema.properties;
   assert.equal(props.request_id.pattern, '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$');
   assert.equal(props.source_bot.maxLength, 64);
@@ -920,23 +881,14 @@ test('getSchema generates draft 2020-12 schema, preserves literals and is mutati
 
   const secret = 'lark-bridge';
   const scrubbed = template.getSchema({ secrets: [secret] });
-  assert.equal(
-    scrubbed.json_schema.$schema,
-    'https://json-schema.org/draft/2020-12/schema',
-  );
+  assert.equal(scrubbed.json_schema.$schema, 'https://json-schema.org/draft/2020-12/schema');
   assert.equal(JSON.stringify(scrubbed).includes(secret), false);
   assert.equal(scrubbed.minimal_example.service.includes('[REDACTED]'), true);
   assert.equal(template.compile(scrubbed.minimal_example, { secrets: [secret] }).ok, true);
 
   const cleanSchema = template.getSchema({ secrets: [] });
-  assert.equal(
-    cleanSchema.json_schema.$schema,
-    'https://json-schema.org/draft/2020-12/schema',
-  );
-  assert.deepEqual(
-    template.compile(cleanSchema.minimal_example).request,
-    compiled.request,
-  );
+  assert.equal(cleanSchema.json_schema.$schema, 'https://json-schema.org/draft/2020-12/schema');
+  assert.deepEqual(template.compile(cleanSchema.minimal_example).request, compiled.request);
 });
 
 test('input, definition, secrets and compiled outputs are not mutated', () => {
@@ -957,7 +909,6 @@ test('input, definition, secrets and compiled outputs are not mutated', () => {
   assert.equal(Object.isFrozen(validated.definition.minimal_example), true);
   assert.equal(Object.isFrozen(template.getSchema()), false);
 });
-
 
 test('string_list omitted max_length defaults to 200 in validation and schema; explicit 2000 accepted', () => {
   const defaultList = makeTemplate((raw) => {

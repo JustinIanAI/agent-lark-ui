@@ -10,20 +10,9 @@
 import { isPlainObject } from '../internal/utils.mjs';
 import { deliverReply } from '../reply-delivery.mjs';
 import { sendDecisionRequest } from '../decision-delivery.mjs';
-import {
-  addMessageReaction,
-  completeMessageReaction,
-  removeMessageReaction,
-} from '../reactions.mjs';
-import {
-  normalizeSecrets,
-  scrubConfiguredSecrets,
-} from '../secret-scrub.mjs';
-import {
-  CHANNEL_INTERFACE_VERSION,
-  ChannelAdapterError,
-  defineChannelAdapter,
-} from './contract.mjs';
+import { addMessageReaction, completeMessageReaction, removeMessageReaction } from '../reactions.mjs';
+import { normalizeSecrets, scrubConfiguredSecrets } from '../secret-scrub.mjs';
+import { CHANNEL_INTERFACE_VERSION, ChannelAdapterError, defineChannelAdapter } from './contract.mjs';
 
 function fail(message) {
   throw new ChannelAdapterError(message);
@@ -82,9 +71,9 @@ function assertAllowedKeys(value, allowed, method) {
  * @param {object} [options]
  * @param {object} [options.client] Feishu SDK client (`im.message.*`)
  * @param {string|string[]} [options.secrets] Values scrubbed from error text
- * @param {{appSecret?: string}} [options.config] Optional config for scrubbing
+ * @param {{appSecret?: string, webhookUrl?: string}} [options.config] Optional config for scrubbing
  */
-export function createFeishuChannel({ client, secrets = [], config } = {}) {
+export function createFeishuChannel({ client = undefined, secrets = [], config = undefined } = {}) {
   if (typeof client !== 'object' || client === null) {
     fail('Feishu channel requires an SDK client object.');
   }
@@ -97,11 +86,7 @@ export function createFeishuChannel({ client, secrets = [], config } = {}) {
   const scrub = (value) => scrubConfiguredSecrets(value, secretList);
   const scrubDeep = (value) => scrubValue(value, scrub);
   const wrapLogger = (logger) => {
-    if (
-      !logger ||
-      typeof logger !== 'object' ||
-      typeof logger.warn !== 'function'
-    ) {
+    if (!logger || typeof logger !== 'object' || typeof logger.warn !== 'function') {
       return logger;
     }
     return {
@@ -112,17 +97,12 @@ export function createFeishuChannel({ client, secrets = [], config } = {}) {
   };
   const wrapActionError = (action, error) => {
     const detail = error instanceof Error ? error.message : String(error);
-    return new ChannelAdapterError(
-      scrub(`Feishu ${action} failed: ${detail}`),
-    );
+    return new ChannelAdapterError(scrub(`Feishu ${action} failed: ${detail}`));
   };
   const rejectResponse = (action, response) => {
-    const code =
-      response && typeof response.code === 'number' ? response.code : 'unknown';
+    const code = response && typeof response.code === 'number' ? response.code : 'unknown';
     const message = scrub(response?.msg ?? 'unknown error');
-    return new ChannelAdapterError(
-      `Feishu ${action} API rejected request: code=${code} msg=${message}`,
-    );
+    return new ChannelAdapterError(`Feishu ${action} API rejected request: code=${code} msg=${message}`);
   };
 
   const sendCard = async (options) => {
@@ -149,17 +129,12 @@ export function createFeishuChannel({ client, secrets = [], config } = {}) {
     } catch (error) {
       throw wrapActionError('sendCard', error);
     }
-    if (
-      !response ||
-      (typeof response.code === 'number' && response.code !== 0)
-    ) {
+    if (!response || (typeof response.code === 'number' && response.code !== 0)) {
       throw rejectResponse('sendCard', response);
     }
     const messageId = response?.data?.message_id;
     if (typeof messageId !== 'string' || messageId === '') {
-      throw new ChannelAdapterError(
-        'Feishu sendCard API accepted the request but returned no message_id.',
-      );
+      throw new ChannelAdapterError('Feishu sendCard API accepted the request but returned no message_id.');
     }
     return { ok: true, channel: 'feishu', message_id: messageId };
   };
@@ -184,10 +159,7 @@ export function createFeishuChannel({ client, secrets = [], config } = {}) {
     } catch (error) {
       throw wrapActionError('patchCard', error);
     }
-    if (
-      !response ||
-      (typeof response.code === 'number' && response.code !== 0)
-    ) {
+    if (!response || (typeof response.code === 'number' && response.code !== 0)) {
       throw rejectResponse('patchCard', response);
     }
     return { ok: true, channel: 'feishu', message_id: messageId };
@@ -260,9 +232,7 @@ export function createFeishuChannel({ client, secrets = [], config } = {}) {
       throw wrapActionError('sendDecisionCard', error);
     }
     if (!result || typeof result !== 'object') {
-      throw new ChannelAdapterError(
-        'Feishu sendDecisionCard returned no result.',
-      );
+      throw new ChannelAdapterError('Feishu sendDecisionCard returned no result.');
     }
     return scrubDeep(result);
   };
@@ -271,28 +241,10 @@ export function createFeishuChannel({ client, secrets = [], config } = {}) {
     assertOptionsObject(options, 'reply');
     assertAllowedKeys(
       options,
-      [
-        'target',
-        'text',
-        'format',
-        'title',
-        'headerTemplate',
-        'intent',
-        'maxChars',
-        'logger',
-      ],
+      ['target', 'text', 'format', 'title', 'headerTemplate', 'intent', 'maxChars', 'logger'],
       'reply',
     );
-    const {
-      target,
-      text,
-      format = 'text',
-      title,
-      headerTemplate,
-      intent,
-      maxChars,
-      logger,
-    } = options;
+    const { target, text, format = 'text', title, headerTemplate, intent, maxChars, logger } = options;
     try {
       const result = await deliverReply({
         client,
@@ -340,9 +292,7 @@ export function createFeishuChannel({ client, secrets = [], config } = {}) {
     try {
       const result = await completeMessageReaction(client, {
         ...options,
-        ...(wrappedLogger !== undefined
-          ? { logger: wrappedLogger }
-          : {}),
+        ...(wrappedLogger !== undefined ? { logger: wrappedLogger } : {}),
       });
       return scrubDeep(result);
     } catch (error) {

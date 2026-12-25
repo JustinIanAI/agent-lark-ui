@@ -11,10 +11,7 @@ export async function loadSdk() {
   try {
     return await import(SDK_PACKAGE);
   } catch (error) {
-    throw new Error(
-      `Cannot load ${SDK_PACKAGE}. Run "npm install" first.`,
-      { cause: error },
-    );
+    throw new Error(`Cannot load ${SDK_PACKAGE}. Run "npm install" first.`, { cause: error });
   }
 }
 
@@ -67,9 +64,7 @@ const HTTP_INSTANCE_NO_BODY_METHODS = ['get', 'delete', 'head', 'options'];
 const HTTP_INSTANCE_BODY_METHODS = ['post', 'put', 'patch'];
 
 function resolveApiTimeoutMs(value) {
-  return Number.isSafeInteger(value) && value > 0
-    ? value
-    : DEFAULT_FEISHU_API_TIMEOUT_MS;
+  return Number.isSafeInteger(value) && value > 0 ? value : DEFAULT_FEISHU_API_TIMEOUT_MS;
 }
 
 /**
@@ -81,10 +76,7 @@ function resolveApiTimeoutMs(value) {
  * @param {number} [timeoutMs]
  * @returns {object}
  */
-export function createTimeoutHttpInstance(
-  baseHttpInstance,
-  timeoutMs = DEFAULT_FEISHU_API_TIMEOUT_MS,
-) {
+export function createTimeoutHttpInstance(baseHttpInstance, timeoutMs = DEFAULT_FEISHU_API_TIMEOUT_MS) {
   const effectiveTimeout = resolveApiTimeoutMs(timeoutMs);
   const withTimeout = (opts) => {
     if (opts && typeof opts === 'object') {
@@ -101,14 +93,12 @@ export function createTimeoutHttpInstance(
   }
   for (const method of HTTP_INSTANCE_NO_BODY_METHODS) {
     if (typeof baseHttpInstance?.[method] === 'function') {
-      adapter[method] = (url, opts) =>
-        baseHttpInstance[method](url, withTimeout(opts));
+      adapter[method] = (url, opts) => baseHttpInstance[method](url, withTimeout(opts));
     }
   }
   for (const method of HTTP_INSTANCE_BODY_METHODS) {
     if (typeof baseHttpInstance?.[method] === 'function') {
-      adapter[method] = (url, data, opts) =>
-        baseHttpInstance[method](url, data, withTimeout(opts));
+      adapter[method] = (url, data, opts) => baseHttpInstance[method](url, data, withTimeout(opts));
     }
   }
   return adapter;
@@ -134,10 +124,7 @@ export function createFeishuClient(sdk, config) {
     (typeof baseHttp === 'object' || typeof baseHttp === 'function') &&
     typeof baseHttp.request === 'function'
   ) {
-    options.httpInstance = createTimeoutHttpInstance(
-      baseHttp,
-      config?.feishuApiTimeoutMs,
-    );
+    options.httpInstance = createTimeoutHttpInstance(baseHttp, config?.feishuApiTimeoutMs);
   }
   return new sdk.Client(options);
 }

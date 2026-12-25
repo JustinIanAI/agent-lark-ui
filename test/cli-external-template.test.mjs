@@ -6,16 +6,9 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import {
-  main,
-  parseDecisionSendArgs,
-  UsageError,
-} from '../src/decision-send-cli.mjs';
+import { main, parseDecisionSendArgs, UsageError } from '../src/decision-send-cli.mjs';
 
-const ROOT = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '..',
-);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN = path.join(ROOT, 'bin', 'agent-lark-send.mjs');
 
 function runCli(args, env = {}, cwd = ROOT) {
@@ -197,14 +190,7 @@ test('--list-templates loads explicit external file and dir and prints sorted de
     description: 'Alpha external template.',
   });
 
-  const result = runCli([
-    '--list-templates',
-    '--template-file',
-    file,
-    '--templates-dir',
-    templatesDir,
-    '--json',
-  ]);
+  const result = runCli(['--list-templates', '--template-file', file, '--templates-dir', templatesDir, '--json']);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, '');
   assert.equal(result.stdout.endsWith('\n'), true);
@@ -228,14 +214,13 @@ test('--list-templates loads explicit external file and dir and prints sorted de
   assert.equal(pr.source, 'builtin');
 
   const direct = captureIo({});
-  const code = await main([
-    '--list-templates',
-    '--template-file',
-    file,
-  ], direct);
+  const code = await main(['--list-templates', '--template-file', file], direct);
   assert.equal(code, 0);
   const directPayload = JSON.parse(direct.out);
-  assert.equal(directPayload.templates.some((entry) => entry.name === 'release-readiness'), true);
+  assert.equal(
+    directPayload.templates.some((entry) => entry.name === 'release-readiness'),
+    true,
+  );
 });
 
 test('env AGENT_LARK_TEMPLATES_DIR loads when no explicit flag and is ignored by explicit flags', (t) => {
@@ -251,20 +236,28 @@ test('env AGENT_LARK_TEMPLATES_DIR loads when no explicit flag and is ignored by
   });
   assert.equal(result.status, 0, result.stderr);
   const payload = JSON.parse(result.stdout);
-  assert.equal(payload.templates.some((entry) => entry.name === 'env-template'), true);
+  assert.equal(
+    payload.templates.some((entry) => entry.name === 'env-template'),
+    true,
+  );
 
   const explicitFile = writeDefinition(path.join(dir, 'explicit.json'), {
     template: 'explicit-template',
     description: 'Loaded from explicit file.',
   });
-  const override = runCli(
-    ['--list-templates', '--template-file', explicitFile],
-    { AGENT_LARK_TEMPLATES_DIR: path.join(dir, 'missing-env-dir') },
-  );
+  const override = runCli(['--list-templates', '--template-file', explicitFile], {
+    AGENT_LARK_TEMPLATES_DIR: path.join(dir, 'missing-env-dir'),
+  });
   assert.equal(override.status, 0, override.stderr);
   const overridePayload = JSON.parse(override.stdout);
-  assert.equal(overridePayload.templates.some((entry) => entry.name === 'explicit-template'), true);
-  assert.equal(overridePayload.templates.some((entry) => entry.name === 'env-template'), false);
+  assert.equal(
+    overridePayload.templates.some((entry) => entry.name === 'explicit-template'),
+    true,
+  );
+  assert.equal(
+    overridePayload.templates.some((entry) => entry.name === 'env-template'),
+    false,
+  );
 });
 
 test('external --schema, unknown templates, dry-run compile and JSON output work', async (t) => {
@@ -272,13 +265,7 @@ test('external --schema, unknown templates, dry-run compile and JSON output work
   const file = writeDefinition(path.join(dir, 'release.json'));
   const requestFile = writeRequest(path.join(dir, 'request.json'));
 
-  const schemaResult = runCli([
-    '--template',
-    'release-readiness',
-    '--schema',
-    '--template-file',
-    file,
-  ]);
+  const schemaResult = runCli(['--template', 'release-readiness', '--schema', '--template-file', file]);
   assert.equal(schemaResult.status, 0, schemaResult.stderr);
   assert.equal(schemaResult.stderr, '');
   const schema = JSON.parse(schemaResult.stdout);
@@ -287,21 +274,12 @@ test('external --schema, unknown templates, dry-run compile and JSON output work
   assert.equal(schema.json_schema.$schema, 'https://json-schema.org/draft/2020-12/schema');
   assert.equal(schema.minimal_example.request_id, 'req_cli_example_001');
 
-  const unknown = runCli([
-    '--template',
-    'missing-template',
-    '--schema',
-    '--template-file',
-    file,
-  ]);
+  const unknown = runCli(['--template', 'missing-template', '--schema', '--template-file', file]);
   assert.equal(unknown.status, 2);
   const unknownPayload = JSON.parse(unknown.stdout);
   assert.equal(unknownPayload.code, 'UNKNOWN_TEMPLATE');
   assert.equal(unknownPayload.available_templates.includes('release-readiness'), true);
-  assert.deepEqual(
-    unknownPayload.available_templates,
-    [...unknownPayload.available_templates].sort(),
-  );
+  assert.deepEqual(unknownPayload.available_templates, [...unknownPayload.available_templates].sort());
 
   const dryRun = runCli([
     '--template',
@@ -326,16 +304,10 @@ test('external --schema, unknown templates, dry-run compile and JSON output work
   assert.equal(compiled.card.body.elements.length > 0, true);
 
   const direct = captureIo({});
-  const code = await main([
-    '--template',
-    'release-readiness',
-    '--request',
-    requestFile,
-    '--dry-run',
-    '--json',
-    '--template-file',
-    file,
-  ], direct);
+  const code = await main(
+    ['--template', 'release-readiness', '--request', requestFile, '--dry-run', '--json', '--template-file', file],
+    direct,
+  );
   assert.equal(code, 0);
   assert.equal(JSON.parse(direct.out).ok, true);
 });
@@ -350,7 +322,15 @@ test('loader failure in template modes returns compact JSON, scrubbed stderr and
   for (const args of [
     ['--list-templates', '--template-file', badFile],
     ['--template', 'release-readiness', '--schema', '--template-file', badFile],
-    ['--template', 'release-readiness', '--request', path.join(dir, 'req.json'), '--dry-run', '--template-file', badFile],
+    [
+      '--template',
+      'release-readiness',
+      '--request',
+      path.join(dir, 'req.json'),
+      '--dry-run',
+      '--template-file',
+      badFile,
+    ],
   ]) {
     const direct = captureIo(env);
     const code = await main(args, direct);
@@ -400,19 +380,15 @@ test('env AGENT_LARK_TEMPLATES_DIR is ignored in non-template modes', (t) => {
       summary: 'Raw request summary',
     }),
   );
-  const result = runCli(
-    ['--request', rawRequest, '--dry-run', '--json'],
-    { AGENT_LARK_TEMPLATES_DIR: path.join(dir, 'missing-env-dir') },
-  );
+  const result = runCli(['--request', rawRequest, '--dry-run', '--json'], {
+    AGENT_LARK_TEMPLATES_DIR: path.join(dir, 'missing-env-dir'),
+  });
   assert.equal(result.status, 0, result.stderr);
   const payload = JSON.parse(result.stdout);
   assert.equal(payload.ok, true);
   assert.equal(payload.template, undefined);
 
-  const blocks = runCli(
-    ['--blocks-schema'],
-    { AGENT_LARK_TEMPLATES_DIR: path.join(dir, 'missing-env-dir') },
-  );
+  const blocks = runCli(['--blocks-schema'], { AGENT_LARK_TEMPLATES_DIR: path.join(dir, 'missing-env-dir') });
   assert.equal(blocks.status, 0, blocks.stderr);
 });
 
@@ -469,7 +445,6 @@ test('two loads of the same directory produce deterministic template descriptors
   assert.equal(first.stdout, second.stdout);
 });
 
-
 test('relative ./ loader paths work for flags and env while .. stays rejected', (t) => {
   const dir = tmpDir(t);
   writeDefinition(path.join(dir, 't.json'));
@@ -492,22 +467,14 @@ test('relative ./ loader paths work for flags and env while .. stays rejected', 
     true,
   );
 
-  const envRes = runCli(
-    ['--list-templates', '--json'],
-    { AGENT_LARK_TEMPLATES_DIR: './templates' },
-    dir,
-  );
+  const envRes = runCli(['--list-templates', '--json'], { AGENT_LARK_TEMPLATES_DIR: './templates' }, dir);
   assert.equal(envRes.status, 0, envRes.stderr);
   assert.equal(
     JSON.parse(envRes.stdout).templates.some((entry) => entry.name === 'rel-template'),
     true,
   );
 
-  const trav = runCli(
-    ['--list-templates', '--template-file', './templates/../t.json', '--json'],
-    {},
-    dir,
-  );
+  const trav = runCli(['--list-templates', '--template-file', './templates/../t.json', '--json'], {}, dir);
   assert.equal(trav.status, 2);
   assert.equal(JSON.parse(trav.stdout).code, 'TEMPLATE_PATH_UNSAFE');
 });

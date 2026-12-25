@@ -68,10 +68,7 @@ export function registerComposerAdapter(adapter) {
     );
   }
   if (adapterRegistry.has(adapter.name)) {
-    throw new ComposerError(
-      'DUPLICATE_COMPOSER_ADAPTER',
-      `composer adapter "${adapter.name}" is already registered`,
-    );
+    throw new ComposerError('DUPLICATE_COMPOSER_ADAPTER', `composer adapter "${adapter.name}" is already registered`);
   }
   adapterRegistry.set(adapter.name, adapter);
   return { name: adapter.name };
@@ -151,10 +148,7 @@ function normalizeTimeoutMs(timeoutMs) {
  */
 function validateLayoutHint(layoutHint) {
   if (typeof layoutHint !== 'string' || !LAYOUT_HINTS.includes(layoutHint)) {
-    throw new ComposerError(
-      'INVALID_LAYOUT_HINT',
-      `layout_hint must be one of ${LAYOUT_HINTS.join(' | ')}`,
-    );
+    throw new ComposerError('INVALID_LAYOUT_HINT', `layout_hint must be one of ${LAYOUT_HINTS.join(' | ')}`);
   }
   return layoutHint;
 }
@@ -171,9 +165,7 @@ function validateLayoutHint(layoutHint) {
  * @returns {object[]}
  */
 function filterBlocksByAllowlist(blocks, profile) {
-  const allowed = Array.isArray(profile?.allowed_block_types)
-    ? profile.allowed_block_types
-    : null;
+  const allowed = Array.isArray(profile?.allowed_block_types) ? profile.allowed_block_types : null;
   if (allowed === null) return blocks;
   return blocks.filter((block) => allowed.includes(block.type));
 }
@@ -238,9 +230,7 @@ function adapterOutputIsValid(blocks, profile) {
   if (!Array.isArray(blocks) || blocks.length === 0) return false;
   const validation = validateBlocks(blocks);
   if (!validation.ok) return false;
-  const allowed = Array.isArray(profile?.allowed_block_types)
-    ? profile.allowed_block_types
-    : [];
+  const allowed = Array.isArray(profile?.allowed_block_types) ? profile.allowed_block_types : [];
   return blocks.every((block) => allowed.includes(block.type));
 }
 
@@ -253,7 +243,7 @@ function adapterOutputIsValid(blocks, profile) {
  * @returns {{blocks: object[], warnings: object[], source: 'core'}}
  * @throws {ComposerError} INVALID_LAYOUT_HINT
  */
-export function composeDecisionSurfaceSync(input, { profile, layoutHint = 'detailed' } = {}) {
+export function composeDecisionSurfaceSync(input, { profile = undefined, layoutHint = 'detailed' } = {}) {
   const hint = validateLayoutHint(layoutHint);
   const resolvedProfile = profile === undefined ? FEISHU_CARD_V2_PROFILE : profile;
   return {
@@ -280,10 +270,7 @@ export function composeDecisionSurfaceSync(input, { profile, layoutHint = 'detai
  * @param {{profile?: object, layoutHint?: string}} [options]
  * @returns {{blocks: object[], warnings: object[], source: 'core'}}
  */
-export function composeBlockSurfaceSync(
-  blocks,
-  { profile = FEISHU_CARD_V2_PROFILE, layoutHint = 'detailed' } = {},
-) {
+export function composeBlockSurfaceSync(blocks, { profile = FEISHU_CARD_V2_PROFILE, layoutHint = 'detailed' } = {}) {
   validateLayoutHint(layoutHint);
   if (!Array.isArray(blocks)) {
     throw new ComposerError('INVALID_BLOCKS', 'blocks must be an array of safe semantic blocks');
@@ -295,10 +282,7 @@ export function composeBlockSurfaceSync(
   const resolvedProfile = profile === undefined ? FEISHU_CARD_V2_PROFILE : profile;
   return {
     blocks: filterBlocksByAllowlist(
-      capBlocksAtSchemaLimit(
-        blocks,
-        Math.min(resolvedProfile.max_block_markdown, MAX_BLOCK_MARKDOWN),
-      ),
+      capBlocksAtSchemaLimit(blocks, Math.min(resolvedProfile.max_block_markdown, MAX_BLOCK_MARKDOWN)),
       resolvedProfile,
     ),
     warnings: [],
@@ -319,13 +303,7 @@ export function composeBlockSurfaceSync(
  * @param {number|null|undefined} timeoutMs
  * @returns {Promise<{blocks: object[], warnings: object[], source: 'core'|'adapter', adapter_name?: string}>}
  */
-async function runComposerAdapter(
-  resolvedAdapter,
-  adapterInput,
-  coreBlocks,
-  profile,
-  timeoutMs,
-) {
+async function runComposerAdapter(resolvedAdapter, adapterInput, coreBlocks, profile, timeoutMs) {
   const adapterName =
     typeof resolvedAdapter === 'string'
       ? resolvedAdapter
@@ -339,22 +317,20 @@ async function runComposerAdapter(
       const budget = normalizeTimeoutMs(timeoutMs);
       // timeoutMs === null disables the guard for this invocation: await the
       // adapter unbounded rather than racing it against a budget.
-      outcome = budget === null
-        ? await result.then(
-            (value) => ({ status: 'fulfilled', value }),
-            (error) => ({ status: 'rejected', error }),
-          )
-        : await awaitRace(result, budget);
+      outcome =
+        budget === null
+          ? await result.then(
+              (value) => ({ status: 'fulfilled', value }),
+              (error) => ({ status: 'rejected', error }),
+            )
+          : await awaitRace(result, budget);
     } else {
       outcome = { status: 'fulfilled', value: result };
     }
   } catch (error) {
     outcome = { status: 'rejected', error };
   }
-  if (
-    outcome.status === 'fulfilled' &&
-    adapterOutputIsValid(outcome.value, profile)
-  ) {
+  if (outcome.status === 'fulfilled' && adapterOutputIsValid(outcome.value, profile)) {
     return {
       blocks: outcome.value,
       warnings: [],
@@ -362,12 +338,7 @@ async function runComposerAdapter(
       adapter_name: adapterName,
     };
   }
-  const reason =
-    outcome.status === 'rejected'
-      ? 'error'
-      : outcome.status === 'timeout'
-        ? 'timeout'
-        : 'invalid_output';
+  const reason = outcome.status === 'rejected' ? 'error' : outcome.status === 'timeout' ? 'timeout' : 'invalid_output';
   return {
     blocks: coreBlocks,
     warnings: [
@@ -450,7 +421,7 @@ export async function composeDecisionSurface(
  *
  * @param {Promise<unknown>} promise
  * @param {number} budgetMs
- * @returns {Promise<{status: string, value?: unknown}>}
+ * @returns {Promise<{ status: string, value?: unknown, error?: unknown }>}
  */
 function awaitRace(promise, budgetMs) {
   return new Promise((resolve) => {

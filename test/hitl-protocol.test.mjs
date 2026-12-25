@@ -100,10 +100,7 @@ test('single_choice and action_trigger require a non-empty options array', () =>
   for (const kind of ['single_choice', 'action_trigger']) {
     assert.equal(validateDecisionRequest({ ...base, kind }).ok, false);
     assert.equal(validateDecisionRequest({ ...base, kind, options: [] }).ok, false);
-    assert.equal(
-      validateDecisionRequest({ ...base, kind, options: [{ id: 'a', label: '方案 A' }] }).ok,
-      true,
-    );
+    assert.equal(validateDecisionRequest({ ...base, kind, options: [{ id: 'a', label: '方案 A' }] }).ok, true);
   }
 });
 
@@ -119,9 +116,7 @@ test('option ids must be unique and styles restricted', () => {
   assert.equal(result.ok, false);
   assert.ok(result.errors.some((entry) => entry.code === 'DUPLICATE_OPTION_ID'));
 
-  const badStyle = validateDecisionRequest(
-    approval({ options: [{ id: 'go', label: 'Go', style: 'glow' }] }),
-  );
+  const badStyle = validateDecisionRequest(approval({ options: [{ id: 'go', label: 'Go', style: 'glow' }] }));
   assert.equal(badStyle.ok, false);
   assert.ok(badStyle.errors.some((entry) => entry.code === 'INVALID_OPTION_STYLE'));
 });
@@ -138,19 +133,19 @@ test('normalizeDecisionRequest never mutates its input', () => {
 test('assertValidDecisionRequest throws HitlProtocolError with paths', () => {
   assert.throws(
     () => assertValidDecisionRequest(approval({ kind: 'vote' })),
-    (error) => {
-      assert.equal(error.name, 'HitlProtocolError');
-      assert.ok(Array.isArray(error.errors));
-      assert.ok(error.errors.some((entry) => entry.path === '$.kind'));
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.equal(error.name, 'HitlProtocolError');
+        assert.ok(Array.isArray(error.errors));
+        assert.ok(error.errors.some((entry) => entry.path === '$.kind'));
+        return true;
+      }
+    ),
   );
 });
 
 test('buildActionValue emits agent_hitl_v1 by default', () => {
-  const request = normalizeDecisionRequest(
-    approval({ item_id: 17, goal_id: 'goal_1' }),
-  );
+  const request = normalizeDecisionRequest(approval({ item_id: 17, goal_id: 'goal_1' }));
   assert.deepEqual(buildActionValue(request, 'approve'), {
     protocol: 'agent_hitl_v1',
     request_id: 'req_approval_1',
@@ -222,10 +217,7 @@ test('protocol accepts optional option description and button_label fields', () 
     }),
   );
   assert.equal(result.ok, true, JSON.stringify(result.errors));
-  assert.equal(
-    result.request.options[0].description,
-    '第一行说明\n第二行说明',
-  );
+  assert.equal(result.request.options[0].description, '第一行说明\n第二行说明');
   assert.equal(result.request.options[0].button_label, '选 ①');
   assert.equal('description' in result.request.options[1], false);
   assert.equal('button_label' in result.request.options[1], false);
@@ -285,40 +277,19 @@ test('protocol rejects invalid option description and button_label values', () =
     );
   }
 
-  const longDescription = validateDecisionRequest(
-    withOption({ description: 'a'.repeat(1001) }),
-  );
+  const longDescription = validateDecisionRequest(withOption({ description: 'a'.repeat(1001) }));
   assert.equal(longDescription.ok, false);
-  assert.ok(
-    longDescription.errors.some((entry) => entry.code === 'INVALID_LENGTH'),
-  );
-  assert.equal(
-    validateDecisionRequest(withOption({ description: 'a'.repeat(1000) })).ok,
-    true,
-  );
+  assert.ok(longDescription.errors.some((entry) => entry.code === 'INVALID_LENGTH'));
+  assert.equal(validateDecisionRequest(withOption({ description: 'a'.repeat(1000) })).ok, true);
 
-  const longButtonLabel = validateDecisionRequest(
-    withOption({ button_label: 'a'.repeat(33) }),
-  );
+  const longButtonLabel = validateDecisionRequest(withOption({ button_label: 'a'.repeat(33) }));
   assert.equal(longButtonLabel.ok, false);
-  assert.ok(
-    longButtonLabel.errors.some((entry) => entry.code === 'INVALID_LENGTH'),
-  );
-  assert.equal(
-    validateDecisionRequest(withOption({ button_label: 'a'.repeat(32) })).ok,
-    true,
-  );
+  assert.ok(longButtonLabel.errors.some((entry) => entry.code === 'INVALID_LENGTH'));
+  assert.equal(validateDecisionRequest(withOption({ button_label: 'a'.repeat(32) })).ok, true);
 
-  const unknown = validateDecisionRequest(
-    withOption({ description: 'ok', extra: true }),
-  );
+  const unknown = validateDecisionRequest(withOption({ description: 'ok', extra: true }));
   assert.equal(unknown.ok, false);
-  assert.ok(
-    unknown.errors.some(
-      (entry) =>
-        entry.code === 'UNKNOWN_FIELD' && entry.path === '$.options[0].extra',
-    ),
-  );
+  assert.ok(unknown.errors.some((entry) => entry.code === 'UNKNOWN_FIELD' && entry.path === '$.options[0].extra'));
 });
 
 test('DecisionRequest images are validated, normalized and default to []', () => {
@@ -327,20 +298,14 @@ test('DecisionRequest images are validated, normalized and default to []', () =>
 
   const withImages = normalizeDecisionRequest(
     approval({
-      images: [
-        { img_key: 'img_v2_shot_1' },
-        { img_key: 'img_v2_shot_2', alt: 'Release dashboard' },
-      ],
+      images: [{ img_key: 'img_v2_shot_1' }, { img_key: 'img_v2_shot_2', alt: 'Release dashboard' }],
     }),
   );
   assert.deepEqual(withImages.images, [
     { img_key: 'img_v2_shot_1' },
     { img_key: 'img_v2_shot_2', alt: 'Release dashboard' },
   ]);
-  assert.deepEqual(
-    normalizeDecisionRequest(approval({ images: [] })).images,
-    [],
-  );
+  assert.deepEqual(normalizeDecisionRequest(approval({ images: [] })).images, []);
 });
 
 test('DecisionRequest images fail closed on bad keys, unknown fields and limits', () => {
@@ -350,19 +315,10 @@ test('DecisionRequest images fail closed on bad keys, unknown fields and limits'
   assert.equal(notArray.ok, false);
   assert.ok(notArray.errors.some((entry) => entry.path === '$.images'));
 
-  const tooMany = make(
-    Array.from({ length: 6 }, (_, index) => ({ img_key: `img_${index}` })),
-  );
+  const tooMany = make(Array.from({ length: 6 }, (_, index) => ({ img_key: `img_${index}` })));
   assert.equal(tooMany.ok, false);
-  assert.ok(
-    tooMany.errors.some(
-      (entry) => entry.code === 'INVALID_LENGTH' && entry.path === '$.images',
-    ),
-  );
-  assert.equal(
-    make(Array.from({ length: 5 }, (_, index) => ({ img_key: `img_${index}` }))).ok,
-    true,
-  );
+  assert.ok(tooMany.errors.some((entry) => entry.code === 'INVALID_LENGTH' && entry.path === '$.images'));
+  assert.equal(make(Array.from({ length: 5 }, (_, index) => ({ img_key: `img_${index}` }))).ok, true);
 
   for (const badKey of [
     '',
@@ -380,18 +336,12 @@ test('DecisionRequest images fail closed on bad keys, unknown fields and limits'
 
   const missingKey = make([{}]);
   assert.equal(missingKey.ok, false);
-  assert.ok(
-    missingKey.errors.some((entry) => entry.path === '$.images[0].img_key'),
-  );
+  assert.ok(missingKey.errors.some((entry) => entry.path === '$.images[0].img_key'));
 
   const unknownField = make([{ img_key: 'img_ok', caption: 'nope' }]);
   assert.equal(unknownField.ok, false);
   assert.ok(
-    unknownField.errors.some(
-      (entry) =>
-        entry.code === 'UNKNOWN_FIELD' &&
-        entry.path === '$.images[0].caption',
-    ),
+    unknownField.errors.some((entry) => entry.code === 'UNKNOWN_FIELD' && entry.path === '$.images[0].caption'),
   );
 
   assert.equal(make([{ img_key: 'img_ok', alt: '' }]).ok, false);
@@ -401,15 +351,11 @@ test('DecisionRequest images fail closed on bad keys, unknown fields and limits'
 });
 
 test('image alt is trimmed before validation and storage', () => {
-  const request = normalizeDecisionRequest(
-    approval({ images: [{ img_key: 'img_ok', alt: '  Chart  ' }] }),
-  );
+  const request = normalizeDecisionRequest(approval({ images: [{ img_key: 'img_ok', alt: '  Chart  ' }] }));
   assert.equal(request.images[0].alt, 'Chart');
 
   const padded199 = `  ${'a'.repeat(199)}  `;
-  const padded = normalizeDecisionRequest(
-    approval({ images: [{ img_key: 'img_ok', alt: padded199 }] }),
-  );
+  const padded = normalizeDecisionRequest(approval({ images: [{ img_key: 'img_ok', alt: padded199 }] }));
   assert.equal(padded.images[0].alt, 'a'.repeat(199));
   assert.equal(padded.images[0].alt.length, 199);
 
@@ -423,22 +369,12 @@ test('image alt is trimmed before validation and storage', () => {
     approval({ images: [{ img_key: 'img_ok', alt: `  ${'a'.repeat(201)}  ` }] }),
   );
   assert.equal(overLimit.ok, false);
-  assert.ok(
-    overLimit.errors.some(
-      (entry) =>
-        entry.code === 'INVALID_LENGTH' && entry.path === '$.images[0].alt',
-    ),
-  );
+  assert.ok(overLimit.errors.some((entry) => entry.code === 'INVALID_LENGTH' && entry.path === '$.images[0].alt'));
 
-  const whitespaceOnly = validateDecisionRequest(
-    approval({ images: [{ img_key: 'img_ok', alt: '   ' }] }),
-  );
+  const whitespaceOnly = validateDecisionRequest(approval({ images: [{ img_key: 'img_ok', alt: '   ' }] }));
   assert.equal(whitespaceOnly.ok, false);
   assert.ok(
-    whitespaceOnly.errors.some(
-      (entry) =>
-        entry.code === 'INVALID_CONTENT' && entry.path === '$.images[0].alt',
-    ),
+    whitespaceOnly.errors.some((entry) => entry.code === 'INVALID_CONTENT' && entry.path === '$.images[0].alt'),
   );
 });
 
@@ -465,11 +401,7 @@ test('DecisionRequest tables default to [] and normalize up to three TableSpecs'
 
   const request = normalizeDecisionRequest(
     approval({
-      tables: [
-        tableSpec(),
-        tableSpec({ title: undefined, mode: 'kv_cards' }),
-        tableSpec({ title: '第三张表' }),
-      ],
+      tables: [tableSpec(), tableSpec({ title: undefined, mode: 'kv_cards' }), tableSpec({ title: '第三张表' })],
     }),
   );
   assert.equal(request.tables.length, 3);
@@ -477,9 +409,7 @@ test('DecisionRequest tables default to [] and normalize up to three TableSpecs'
   assert.equal(request.tables[0].row_height, 'auto');
   assert.equal('row_max_height' in request.tables[0], false);
   assert.equal(request.tables[0].mode, 'auto');
-  assert.deepEqual(request.tables[0].rows[0].status, [
-    { text: '正常', color: 'green' },
-  ]);
+  assert.deepEqual(request.tables[0].rows[0].status, [{ text: '正常', color: 'green' }]);
   assert.equal(request.tables[1].mode, 'kv_cards');
   assert.equal('title' in request.tables[1], false);
   assert.equal(request.tables[2].title, '第三张表');
@@ -488,21 +418,11 @@ test('DecisionRequest tables default to [] and normalize up to three TableSpecs'
 test('DecisionRequest tables fail closed on bad shapes and remap error paths', () => {
   const notArray = validateDecisionRequest(approval({ tables: 'nope' }));
   assert.equal(notArray.ok, false);
-  assert.ok(
-    notArray.errors.some(
-      (entry) => entry.code === 'INVALID_TYPE' && entry.path === '$.tables',
-    ),
-  );
+  assert.ok(notArray.errors.some((entry) => entry.code === 'INVALID_TYPE' && entry.path === '$.tables'));
 
-  const tooMany = validateDecisionRequest(
-    approval({ tables: [tableSpec(), tableSpec(), tableSpec(), tableSpec()] }),
-  );
+  const tooMany = validateDecisionRequest(approval({ tables: [tableSpec(), tableSpec(), tableSpec(), tableSpec()] }));
   assert.equal(tooMany.ok, false);
-  assert.ok(
-    tooMany.errors.some(
-      (entry) => entry.code === 'INVALID_LENGTH' && entry.path === '$.tables',
-    ),
-  );
+  assert.ok(tooMany.errors.some((entry) => entry.code === 'INVALID_LENGTH' && entry.path === '$.tables'));
 
   const badTable = validateDecisionRequest(
     approval({
@@ -519,37 +439,22 @@ test('DecisionRequest tables fail closed on bad shapes and remap error paths', (
   assert.ok(paths.includes('$.tables[0].mode'));
   assert.ok(paths.includes('$.tables[0].columns[0].name'));
 
-  const unknownTable = validateDecisionRequest(
-    approval({ tables: [tableSpec({ extra: true })] }),
-  );
+  const unknownTable = validateDecisionRequest(approval({ tables: [tableSpec({ extra: true })] }));
   assert.equal(unknownTable.ok, false);
-  assert.ok(
-    unknownTable.errors.some(
-      (entry) =>
-        entry.code === 'UNKNOWN_FIELD' && entry.path === '$.tables[0].extra',
-    ),
-  );
+  assert.ok(unknownTable.errors.some((entry) => entry.code === 'UNKNOWN_FIELD' && entry.path === '$.tables[0].extra'));
 
   // An empty rows array is valid for a TableSpec; a malformed row must throw.
-  assert.equal(
-    validateDecisionRequest(approval({ tables: [tableSpec({ rows: [] })] })).ok,
-    true,
-  );
+  assert.equal(validateDecisionRequest(approval({ tables: [tableSpec({ rows: [] })] })).ok, true);
   assert.throws(
-    () =>
-      assertValidDecisionRequest(
-        approval({ tables: [tableSpec({ rows: [{ service: 'api' }] })] }),
-      ),
-    (error) => {
-      assert.equal(error.name, 'HitlProtocolError');
-      assert.ok(
-        error.errors.some(
-          (entry) =>
-            entry.code === 'MISSING_FIELD' &&
-            entry.path === '$.tables[0].rows[0].status',
-        ),
-      );
-      return true;
-    },
+    () => assertValidDecisionRequest(approval({ tables: [tableSpec({ rows: [{ service: 'api' }] })] })),
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.equal(error.name, 'HitlProtocolError');
+        assert.ok(
+          error.errors.some((entry) => entry.code === 'MISSING_FIELD' && entry.path === '$.tables[0].rows[0].status'),
+        );
+        return true;
+      }
+    ),
   );
 });

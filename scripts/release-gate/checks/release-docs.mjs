@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import process from 'node:process';
 
 import { runCommand, redact } from '../lib/exec.mjs';
 import { createSandbox, sandboxEnv, assertIsolatedEnv, readHostAccessLog } from '../lib/sandbox.mjs';
@@ -22,10 +21,7 @@ const RELEASE_PROCESS_BASE_HEADINGS = [
   '## Human Gate 2 approval record',
 ];
 
-const RELEASE_PROCESS_HEADINGS_V100 = [
-  ...RELEASE_PROCESS_BASE_HEADINGS,
-  '## Scope boundary (Wave 3.6 deferred)',
-];
+const RELEASE_PROCESS_HEADINGS_V100 = [...RELEASE_PROCESS_BASE_HEADINGS, '## Scope boundary (Wave 3.6 deferred)'];
 
 const RELEASE_PROCESS_HEADINGS_V110 = [
   ...RELEASE_PROCESS_BASE_HEADINGS,
@@ -84,7 +80,9 @@ async function dryRunPack(repoRoot, { protectedRoots = [], keep = false } = {}) 
       return { ok: false, error: redact(res.stderr.trim() || res.stdout.trim()), blockedAccesses };
     }
     const parsed = JSON.parse(res.stdout);
-    const files = Array.isArray(parsed?.[0]?.files) ? parsed[0].files.map((entry) => (typeof entry === 'string' ? entry : entry.path)) : [];
+    const files = Array.isArray(parsed?.[0]?.files)
+      ? parsed[0].files.map((entry) => (typeof entry === 'string' ? entry : entry.path))
+      : [];
     blockedAccesses = readHostAccessLog(sandbox).length;
     return { ok: true, files, entry: parsed?.[0] ?? null, blockedAccesses };
   } catch (error) {
@@ -96,12 +94,10 @@ async function dryRunPack(repoRoot, { protectedRoots = [], keep = false } = {}) 
   }
 }
 
-export async function runReleaseDocs({
-  repoRoot,
-  final = false,
-  keep = false,
-  protectedRoots = [],
-} = {}) {
+/**
+ * @param {{ repoRoot?: string, final?: boolean, keep?: boolean, protectedRoots?: string[] }} [options]
+ */
+export async function runReleaseDocs({ repoRoot, final = false, keep = false, protectedRoots = [] } = {}) {
   const checks = [];
   const failures = [];
   const addCheck = (name, ok, detail = '', code = 'RELEASE_NOTES_SECTION_MISSING') => {
@@ -134,7 +130,9 @@ export async function runReleaseDocs({
     addCheck(
       'changelog_version_heading',
       headingOk,
-      headingOk ? `${heading} directly under Unreleased` : `missing topmost [${version}] heading directly under ## Unreleased`,
+      headingOk
+        ? `${heading} directly under Unreleased`
+        : `missing topmost [${version}] heading directly under ## Unreleased`,
       'CHANGELOG_WHY_MISSING',
     );
     let section = '';
@@ -146,10 +144,13 @@ export async function runReleaseDocs({
     }
     const whyOk =
       /Why|主要目的|目的（Why）/.test(section) &&
-      section
-        .split(/\r?\n/)
-        .some((line) => /Why|本次发版的主要目的/.test(line) && line.trim().length > 8);
-    addCheck('changelog_why', whyOk, whyOk ? 'Why paragraph present' : `Why paragraph missing from [${version}]`, 'CHANGELOG_WHY_MISSING');
+      section.split(/\r?\n/).some((line) => /Why|本次发版的主要目的/.test(line) && line.trim().length > 8);
+    addCheck(
+      'changelog_why',
+      whyOk,
+      whyOk ? 'Why paragraph present' : `Why paragraph missing from [${version}]`,
+      'CHANGELOG_WHY_MISSING',
+    );
     const whatOk =
       /What|修改了什么/.test(section) &&
       /^\s*[-*]\s+\S/m.test(section) &&
@@ -158,7 +159,9 @@ export async function runReleaseDocs({
     addCheck(
       'changelog_what',
       whatOk,
-      whatOk ? 'What summary present without detailed verification logs' : 'What summary missing or detailed logs embedded in CHANGELOG',
+      whatOk
+        ? 'What summary present without detailed verification logs'
+        : 'What summary missing or detailed logs embedded in CHANGELOG',
       'CHANGELOG_WHAT_MISSING',
     );
   } catch (error) {
@@ -198,25 +201,40 @@ export async function runReleaseDocs({
 
     const upgrade = sectionBetween(notesText, structure.upgradeHeading);
     const upgradeOk = upgrade !== null && /^\s*1\.\s+\S/m.test(upgrade) && /^\s*2\.\s+\S/m.test(upgrade);
-    addCheck('upgrade_notes', upgradeOk, upgradeOk ? 'numbered upgrade steps present' : 'numbered upgrade steps missing', 'RELEASE_NOTES_SECTION_MISSING');
+    addCheck(
+      'upgrade_notes',
+      upgradeOk,
+      upgradeOk ? 'numbered upgrade steps present' : 'numbered upgrade steps missing',
+      'RELEASE_NOTES_SECTION_MISSING',
+    );
 
     const verification = sectionBetween(notesText, '## Verification');
     const noSecretsNote = /no-secrets note/i.test(notesText);
     addCheck(
       'verification_and_no_secrets_note',
       verification !== null && verification.trim().length > 0 && noSecretsNote,
-      verification !== null && verification.trim().length > 0 && noSecretsNote ? 'verification list and no-secrets note present' : 'verification section or no-secrets note missing',
+      verification !== null && verification.trim().length > 0 && noSecretsNote
+        ? 'verification list and no-secrets note present'
+        : 'verification section or no-secrets note missing',
       'RELEASE_NOTES_SECTION_MISSING',
     );
 
-    const hasC9Markers = notesText.includes('<!-- C9-SIGNOFF:START -->') && notesText.includes('<!-- C9-SIGNOFF:END -->');
-    addCheck('c9_signoff_markers', hasC9Markers, hasC9Markers ? 'C9 sign-off markers present' : 'C9 sign-off markers missing', 'RELEASE_NOTES_SECTION_MISSING');
+    const hasC9Markers =
+      notesText.includes('<!-- C9-SIGNOFF:START -->') && notesText.includes('<!-- C9-SIGNOFF:END -->');
+    addCheck(
+      'c9_signoff_markers',
+      hasC9Markers,
+      hasC9Markers ? 'C9 sign-off markers present' : 'C9 sign-off markers missing',
+      'RELEASE_NOTES_SECTION_MISSING',
+    );
 
     const pendingMarkers = notesText.split(PENDING_MARKER).length - 1;
     addCheck(
       'release_notes_pending_markers',
       !final || pendingMarkers === 0,
-      pendingMarkers === 0 ? 'zero W4-T12 pending markers' : `${pendingMarkers} W4-T12 pending marker(s)${final ? '' : ' (allowed before final)'}`,
+      pendingMarkers === 0
+        ? 'zero W4-T12 pending markers'
+        : `${pendingMarkers} W4-T12 pending marker(s)${final ? '' : ' (allowed before final)'}`,
       'RELEASE_NOTES_SECTION_MISSING',
     );
 
@@ -226,7 +244,12 @@ export async function runReleaseDocs({
         dualTz.includes('TZ=UTC') &&
         dualTz.includes('TZ=Asia/Shanghai') &&
         /\d+\s*(?:\/\s*\d+)?\s*(?:pass|通过)/i.test(dualTz);
-      addCheck('dual_tz_measured', dualOk, dualOk ? 'dual-TZ counts present' : 'dual-TZ sections lack measured counts', 'RELEASE_NOTES_SECTION_MISSING');
+      addCheck(
+        'dual_tz_measured',
+        dualOk,
+        dualOk ? 'dual-TZ counts present' : 'dual-TZ sections lack measured counts',
+        'RELEASE_NOTES_SECTION_MISSING',
+      );
       const manifest = sectionBetween(notesText, '## Tarball manifest') ?? '';
       const manifestOk =
         manifest.includes(`agent-lark-ui-${version}.tgz`) &&
@@ -235,7 +258,12 @@ export async function runReleaseDocs({
         /sha512-/i.test(manifest) &&
         /packed/i.test(manifest) &&
         /unpacked/i.test(manifest);
-      addCheck('tarball_manifest_measured', manifestOk, manifestOk ? 'tarball metadata recorded' : 'tarball manifest lacks filename/SHA-256/integrity/sizes', 'RELEASE_NOTES_SECTION_MISSING');
+      addCheck(
+        'tarball_manifest_measured',
+        manifestOk,
+        manifestOk ? 'tarball metadata recorded' : 'tarball manifest lacks filename/SHA-256/integrity/sizes',
+        'RELEASE_NOTES_SECTION_MISSING',
+      );
     }
   }
 
@@ -273,17 +301,28 @@ export async function runReleaseDocs({
     addCheck(
       'release_process_preflight_rollback',
       preflightOk,
-      preflightOk ? 'pre-flight, post-publish, and rollback tokens present' : 'required pre-flight/post-publish/rollback content missing',
+      preflightOk
+        ? 'pre-flight, post-publish, and rollback tokens present'
+        : 'required pre-flight/post-publish/rollback content missing',
       'RELEASE_PROCESS_SECTION_MISSING',
     );
     const resolvedScopeHeading =
       processContract.scopeHeading ??
-      processText.split(/\r?\n/).map((line) => line.trim()).find((line) => /^##\s+Scope boundary\b/.test(line)) ??
+      processText
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => /^##\s+Scope boundary\b/.test(line)) ??
       null;
     const scope = sectionBetween(processText, resolvedScopeHeading) ?? '';
     if (processContract.scopeKind === 'deferred') {
-      const scopeOk = /deferred/i.test(scope) && /INB-001/.test(scope) && /INB-002/.test(scope) && /INB-003/.test(scope);
-      addCheck('release_process_wave36_deferral', scopeOk, scopeOk ? 'Wave 3.6 deferral recorded' : 'Wave 3.6 deferral statement incomplete', 'RELEASE_PROCESS_SECTION_MISSING');
+      const scopeOk =
+        /deferred/i.test(scope) && /INB-001/.test(scope) && /INB-002/.test(scope) && /INB-003/.test(scope);
+      addCheck(
+        'release_process_wave36_deferral',
+        scopeOk,
+        scopeOk ? 'Wave 3.6 deferral recorded' : 'Wave 3.6 deferral statement incomplete',
+        'RELEASE_PROCESS_SECTION_MISSING',
+      );
     } else if (processContract.scopeKind === 'shipped') {
       const shippedOk =
         /\bships\b|\bshipped\b/i.test(scope) &&
@@ -319,7 +358,9 @@ export async function runReleaseDocs({
     addCheck(
       'release_process_packed',
       packedEntry,
-      packedEntry ? 'docs/release-process.md included in pack manifest' : `pack manifest missing entry (packOk=${packResult.ok}${packResult.error ? `: ${packResult.error}` : ''})`,
+      packedEntry
+        ? 'docs/release-process.md included in pack manifest'
+        : `pack manifest missing entry (packOk=${packResult.ok}${packResult.error ? `: ${packResult.error}` : ''})`,
       'RELEASE_PROCESS_SECTION_MISSING',
     );
   }

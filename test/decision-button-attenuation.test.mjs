@@ -2,11 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { validateDecisionRequest, normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
-import {
-  renderDecisionCard,
-  MOBILE_BUTTON_MAX_VISUAL_WIDTH,
-  measureVisualWidth,
-} from '../src/hitl-card.mjs';
+import { renderDecisionCard, MOBILE_BUTTON_MAX_VISUAL_WIDTH, measureVisualWidth } from '../src/hitl-card.mjs';
 
 function request(overrides = {}) {
   return {
@@ -91,16 +87,21 @@ test('REQ-W35-014: threshold is 28 visual units (28 kept, 29 attenuated)', () =>
   assert.equal(recommendedButtons[1].type, 'default');
 
   // Non-primary attenuation with 3rd/4th ordinals.
-  const four = renderDecisionCard(request({
-    options: [
-      { id: 'a', label: 'A', description: '说明', button_label: 'c'.repeat(29) },
-      { id: 'b', label: 'B', description: '说明', button_label: 'd'.repeat(29) },
-      { id: 'c', label: 'C', description: '说明', button_label: 'e'.repeat(29) },
-      { id: 'd', label: 'D', description: '说明', button_label: 'f'.repeat(29) },
-    ],
-  }));
+  const four = renderDecisionCard(
+    request({
+      options: [
+        { id: 'a', label: 'A', description: '说明', button_label: 'c'.repeat(29) },
+        { id: 'b', label: 'B', description: '说明', button_label: 'd'.repeat(29) },
+        { id: 'c', label: 'C', description: '说明', button_label: 'e'.repeat(29) },
+        { id: 'd', label: 'D', description: '说明', button_label: 'f'.repeat(29) },
+      ],
+    }),
+  );
   const fourButtons = collectByTag(four.body.elements, 'button');
-  assert.deepEqual(fourButtons.map((b) => b.text.content), ['选 ①', '选 ②', '选 ③', '选 ④']);
+  assert.deepEqual(
+    fourButtons.map((b) => b.text.content),
+    ['选 ①', '选 ②', '选 ③', '选 ④'],
+  );
 });
 
 test('REQ-W35-014: structured body keeps full label/description and callbacks stay intact', () => {
@@ -134,20 +135,24 @@ test('REQ-W35-014: structured body keeps full label/description and callbacks st
   assert.equal(normalized.options[0].description, req.options[0].description);
 
   // Protocol validation remains <= 32 chars.
-  const tooLong = validateDecisionRequest(request({
-    options: [
-      { id: 'a', label: 'A', button_label: 'x'.repeat(33) },
-      { id: 'b', label: 'B' },
-    ],
-  }));
+  const tooLong = validateDecisionRequest(
+    request({
+      options: [
+        { id: 'a', label: 'A', button_label: 'x'.repeat(33) },
+        { id: 'b', label: 'B' },
+      ],
+    }),
+  );
   assert.equal(tooLong.ok, false);
   assert.ok(tooLong.errors.some((e) => e.code === 'INVALID_LENGTH' && /button_label/.test(e.path)));
 
-  const blank = validateDecisionRequest(request({
-    options: [
-      { id: 'a', label: 'A', button_label: '   ' },
-      { id: 'b', label: 'B' },
-    ],
-  }));
+  const blank = validateDecisionRequest(
+    request({
+      options: [
+        { id: 'a', label: 'A', button_label: '   ' },
+        { id: 'b', label: 'B' },
+      ],
+    }),
+  );
   assert.equal(blank.ok, false);
 });

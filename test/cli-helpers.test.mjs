@@ -54,10 +54,7 @@ test('prescanEnvFileArg extracts --env-file in both space and equals forms', () 
   assert.equal(prescanEnvFileArg([]), undefined);
   assert.equal(prescanEnvFileArg(['--env-file', '/tmp/.env']), '/tmp/.env');
   assert.equal(prescanEnvFileArg(['--env-file=/tmp/custom.env']), '/tmp/custom.env');
-  assert.equal(
-    prescanEnvFileArg(['--env-file', '/tmp/first.env', '--env-file=/tmp/second.env']),
-    '/tmp/second.env',
-  );
+  assert.equal(prescanEnvFileArg(['--env-file', '/tmp/first.env', '--env-file=/tmp/second.env']), '/tmp/second.env');
   // Ignores missing or flag-like values
   assert.equal(prescanEnvFileArg(['--env-file']), undefined);
   assert.equal(prescanEnvFileArg(['--env-file', '']), undefined);
@@ -68,44 +65,17 @@ test('prescanEnvFileArg extracts --env-file in both space and equals forms', () 
 test('shouldResolveDefaultChatId respects skipFlags, requiredFlags, and targetFlags', () => {
   // Reply-like: no requiredFlags, custom skipFlags
   const replySkip = ['--help', '-h', '--dry-run', '--ack-message-id'];
-  assert.equal(
-    shouldResolveDefaultChatId(['--text', 'hi'], { skipFlags: replySkip }),
-    true,
-  );
-  assert.equal(
-    shouldResolveDefaultChatId(['--text', 'hi', '--chat-id', 'oc_1'], { skipFlags: replySkip }),
-    false,
-  );
-  assert.equal(
-    shouldResolveDefaultChatId(['--text', 'hi', '--message-id=om_1'], { skipFlags: replySkip }),
-    false,
-  );
-  assert.equal(
-    shouldResolveDefaultChatId(['--ack-message-id', 'om_1'], { skipFlags: replySkip }),
-    false,
-  );
-  assert.equal(
-    shouldResolveDefaultChatId(['--text', 'hi', '--dry-run'], { skipFlags: replySkip }),
-    false,
-  );
-  assert.equal(
-    shouldResolveDefaultChatId(['--help'], { skipFlags: replySkip }),
-    false,
-  );
+  assert.equal(shouldResolveDefaultChatId(['--text', 'hi'], { skipFlags: replySkip }), true);
+  assert.equal(shouldResolveDefaultChatId(['--text', 'hi', '--chat-id', 'oc_1'], { skipFlags: replySkip }), false);
+  assert.equal(shouldResolveDefaultChatId(['--text', 'hi', '--message-id=om_1'], { skipFlags: replySkip }), false);
+  assert.equal(shouldResolveDefaultChatId(['--ack-message-id', 'om_1'], { skipFlags: replySkip }), false);
+  assert.equal(shouldResolveDefaultChatId(['--text', 'hi', '--dry-run'], { skipFlags: replySkip }), false);
+  assert.equal(shouldResolveDefaultChatId(['--help'], { skipFlags: replySkip }), false);
 
   // Table/Image-like: requiredFlags
-  assert.equal(
-    shouldResolveDefaultChatId(['--table', 't.json'], { requiredFlags: ['--table'] }),
-    true,
-  );
-  assert.equal(
-    shouldResolveDefaultChatId(['--json'], { requiredFlags: ['--table'] }),
-    false,
-  );
-  assert.equal(
-    shouldResolveDefaultChatId(['--table=t.json', '--chat-id=oc_1'], { requiredFlags: ['--table'] }),
-    false,
-  );
+  assert.equal(shouldResolveDefaultChatId(['--table', 't.json'], { requiredFlags: ['--table'] }), true);
+  assert.equal(shouldResolveDefaultChatId(['--json'], { requiredFlags: ['--table'] }), false);
+  assert.equal(shouldResolveDefaultChatId(['--table=t.json', '--chat-id=oc_1'], { requiredFlags: ['--table'] }), false);
 
   // Decision-send-like: custom targetFlags + requiredFlags + skipFlags
   const sendOpts = {
@@ -115,18 +85,9 @@ test('shouldResolveDefaultChatId respects skipFlags, requiredFlags, and targetFl
   };
   assert.equal(shouldResolveDefaultChatId(['--request', 'r.json'], sendOpts), true);
   assert.equal(shouldResolveDefaultChatId(['--template=pr-review'], sendOpts), true);
-  assert.equal(
-    shouldResolveDefaultChatId(['--request', 'r.json', '--message-id', 'om_1'], sendOpts),
-    true,
-  );
-  assert.equal(
-    shouldResolveDefaultChatId(['--request', 'r.json', '--chat-id', 'oc_1'], sendOpts),
-    false,
-  );
-  assert.equal(
-    shouldResolveDefaultChatId(['--request', 'r.json', '--status', 'req_1'], sendOpts),
-    false,
-  );
+  assert.equal(shouldResolveDefaultChatId(['--request', 'r.json', '--message-id', 'om_1'], sendOpts), true);
+  assert.equal(shouldResolveDefaultChatId(['--request', 'r.json', '--chat-id', 'oc_1'], sendOpts), false);
+  assert.equal(shouldResolveDefaultChatId(['--request', 'r.json', '--status', 'req_1'], sendOpts), false);
 });
 
 test('assertTargetShape validates om_ and oc_ prefixes and rejects non-strings', () => {
@@ -146,20 +107,14 @@ test('assertTargetShape validates om_ and oc_ prefixes and rejects non-strings',
     (err) => err instanceof UsageError && err.message === '--message-id must start with "om_" (got "null").',
   );
   assert.throws(
-    () => assertTargetShape('chat', 123),
+    () => assertTargetShape('chat', /** @type {any} */ (123)),
     (err) => err instanceof UsageError && err.message === '--chat-id must start with "oc_" (got "123").',
   );
 });
 
 test('scrubSecrets redacts configured secrets and percent-encoded variants', () => {
-  assert.equal(
-    scrubSecrets('failed with s3cr3t_val in error', ['s3cr3t_val']),
-    'failed with [REDACTED] in error',
-  );
-  assert.equal(
-    scrubSecrets('encoded %73%33%63%72%33%74 here', ['s3cr3t']),
-    'encoded [REDACTED] here',
-  );
+  assert.equal(scrubSecrets('failed with s3cr3t_val in error', ['s3cr3t_val']), 'failed with [REDACTED] in error');
+  assert.equal(scrubSecrets('encoded %73%33%63%72%33%74 here', ['s3cr3t']), 'encoded [REDACTED] here');
   assert.equal(scrubSecrets('clean message', ['', null, undefined]), 'clean message');
 });
 
@@ -276,10 +231,7 @@ test('writeUsageError formats stderr consistently and returns exit code 2', () =
   const stderr = makeStream();
   const code = writeUsageError(stderr, 'agent-lark-bridge', 'duplicate --env-file');
   assert.equal(code, 2);
-  assert.equal(
-    stderr.text,
-    'agent-lark-bridge: duplicate --env-file\nRun with --help for usage.\n',
-  );
+  assert.equal(stderr.text, 'agent-lark-bridge: duplicate --env-file\nRun with --help for usage.\n');
 });
 
 test('parseWrapperMetaFlags handles sole --version/-v and --help/-h', () => {

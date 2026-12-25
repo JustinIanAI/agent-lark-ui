@@ -57,7 +57,11 @@ test('ensurePrivateDir creates nested directories with 0o700 and tolerates chmod
 
     const calls = [];
     ensurePrivateDir(nested, {
-      mkdirSync: (dir, opts) => calls.push(['mkdir', dir, opts]),
+      mkdirSync: /** @type {any} */ (
+        (dir, opts) => {
+          calls.push(['mkdir', dir, opts]);
+        }
+      ),
       chmodSync: () => {
         throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
       },
@@ -86,11 +90,13 @@ test('readDirSafe returns emptyValue on ENOENT and invokes onError on other erro
             return wrapped;
           },
         }),
-      (err) => err.message === `wrapped:${regularFile}` && err.cause?.code === 'ENOTDIR',
+      /** @type {(err: any) => any} */ (
+        (err) => err.message === `wrapped:${regularFile}` && err.cause?.code === 'ENOTDIR'
+      ),
     );
 
     const injected = readDirSafe('/virtual', {
-      readdirSync: () => ['a.json', 'b.json'],
+      readdirSync: /** @type {any} */ (() => ['a.json', 'b.json']),
     });
     assert.deepEqual(injected, ['a.json', 'b.json']);
   } finally {
@@ -216,7 +222,7 @@ test('publishCasFile cleans up temp file on write, fsync, and link failures and 
           },
           onWriteError: (err) => Object.assign(new Error('write-wrapped'), { cause: err }),
         }),
-      (err) => err.message === 'write-wrapped' && err.cause?.code === 'ENOSPC',
+      /** @type {(err: any) => any} */ ((err) => err.message === 'write-wrapped' && err.cause?.code === 'ENOSPC'),
     );
     assert.equal(unlinkCalls, 1);
     assert.equal(fs.existsSync(tempWriteFail), false);
@@ -237,7 +243,7 @@ test('publishCasFile cleans up temp file on write, fsync, and link failures and 
           },
           onError: (err) => Object.assign(new Error('fsync-wrapped'), { cause: err }),
         }),
-      (err) => err.message === 'fsync-wrapped' && err.cause?.code === 'EIO',
+      /** @type {(err: any) => any} */ ((err) => err.message === 'fsync-wrapped' && err.cause?.code === 'EIO'),
     );
     assert.equal(fs.existsSync(tempFsyncFail), false);
 
@@ -255,7 +261,7 @@ test('publishCasFile cleans up temp file on write, fsync, and link failures and 
           },
           onLinkError: (err) => Object.assign(new Error('link-wrapped'), { cause: err }),
         }),
-      (err) => err.message === 'link-wrapped' && err.cause?.code === 'EACCES',
+      /** @type {(err: any) => any} */ ((err) => err.message === 'link-wrapped' && err.cause?.code === 'EACCES'),
     );
     assert.equal(fs.existsSync(tempLinkFail), false);
 
@@ -298,8 +304,9 @@ test('publishCasFile distinguishes write-phase EEXIST from link-phase CAS confli
         onWriteError: (err, { phase, tempPath }) =>
           Object.assign(new Error(`write-eexist:${phase}:${tempPath}`), { cause: err }),
       }),
-    (err) =>
-      err.message === `write-eexist:write:${existingTemp}` && err.cause?.code === 'EEXIST',
+    /** @type {(err: any) => any} */ (
+      (err) => err.message === `write-eexist:write:${existingTemp}` && err.cause?.code === 'EEXIST'
+    ),
   );
   assert.equal(fs.existsSync(existingTemp), true, 'pre-existing temp must not be unlinked');
   assert.equal(fs.existsSync(target), false);
@@ -328,7 +335,10 @@ test('publishCasFile enforces fsyncSync before linkSync when auto-allocating tem
     const second = publishCasFile({ dir, ensureDir: true, targetPath: target, payload: { v: 2 } });
     assert.deepEqual(second, { ok: false, conflict: true });
     assert.deepEqual(JSON.parse(fs.readFileSync(target, 'utf8')), { v: 1 });
-    assert.equal(fs.readdirSync(dir).some((n) => n.startsWith('.tmp-')), false);
+    assert.equal(
+      fs.readdirSync(dir).some((n) => n.startsWith('.tmp-')),
+      false,
+    );
   } finally {
     fs.fsyncSync = origFsync;
     fs.linkSync = origLink;
@@ -336,16 +346,17 @@ test('publishCasFile enforces fsyncSync before linkSync when auto-allocating tem
 });
 
 test('groupRevisionFiles sorts ascending/descending and sweepOrphanTemps respects PID liveness', (t) => {
-  const names = [
-    'r-aaa.r000003.json',
-    'r-aaa.r000001.json',
-    'r-bbb.r000002.json',
-    '.tmp-ignore',
-  ];
+  const names = ['r-aaa.r000003.json', 'r-aaa.r000001.json', 'r-bbb.r000002.json', '.tmp-ignore'];
   const asc = groupRevisionFiles(names, /^r-([a-z]+)\.r(\d{6})\.json$/);
-  assert.deepEqual(asc.get('aaa').map((x) => x.revision), [1, 3]);
+  assert.deepEqual(
+    asc.get('aaa').map((x) => x.revision),
+    [1, 3],
+  );
   const desc = groupRevisionFiles(names, /^r-([a-z]+)\.r(\d{6})\.json$/, { sortOrder: 'desc' });
-  assert.deepEqual(desc.get('aaa').map((x) => x.revision), [3, 1]);
+  assert.deepEqual(
+    desc.get('aaa').map((x) => x.revision),
+    [3, 1],
+  );
 
   const dir = makeTmpDir(t);
   const liveOwnerTmp = path.join(dir, `.tmp-${process.pid}-live`);
@@ -429,11 +440,7 @@ test('security: all four stores reject symlinked and oversized revision files fa
     assert.deepEqual(feed.readRevisions(key), []);
 
     const bigKey = sha256Hex(JSON.stringify(['oc_chat', 'big-key']));
-    fs.writeFileSync(
-      path.join(storeDir, `f-${bigKey}-r000001.json`),
-      'b'.repeat(FEED_MAX_ENTRY_BYTES + 128),
-      'utf8',
-    );
+    fs.writeFileSync(path.join(storeDir, `f-${bigKey}-r000001.json`), 'b'.repeat(FEED_MAX_ENTRY_BYTES + 128), 'utf8');
     assert.deepEqual(feed.readRevisions(bigKey), []);
   }
 
@@ -457,17 +464,19 @@ test('security: all four stores reject symlinked and oversized revision files fa
       'utf8',
     );
     fs.symlinkSync(ext, path.join(dir, `i-${hash}.r000001.json`), 'file');
-    assert.throws(() => inbox.recordFor(msgId), (err) => err?.code === 'INBOX_CORRUPT');
+    assert.throws(
+      () => inbox.recordFor(msgId),
+      /** @type {(err: any) => any} */ ((err) => err?.code === 'INBOX_CORRUPT'),
+    );
     assert.equal(inbox.status().corrupt, 1);
 
     const bigMsgId = 'om_oversized_msg';
     const bigHash = sha256Hex(JSON.stringify([bigMsgId]));
-    fs.writeFileSync(
-      path.join(dir, `i-${bigHash}.r000001.json`),
-      'c'.repeat(INBOUND_MAX_RECORD_BYTES + 128),
-      'utf8',
+    fs.writeFileSync(path.join(dir, `i-${bigHash}.r000001.json`), 'c'.repeat(INBOUND_MAX_RECORD_BYTES + 128), 'utf8');
+    assert.throws(
+      () => inbox.recordFor(bigMsgId),
+      /** @type {(err: any) => any} */ ((err) => err?.code === 'INBOX_CORRUPT'),
     );
-    assert.throws(() => inbox.recordFor(bigMsgId), (err) => err?.code === 'INBOX_CORRUPT');
     assert.equal(inbox.status().corrupt, 2);
   }
 
@@ -499,11 +508,7 @@ test('security: all four stores reject symlinked and oversized revision files fa
 
     const bigReqId = 'req_oversized_1';
     const bigHash = sha256Hex(bigReqId);
-    fs.writeFileSync(
-      path.join(storeDir, `r-${bigHash}.r000001.json`),
-      'd'.repeat(HITL_MAX_ENTRY_BYTES + 128),
-      'utf8',
-    );
+    fs.writeFileSync(path.join(storeDir, `r-${bigHash}.r000001.json`), 'd'.repeat(HITL_MAX_ENTRY_BYTES + 128), 'utf8');
     assert.throws(() => store.get(bigReqId), /corrupt/i);
   }
 });
@@ -598,9 +603,7 @@ test('complexity: feed-dedup decide() executes constant readdirSync calls indepe
     for (let i = 0; i < n; i += 1) {
       feed.decide({ chatId: 'oc_perf', dedupKey: `key-${i}`, at: NOW_ISO });
     }
-    return countReaddirSync(() =>
-      feed.decide({ chatId: 'oc_perf', dedupKey: 'key-probe', at: NOW_ISO }),
-    );
+    return countReaddirSync(() => feed.decide({ chatId: 'oc_perf', dedupKey: 'key-probe', at: NOW_ISO }));
   };
 
   const at10 = runAtN(10);

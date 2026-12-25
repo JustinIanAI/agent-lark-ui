@@ -126,8 +126,7 @@ export function validateReleaseNotesHeaderAndSections(notesText, version) {
     const indices = historical.notesHeadings.map((heading) => headingIndex(text, heading));
     missingHeadings = historical.notesHeadings.filter((_, idx) => indices[idx] === -1);
     orderOk =
-      missingHeadings.length === 0 &&
-      indices.every((lineIndex, idx) => idx === 0 || lineIndex > indices[idx - 1]);
+      missingHeadings.length === 0 && indices.every((lineIndex, idx) => idx === 0 || lineIndex > indices[idx - 1]);
     matchedHeadings = [...historical.notesHeadings];
     matrixHeading = historical.matrixHeading;
     upgradeHeading = historical.upgradeHeading;
@@ -147,8 +146,7 @@ export function validateReleaseNotesHeaderAndSections(notesText, version) {
       }
     }
     orderOk =
-      missingHeadings.length === 0 &&
-      indices.every((lineIndex, idx) => idx === 0 || lineIndex > indices[idx - 1]);
+      missingHeadings.length === 0 && indices.every((lineIndex, idx) => idx === 0 || lineIndex > indices[idx - 1]);
   }
 
   return {
@@ -176,6 +174,11 @@ function isSeparatorRow(cells) {
   return Array.isArray(cells) && cells.length >= 2 && cells.every((cell) => /^:?-{3,}:?$/.test(cell));
 }
 
+/**
+ * @param {string} id
+ * @param {string} cell
+ * @param {{ final?: boolean, allowNonPassInFinal?: boolean }} [options]
+ */
 function validateStatusCell(id, cell, { final, allowNonPassInFinal = false } = {}) {
   const trimmed = (cell ?? '').trim();
   if (trimmed.includes('W4-T12:PENDING')) {

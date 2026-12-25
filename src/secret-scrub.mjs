@@ -17,11 +17,7 @@ function escapeRegExpLiteral(value) {
 
 function percentBytePattern(byte) {
   const hex = byte.toString(16).padStart(2, '0');
-  return `%${[...hex]
-    .map((ch) =>
-      /[a-f]/.test(ch) ? `[${ch}${ch.toUpperCase()}]` : ch,
-    )
-    .join('')}`;
+  return `%${[...hex].map((ch) => (/[a-f]/.test(ch) ? `[${ch}${ch.toUpperCase()}]` : ch)).join('')}`;
 }
 
 function configuredSecretMatcher(secret) {
@@ -53,11 +49,9 @@ function configuredSecretMatcher(secret) {
  */
 export function normalizeSecrets(values) {
   const list = Array.isArray(values) ? values : [values];
-  return [
-    ...new Set(
-      list.filter((value) => typeof value === 'string' && value.length > 0),
-    ),
-  ].sort((left, right) => right.length - left.length);
+  return [...new Set(list.filter((value) => typeof value === 'string' && value.length > 0))].sort(
+    (left, right) => right.length - left.length,
+  );
 }
 
 const EMPTY_SECRETS = Object.freeze([]);
@@ -94,9 +88,7 @@ export function compileSecretScrubber(secrets) {
   const ordered = normalizeSecrets(secrets);
   if (ordered.length === 0) return EMPTY_SECRET_SCRUBBER;
   const frozenSecrets = Object.freeze(ordered);
-  const matchers = Object.freeze(
-    ordered.map((secret) => configuredSecretMatcher(secret)),
-  );
+  const matchers = Object.freeze(ordered.map((secret) => configuredSecretMatcher(secret)));
   return Object.freeze({
     secrets: frozenSecrets,
     matchers,

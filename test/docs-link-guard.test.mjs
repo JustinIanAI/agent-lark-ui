@@ -108,7 +108,9 @@ test('README and docs internal vocabulary fail with file-specific codes', () => 
       assert.equal(result.ok, false);
       assert.ok(codesFor(result).includes('README_INTERNAL_VOCAB'));
       assert.ok(codesFor(result).includes('DOCS_INTERNAL_VOCAB'));
-      const readme = result.findings.filter((finding) => finding.code === 'README_INTERNAL_VOCAB').map((finding) => finding.target);
+      const readme = result.findings
+        .filter((finding) => finding.code === 'README_INTERNAL_VOCAB')
+        .map((finding) => finding.target);
       assert.ok(readme.includes('ADR-'));
       assert.ok(readme.includes('LoopX'));
       assert.ok(readme.includes('specs/'));

@@ -56,7 +56,7 @@ function writeHarness(root, packageDir, name, code) {
   return file;
 }
 
-export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots = [] } = {}) {
+export async function runC7({ repoRoot = undefined, packageDir = undefined, keep = false, protectedRoots = [] } = {}) {
   const sandbox = createSandbox({ prefix: 'agent-lark-ui-gate-c7-', keep });
   const stage = createStageCollector({
     id: 'c7',
@@ -107,7 +107,13 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
     // Session A
     let clientA = null;
     try {
-      clientA = createMcpClient({ command: process.execPath, args: [mcpBin], env: baseEnv, cwd: sandbox.project, requestTimeoutMs: 20000 });
+      clientA = createMcpClient({
+        command: process.execPath,
+        args: [mcpBin],
+        env: baseEnv,
+        cwd: sandbox.project,
+        requestTimeoutMs: 20000,
+      });
       const init = await clientA.request('initialize', {
         protocolVersion: '2024-11-05',
         capabilities: {},
@@ -123,23 +129,40 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
       addCheck(
         'initialize',
         initOk,
-        initOk ? `serverInfo version ${version}` : `protocol=${init?.protocolVersion} server=${JSON.stringify(init?.serverInfo)}`,
+        initOk
+          ? `serverInfo version ${version}`
+          : `protocol=${init?.protocolVersion} server=${JSON.stringify(init?.serverInfo)}`,
         'C7_INITIALIZE_MISMATCH',
       );
       clientA.notify('notifications/initialized', {});
       const ping = await clientA.request('ping', {});
-      addCheck('ping', ping && typeof ping === 'object' && Object.keys(ping).length === 0, 'ping returned {}', 'C7_INITIALIZE_MISMATCH');
+      addCheck(
+        'ping',
+        ping && typeof ping === 'object' && Object.keys(ping).length === 0,
+        'ping returned {}',
+        'C7_INITIALIZE_MISMATCH',
+      );
 
       // tools/list + schemas
       const listed = await clientA.request('tools/list', {});
       const tools = Array.isArray(listed?.tools) ? listed.tools : [];
       const names = tools.map((tool) => tool.name);
       const orderOk = deepEqual(names, TOOL_ORDER);
-      const closedOk = tools.length === 14 && tools.every((tool) => tool.inputSchema?.type === 'object' && tool.inputSchema?.additionalProperties === false && typeof tool.description === 'string' && tool.description.trim() !== '');
+      const closedOk =
+        tools.length === 14 &&
+        tools.every(
+          (tool) =>
+            tool.inputSchema?.type === 'object' &&
+            tool.inputSchema?.additionalProperties === false &&
+            typeof tool.description === 'string' &&
+            tool.description.trim() !== '',
+        );
       addCheck(
         'tools_list',
         orderOk && closedOk,
-        orderOk && closedOk ? '14 tools in frozen order, all closed schemas' : `names=${names.join(',')} closed=${closedOk}`,
+        orderOk && closedOk
+          ? '14 tools in frozen order, all closed schemas'
+          : `names=${names.join(',')} closed=${closedOk}`,
         'C7_TOOLS_LIST_MISMATCH',
       );
       const byName = new Map(tools.map((tool) => [tool.name, tool]));
@@ -174,14 +197,26 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
         ackTool?.inputSchema?.properties?.message_ids?.minItems === 1 &&
         ackTool?.inputSchema?.properties?.message_ids?.maxItems === 500 &&
         deepEqual(ackTool?.inputSchema?.required, ['message_ids']);
-      addCheck('schema_constraints', schemaOk, schemaOk ? 'closed properties and bounds match frozen contract' : `sendProps=${sendProps.join(',')} waitSchemaOk=${waitSchemaOk}`, 'C7_SCHEMA_MISMATCH');
+      addCheck(
+        'schema_constraints',
+        schemaOk,
+        schemaOk
+          ? 'closed properties and bounds match frozen contract'
+          : `sendProps=${sendProps.join(',')} waitSchemaOk=${waitSchemaOk}`,
+        'C7_SCHEMA_MISMATCH',
+      );
 
       // Deterministic tool calls
       {
         const res = await callAndRecord(clientA, 'list_decision_templates', {});
         const templates = res.payload?.templates?.map((item) => item.name ?? item) ?? [];
         const ok = res.response?.isError !== true && res.payload?.ok === true && templates.length === 8;
-        addCheck('list_decision_templates', ok, ok ? '8 templates' : `payload=${redact(JSON.stringify(res.payload).slice(0, 180))}`, 'C7_TOOL_RESULT_MISMATCH');
+        addCheck(
+          'list_decision_templates',
+          ok,
+          ok ? '8 templates' : `payload=${redact(JSON.stringify(res.payload).slice(0, 180))}`,
+          'C7_TOOL_RESULT_MISMATCH',
+        );
       }
       {
         const valid = await callAndRecord(clientA, 'get_decision_template_schema', { template: 'pr-review' });
@@ -192,15 +227,27 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
           typeof valid.payload?.json_schema === 'object' &&
           unknown.response?.isError === true &&
           unknown.payload?.code === 'UNKNOWN_TEMPLATE';
-        addCheck('get_decision_template_schema', ok, ok ? 'valid schema and UNKNOWN_TEMPLATE' : `valid=${valid.payload?.code} unknown=${unknown.payload?.code}`, 'C7_TOOL_RESULT_MISMATCH');
+        addCheck(
+          'get_decision_template_schema',
+          ok,
+          ok ? 'valid schema and UNKNOWN_TEMPLATE' : `valid=${valid.payload?.code} unknown=${unknown.payload?.code}`,
+          'C7_TOOL_RESULT_MISMATCH',
+        );
       }
       {
         const res = await callAndRecord(clientA, 'get_ui_blocks_schema', {});
         const ok = res.response?.isError !== true && res.payload && typeof res.payload === 'object';
-        addCheck('get_ui_blocks_schema', ok, ok ? 'blocks schema returned' : 'blocks schema failed', 'C7_TOOL_RESULT_MISMATCH');
+        addCheck(
+          'get_ui_blocks_schema',
+          ok,
+          ok ? 'blocks schema returned' : 'blocks schema failed',
+          'C7_TOOL_RESULT_MISMATCH',
+        );
       }
       {
-        const example = JSON.parse(fs.readFileSync(path.join(effectivePackageDir, 'examples', 'pr-review-request.json'), 'utf8'));
+        const example = JSON.parse(
+          fs.readFileSync(path.join(effectivePackageDir, 'examples', 'pr-review-request.json'), 'utf8'),
+        );
         const dry = await callAndRecord(clientA, 'send_decision_card', {
           template: 'pr-review',
           input: example,
@@ -216,8 +263,19 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
           typeof dry.payload?.request_id === 'string' &&
           dry.payload?.message_id === undefined &&
           !fs.existsSync(storePath);
-        addCheck('send_decision_card_dry_run', okDry, okDry ? 'canonical dry-run ok, no store write' : `payload=${redact(JSON.stringify(dry.payload).slice(0, 220))}`, 'C7_TOOL_RESULT_MISMATCH');
-        const invalid = await callAndRecord(clientA, 'send_decision_card', { template: 'pr-review', input: {}, dry_run: true });
+        addCheck(
+          'send_decision_card_dry_run',
+          okDry,
+          okDry
+            ? 'canonical dry-run ok, no store write'
+            : `payload=${redact(JSON.stringify(dry.payload).slice(0, 220))}`,
+          'C7_TOOL_RESULT_MISMATCH',
+        );
+        const invalid = await callAndRecord(clientA, 'send_decision_card', {
+          template: 'pr-review',
+          input: {},
+          dry_run: true,
+        });
         const missingOk =
           Array.isArray(invalid.payload?.missing) &&
           invalid.payload.missing.length > 0 &&
@@ -230,7 +288,14 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
           invalid.payload?.template === 'pr-review' &&
           missingOk &&
           !fs.existsSync(storePath);
-        addCheck('send_decision_card_invalid', okInvalid, okInvalid ? 'structured missing-evidence error, no store write' : `payload=${redact(JSON.stringify(invalid.payload).slice(0, 220))}`, 'C7_TOOL_RESULT_MISMATCH');
+        addCheck(
+          'send_decision_card_invalid',
+          okInvalid,
+          okInvalid
+            ? 'structured missing-evidence error, no store write'
+            : `payload=${redact(JSON.stringify(invalid.payload).slice(0, 220))}`,
+          'C7_TOOL_RESULT_MISMATCH',
+        );
       }
       {
         const metrics = await callAndRecord(clientA, 'get_decision_metrics', { store_path: storePath });
@@ -239,7 +304,16 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
           metrics.response?.isError !== true &&
           p?.tool === 'get_decision_metrics' &&
           p?.counts_by_state &&
-          ['sent', 'resolved', 'applied', 'failed', 'expired', 'cancelled', 'invalidated', 'unauthorized_attempts'].every((key) => key in p.counts_by_state) &&
+          [
+            'sent',
+            'resolved',
+            'applied',
+            'failed',
+            'expired',
+            'cancelled',
+            'invalidated',
+            'unauthorized_attempts',
+          ].every((key) => key in p.counts_by_state) &&
           'closed_loop_rate' in p &&
           'response_latency_ms' in p &&
           'execution_latency_ms' in p &&
@@ -252,14 +326,21 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
           bad.response?.isError === true &&
           bad.payload?.code === 'INVALID_TOOL_ARGUMENTS' &&
           (before === null ? after === null : after !== null && before.equals(after));
-        addCheck('get_decision_metrics', okMetrics && okBad, okMetrics && okBad ? 'metrics keys and invalid since' : `keys=${sortedKeys(p).join(',')} bad=${bad.payload?.code}`, 'C7_METRICS_CONTRACT_MISMATCH');
+        addCheck(
+          'get_decision_metrics',
+          okMetrics && okBad,
+          okMetrics && okBad
+            ? 'metrics keys and invalid since'
+            : `keys=${sortedKeys(p).join(',')} bad=${bad.payload?.code}`,
+          'C7_METRICS_CONTRACT_MISMATCH',
+        );
       }
       {
         // Seed pending and resolved records through public APIs.
         const harness = writeHarness(sandbox.root, effectivePackageDir, 'seed-store.mjs', [
           "import assert from 'node:assert/strict';",
           `const pkg = ${JSON.stringify(effectivePackageDir)};`,
-          "const { normalizeDecisionRequest, HitlRequestStore } = await import(`file://${pkg}/src/index.mjs`);",
+          'const { normalizeDecisionRequest, HitlRequestStore } = await import(`file://${pkg}/src/index.mjs`);',
           `const store = new HitlRequestStore({ filePath: ${JSON.stringify(storePath)} });`,
           "const pending = normalizeDecisionRequest({ request_id: 'req_gate_pending', source_bot: 'release-gate', kind: 'approval', title: 'Gate', summary: 'Pending seed' });",
           'store.register(pending, {});',
@@ -270,13 +351,36 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
           "assert.equal(store.get('req_gate_resolved').status, 'resolved');",
           '',
         ]);
-        const seeded = await runCommand({ command: process.execPath, args: [harness], cwd: sandbox.project, env: baseEnv, timeoutMs: 30000 });
+        const seeded = await runCommand({
+          command: process.execPath,
+          args: [harness],
+          cwd: sandbox.project,
+          env: baseEnv,
+          timeoutMs: 30000,
+        });
         outputs.push(seeded.stdout, seeded.stderr);
         const seedOk = seeded.code === 0;
-        const missing = await callAndRecord(clientA, 'wait_for_decision', { request_id: 'req_gate_missing', store_path: storePath, timeout_ms: 0 });
-        const pending = await callAndRecord(clientA, 'wait_for_decision', { request_id: 'req_gate_pending', store_path: storePath, timeout_ms: 100, poll_interval_ms: 10 });
-        const resolved = await callAndRecord(clientA, 'wait_for_decision', { request_id: 'req_gate_resolved', store_path: storePath, timeout_ms: 0 });
-        const invalid = await callAndRecord(clientA, 'wait_for_decision', { request_id: 'x', timeout_ms: -1, store_path: storePath });
+        const missing = await callAndRecord(clientA, 'wait_for_decision', {
+          request_id: 'req_gate_missing',
+          store_path: storePath,
+          timeout_ms: 0,
+        });
+        const pending = await callAndRecord(clientA, 'wait_for_decision', {
+          request_id: 'req_gate_pending',
+          store_path: storePath,
+          timeout_ms: 100,
+          poll_interval_ms: 10,
+        });
+        const resolved = await callAndRecord(clientA, 'wait_for_decision', {
+          request_id: 'req_gate_resolved',
+          store_path: storePath,
+          timeout_ms: 0,
+        });
+        const invalid = await callAndRecord(clientA, 'wait_for_decision', {
+          request_id: 'x',
+          timeout_ms: -1,
+          store_path: storePath,
+        });
         const okMissing =
           missing.response?.isError === true &&
           missing.payload?.ok === false &&
@@ -290,7 +394,18 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
           pending.payload?.code === 'TIMEOUT' &&
           pending.payload?.found === true &&
           pending.payload?.status === 'pending';
-        const resolvedKeys = ['decision_resolved', 'expired', 'found', 'ok', 'poll_count', 'request_id', 'resolution', 'status', 'timed_out', 'waited_ms'];
+        const resolvedKeys = [
+          'decision_resolved',
+          'expired',
+          'found',
+          'ok',
+          'poll_count',
+          'request_id',
+          'resolution',
+          'status',
+          'timed_out',
+          'waited_ms',
+        ];
         const okResolved =
           resolved.response?.isError === false &&
           resolvedKeys.every((key) => key in (resolved.payload ?? {})) &&
@@ -306,7 +421,9 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
         addCheck(
           'wait_for_decision',
           ok,
-          ok ? 'missing, pending timeout, resolved terminal, invalid args' : `seed=${seedOk} missing=${okMissing} pending=${okPending} resolved=${okResolved} invalid=${okInvalid}`,
+          ok
+            ? 'missing, pending timeout, resolved terminal, invalid args'
+            : `seed=${seedOk} missing=${okMissing} pending=${okPending} resolved=${okResolved} invalid=${okInvalid}`,
           'C7_WAIT_CONTRACT_MISMATCH',
         );
       }
@@ -315,21 +432,46 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
         const peek = await callAndRecord(clientA, 'peek_inbound_inbox', {});
         const claim = await callAndRecord(clientA, 'claim_inbound_batch', {});
         const ack = await callAndRecord(clientA, 'ack_inbound_messages', { message_ids: ['om_gate_sentinel'] });
-        const ok = [peek, claim, ack].every((entry) => entry.response?.isError === true && entry.payload?.ok === false && entry.payload?.code === 'INBOX_NOT_CONFIGURED');
-        addCheck('inbox_unconfigured', ok, ok ? 'all three inbox tools INBOX_NOT_CONFIGURED' : `codes=${[peek, claim, ack].map((e) => e.payload?.code).join(',')}`, 'C7_INBOX_CONTRACT_MISMATCH');
+        const ok = [peek, claim, ack].every(
+          (entry) =>
+            entry.response?.isError === true &&
+            entry.payload?.ok === false &&
+            entry.payload?.code === 'INBOX_NOT_CONFIGURED',
+        );
+        addCheck(
+          'inbox_unconfigured',
+          ok,
+          ok
+            ? 'all three inbox tools INBOX_NOT_CONFIGURED'
+            : `codes=${[peek, claim, ack].map((e) => e.payload?.code).join(',')}`,
+          'C7_INBOX_CONTRACT_MISMATCH',
+        );
       }
       const infoA = await closeClient(clientA);
       clientA = null;
-      const netA = fs.existsSync(baseEnv.GATE_NETWORK_LOG) ? fs.readFileSync(baseEnv.GATE_NETWORK_LOG, 'utf8').trim() : '';
-      addCheck('network_zero', netA === '', netA === '' ? 'zero network attempts in session A' : 'network log non-empty', 'C7_NETWORK_ATTEMPTED');
-      if (infoA.protocolErrors?.length) addCheck('protocol_errors', false, infoA.protocolErrors.join('; '), 'C7_PROTOCOL_ERROR');
+      const netA = fs.existsSync(baseEnv.GATE_NETWORK_LOG)
+        ? fs.readFileSync(baseEnv.GATE_NETWORK_LOG, 'utf8').trim()
+        : '';
+      addCheck(
+        'network_zero',
+        netA === '',
+        netA === '' ? 'zero network attempts in session A' : 'network log non-empty',
+        'C7_NETWORK_ATTEMPTED',
+      );
+      if (infoA.protocolErrors?.length)
+        addCheck('protocol_errors', false, infoA.protocolErrors.join('; '), 'C7_PROTOCOL_ERROR');
     } catch (error) {
       if (clientA) {
         try {
           await closeClient(clientA);
         } catch {}
       }
-      addCheck('session_a', false, redact(String(error?.message ?? error)), error?.code === 'MCP_PROTOCOL_ERROR' ? 'C7_PROTOCOL_ERROR' : 'C7_SPAWN_FAILED');
+      addCheck(
+        'session_a',
+        false,
+        redact(String(error?.message ?? error)),
+        error?.code === 'MCP_PROTOCOL_ERROR' ? 'C7_PROTOCOL_ERROR' : 'C7_SPAWN_FAILED',
+      );
     }
 
     // Session B: configured inbox
@@ -338,7 +480,7 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
       const harness = writeHarness(sandbox.root, effectivePackageDir, 'seed-inbox.mjs', [
         "import assert from 'node:assert/strict';",
         `const pkg = ${JSON.stringify(effectivePackageDir)};`,
-        "const { createInboundInbox } = await import(`file://${pkg}/src/index.mjs`);",
+        'const { createInboundInbox } = await import(`file://${pkg}/src/index.mjs`);',
         "const t0 = Date.parse('2026-12-21T00:00:00.000Z');",
         `const inbox = createInboundInbox({ dir: ${JSON.stringify(inboxDir)}, now: () => t0, ackTimeoutMs: 60000, scrubber: (t) => String(t) });`,
         'const records = [',
@@ -353,9 +495,20 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
         'assert.equal(inbox.peekUnacked({ limit: 50 }).total_batches, 2);',
         '',
       ]);
-      const seeded = await runCommand({ command: process.execPath, args: [harness], cwd: sandbox.project, env: baseEnv, timeoutMs: 30000 });
+      const seeded = await runCommand({
+        command: process.execPath,
+        args: [harness],
+        cwd: sandbox.project,
+        env: baseEnv,
+        timeoutMs: 30000,
+      });
       outputs.push(seeded.stdout, seeded.stderr);
-      addCheck('inbox_seed', seeded.code === 0, seeded.code === 0 ? 'two enrichment-ready records seeded' : redact(seeded.stderr.trim()), 'C7_INBOX_CONTRACT_MISMATCH');
+      addCheck(
+        'inbox_seed',
+        seeded.code === 0,
+        seeded.code === 0 ? 'two enrichment-ready records seeded' : redact(seeded.stderr.trim()),
+        'C7_INBOX_CONTRACT_MISMATCH',
+      );
       const envB = sandboxEnv(sandbox, {
         network: true,
         protectedRoots,
@@ -366,17 +519,30 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
         },
       });
       assertIsolatedEnv(envB, { sandbox, protectedRoots, forbiddenValues: Object.values(SENTINELS) });
-      const clientB = createMcpClient({ command: process.execPath, args: [mcpBin], env: envB, cwd: sandbox.project, requestTimeoutMs: 20000 });
+      const clientB = createMcpClient({
+        command: process.execPath,
+        args: [mcpBin],
+        env: envB,
+        cwd: sandbox.project,
+        requestTimeoutMs: 20000,
+      });
       try {
-        await clientB.request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'release-gate', version: '1.0' } });
+        await clientB.request('initialize', {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'release-gate', version: '1.0' },
+        });
         clientB.notify('notifications/initialized', {});
         const inboxFile = path.join(inboxDir, 'inbox.json');
         const readInboxBytes = () => {
           if (!fs.existsSync(inboxDir)) return null;
-          const entries = fs.readdirSync(inboxDir).sort().map((name) => {
-            const full = path.join(inboxDir, name);
-            return fs.statSync(full).isFile() ? `${name}:${fs.readFileSync(full).toString('base64')}` : `${name}:dir`;
-          });
+          const entries = fs
+            .readdirSync(inboxDir)
+            .sort()
+            .map((name) => {
+              const full = path.join(inboxDir, name);
+              return fs.statSync(full).isFile() ? `${name}:${fs.readFileSync(full).toString('base64')}` : `${name}:dir`;
+            });
           return entries.join('|');
         };
         const baseline = readInboxBytes();
@@ -391,9 +557,19 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
           peek1.payload?.truncated === false &&
           batches.length === 2 &&
           batches.every((b) => b.state === 'received' && b.claimable === true && b.message_count === 1) &&
-          deepEqual(batches.map((b) => b.message_ids[0]), [SENTINELS.msg1, SENTINELS.msg2]) &&
+          deepEqual(
+            batches.map((b) => b.message_ids[0]),
+            [SENTINELS.msg1, SENTINELS.msg2],
+          ) &&
           readInboxBytes() === baseline;
-        addCheck('inbox_peek_initial', okPeek1, okPeek1 ? 'two claimable batches, read-only' : `payload=${redact(JSON.stringify(peek1.payload).slice(0, 240))}`, 'C7_INBOX_CONTRACT_MISMATCH');
+        addCheck(
+          'inbox_peek_initial',
+          okPeek1,
+          okPeek1
+            ? 'two claimable batches, read-only'
+            : `payload=${redact(JSON.stringify(peek1.payload).slice(0, 240))}`,
+          'C7_INBOX_CONTRACT_MISMATCH',
+        );
 
         const claim1 = await callAndRecord(clientB, 'claim_inbound_batch', { limit: 1 });
         const lease1 = claim1.payload?.batches?.[0]?.lease_id ?? claim1.payload?.lease_id;
@@ -407,9 +583,19 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
           (claim1Batch?.chat_id === SENTINELS.chat1 || claim1.payload?.batch?.chat_id === SENTINELS.chat1) &&
           typeof lease1v === 'string' &&
           lease1v.length > 0;
-        addCheck('inbox_claim_first', okClaim1, okClaim1 ? 'first batch claimed with lease' : `payload=${redact(JSON.stringify(claim1.payload).slice(0, 260))}`, 'C7_INBOX_CONTRACT_MISMATCH');
+        addCheck(
+          'inbox_claim_first',
+          okClaim1,
+          okClaim1
+            ? 'first batch claimed with lease'
+            : `payload=${redact(JSON.stringify(claim1.payload).slice(0, 260))}`,
+          'C7_INBOX_CONTRACT_MISMATCH',
+        );
 
-        const wrongLease = await callAndRecord(clientB, 'ack_inbound_messages', { message_ids: [SENTINELS.msg1], lease_id: 'wrong-lease' });
+        const wrongLease = await callAndRecord(clientB, 'ack_inbound_messages', {
+          message_ids: [SENTINELS.msg1],
+          lease_id: 'wrong-lease',
+        });
         const okWrong =
           wrongLease.response?.isError === true &&
           wrongLease.payload?.ok === false &&
@@ -417,9 +603,17 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
           deepEqual(wrongLease.payload?.in_flight, [SENTINELS.msg1]) &&
           wrongLease.payload?.errors?.[0]?.code === 'INBOX_LEASE_MISMATCH' &&
           wrongLease.payload?.errors?.[0]?.message_id === SENTINELS.msg1;
-        addCheck('inbox_wrong_lease', okWrong, okWrong ? 'wrong lease rejected' : `payload=${redact(JSON.stringify(wrongLease.payload).slice(0, 240))}`, 'C7_INBOX_CONTRACT_MISMATCH');
+        addCheck(
+          'inbox_wrong_lease',
+          okWrong,
+          okWrong ? 'wrong lease rejected' : `payload=${redact(JSON.stringify(wrongLease.payload).slice(0, 240))}`,
+          'C7_INBOX_CONTRACT_MISMATCH',
+        );
 
-        const ack1 = await callAndRecord(clientB, 'ack_inbound_messages', { message_ids: [SENTINELS.msg1], lease_id: lease1v });
+        const ack1 = await callAndRecord(clientB, 'ack_inbound_messages', {
+          message_ids: [SENTINELS.msg1],
+          lease_id: lease1v,
+        });
         const okAck1 =
           ack1.response?.isError !== true &&
           ack1.payload?.ok === true &&
@@ -427,7 +621,12 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
           ack1.payload?.configured === true &&
           deepEqual(ack1.payload?.acked, [SENTINELS.msg1]) &&
           deepEqual(ack1.payload?.errors, []);
-        addCheck('inbox_ack_first', okAck1, okAck1 ? 'first batch acknowledged' : `payload=${redact(JSON.stringify(ack1.payload).slice(0, 240))}`, 'C7_INBOX_CONTRACT_MISMATCH');
+        addCheck(
+          'inbox_ack_first',
+          okAck1,
+          okAck1 ? 'first batch acknowledged' : `payload=${redact(JSON.stringify(ack1.payload).slice(0, 240))}`,
+          'C7_INBOX_CONTRACT_MISMATCH',
+        );
 
         const beforeReack = readInboxBytes();
         const reack = await callAndRecord(clientB, 'ack_inbound_messages', { message_ids: [SENTINELS.msg1] });
@@ -438,7 +637,12 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
           deepEqual(reack.payload?.already_acked, [SENTINELS.msg1]) &&
           deepEqual(reack.payload?.errors, []) &&
           readInboxBytes() === beforeReack;
-        addCheck('inbox_reack', okReack, okReack ? 'idempotent re-ack' : `payload=${redact(JSON.stringify(reack.payload).slice(0, 240))}`, 'C7_INBOX_CONTRACT_MISMATCH');
+        addCheck(
+          'inbox_reack',
+          okReack,
+          okReack ? 'idempotent re-ack' : `payload=${redact(JSON.stringify(reack.payload).slice(0, 240))}`,
+          'C7_INBOX_CONTRACT_MISMATCH',
+        );
 
         const claim2 = await callAndRecord(clientB, 'claim_inbound_batch', { limit: 1 });
         const claim2Batch = claim2.payload?.batches?.[0] ?? claim2.payload?.claimed?.[0] ?? claim2.payload?.batch;
@@ -450,10 +654,26 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
           claim2Batch?.chat_id === SENTINELS.chat2 &&
           typeof lease2v === 'string' &&
           lease2v.length > 0;
-        addCheck('inbox_claim_second', okClaim2, okClaim2 ? 'second batch claimed' : `payload=${redact(JSON.stringify(claim2.payload).slice(0, 260))}`, 'C7_INBOX_CONTRACT_MISMATCH');
-        const ack2 = await callAndRecord(clientB, 'ack_inbound_messages', { message_ids: [SENTINELS.msg2], lease_id: lease2v });
-        const okAck2 = ack2.response?.isError !== true && ack2.payload?.ok === true && deepEqual(ack2.payload?.acked, [SENTINELS.msg2]);
-        addCheck('inbox_ack_second', okAck2, okAck2 ? 'second batch acknowledged' : `payload=${redact(JSON.stringify(ack2.payload).slice(0, 240))}`, 'C7_INBOX_CONTRACT_MISMATCH');
+        addCheck(
+          'inbox_claim_second',
+          okClaim2,
+          okClaim2 ? 'second batch claimed' : `payload=${redact(JSON.stringify(claim2.payload).slice(0, 260))}`,
+          'C7_INBOX_CONTRACT_MISMATCH',
+        );
+        const ack2 = await callAndRecord(clientB, 'ack_inbound_messages', {
+          message_ids: [SENTINELS.msg2],
+          lease_id: lease2v,
+        });
+        const okAck2 =
+          ack2.response?.isError !== true &&
+          ack2.payload?.ok === true &&
+          deepEqual(ack2.payload?.acked, [SENTINELS.msg2]);
+        addCheck(
+          'inbox_ack_second',
+          okAck2,
+          okAck2 ? 'second batch acknowledged' : `payload=${redact(JSON.stringify(ack2.payload).slice(0, 240))}`,
+          'C7_INBOX_CONTRACT_MISMATCH',
+        );
 
         const peekFinal = await callAndRecord(clientB, 'peek_inbound_inbox', { limit: 50 });
         const okFinal =
@@ -462,31 +682,66 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
           peekFinal.payload?.total_batches === 0 &&
           deepEqual(peekFinal.payload?.batches, []) &&
           peekFinal.payload?.truncated === false;
-        addCheck('inbox_peek_final', okFinal, okFinal ? 'final peek empty' : `payload=${redact(JSON.stringify(peekFinal.payload).slice(0, 220))}`, 'C7_INBOX_CONTRACT_MISMATCH');
+        addCheck(
+          'inbox_peek_final',
+          okFinal,
+          okFinal ? 'final peek empty' : `payload=${redact(JSON.stringify(peekFinal.payload).slice(0, 220))}`,
+          'C7_INBOX_CONTRACT_MISMATCH',
+        );
 
         const beforeInvalid = readInboxBytes();
         const inv1 = await callAndRecord(clientB, 'peek_inbound_inbox', { limit: 0 });
         const inv2 = await callAndRecord(clientB, 'peek_inbound_inbox', { limit: 501 });
         const inv3 = await callAndRecord(clientB, 'claim_inbound_batch', { limit: 0 });
         const okInvalid =
-          [inv1, inv2, inv3].every((entry) =>
-            entry.response?.isError === true &&
-            entry.payload?.ok === false &&
-            entry.payload?.code === 'INVALID_TOOL_ARGUMENTS' &&
-            typeof entry.payload?.tool === 'string' &&
-            entry.payload.errors?.some((e) => e.path === 'arguments.limit' && /(1\.\.500|1\.\d*500|1\.\.50|between)/i.test(String(e.why ?? ''))),
-          ) &&
-          readInboxBytes() === beforeInvalid;
-        addCheck('inbox_invalid_limits', okInvalid, okInvalid ? 'bounds rejected without writes' : `codes=${[inv1, inv2, inv3].map((e) => e.payload?.code).join(',')}`, 'C7_INBOX_CONTRACT_MISMATCH');
+          [inv1, inv2, inv3].every(
+            (entry) =>
+              entry.response?.isError === true &&
+              entry.payload?.ok === false &&
+              entry.payload?.code === 'INVALID_TOOL_ARGUMENTS' &&
+              typeof entry.payload?.tool === 'string' &&
+              entry.payload.errors?.some(
+                (e) =>
+                  e.path === 'arguments.limit' && /(1\.\.500|1\.\d*500|1\.\.50|between)/i.test(String(e.why ?? '')),
+              ),
+          ) && readInboxBytes() === beforeInvalid;
+        addCheck(
+          'inbox_invalid_limits',
+          okInvalid,
+          okInvalid
+            ? 'bounds rejected without writes'
+            : `codes=${[inv1, inv2, inv3].map((e) => e.payload?.code).join(',')}`,
+          'C7_INBOX_CONTRACT_MISMATCH',
+        );
         const ackEnvelope = ack2.payload ?? {};
-        const okEnvelope = ['ok', 'acked', 'already_acked', 'received', 'in_flight', 'dead_letter', 'unknown', 'errors'].every((key) => key in ackEnvelope);
-        addCheck('inbox_ack_envelope', okEnvelope, okEnvelope ? 'ack envelope complete' : `keys=${sortedKeys(ackEnvelope).join(',')}`, 'C7_INBOX_CONTRACT_MISMATCH');
+        const okEnvelope = [
+          'ok',
+          'acked',
+          'already_acked',
+          'received',
+          'in_flight',
+          'dead_letter',
+          'unknown',
+          'errors',
+        ].every((key) => key in ackEnvelope);
+        addCheck(
+          'inbox_ack_envelope',
+          okEnvelope,
+          okEnvelope ? 'ack envelope complete' : `keys=${sortedKeys(ackEnvelope).join(',')}`,
+          'C7_INBOX_CONTRACT_MISMATCH',
+        );
       } finally {
         const infoB = await closeClient(clientB);
-        if (infoB.protocolErrors?.length) addCheck('protocol_errors_b', false, infoB.protocolErrors.join('; '), 'C7_PROTOCOL_ERROR');
+        if (infoB.protocolErrors?.length)
+          addCheck('protocol_errors_b', false, infoB.protocolErrors.join('; '), 'C7_PROTOCOL_ERROR');
       }
       const netB = fs.existsSync(envB.GATE_NETWORK_LOG) ? fs.readFileSync(envB.GATE_NETWORK_LOG, 'utf8').trim() : '';
-      addCheck('network_zero_b', netB === '', netB === '' ? 'zero network attempts in session B' : 'network log non-empty', 'C7_NETWORK_ATTEMPTED');
+      addCheck(
+        'network_zero_b',
+        netB === '',
+        netB === '' ? 'zero network attempts in session B' : 'network log non-empty',
+        'C7_NETWORK_ATTEMPTED',
+      );
     } catch (error) {
       addCheck('session_b', false, redact(String(error?.message ?? error)), 'C7_INBOX_CONTRACT_MISMATCH');
     }
@@ -496,7 +751,12 @@ export async function runC7({ repoRoot, packageDir, keep = false, protectedRoots
       const sentinels = [SENTINELS.appId, SENTINELS.secret];
       const combined = outputs.join('\n');
       const leaked = sentinels.some((value) => combined.includes(value));
-      addCheck('secret_zero', !leaked, leaked ? 'a sentinel value appeared in tool output' : 'zero sentinel echo', 'C7_SECRET_ECHOED');
+      addCheck(
+        'secret_zero',
+        !leaked,
+        leaked ? 'a sentinel value appeared in tool output' : 'zero sentinel echo',
+        'C7_SECRET_ECHOED',
+      );
     }
   } catch (error) {
     addCheck('mcp', false, redact(String(error?.message ?? error)), 'C7_SPAWN_FAILED');

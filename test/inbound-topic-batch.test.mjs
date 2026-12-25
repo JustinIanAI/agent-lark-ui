@@ -5,11 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 
-import {
-  createInboundInbox,
-  deriveBatchId,
-  deriveTopicBatchId,
-} from '../src/inbound-inbox.mjs';
+import { createInboundInbox, deriveBatchId, deriveTopicBatchId } from '../src/inbound-inbox.mjs';
 import { createIncomingHandler } from '../src/bridge.mjs';
 import { createLogger } from '../src/logger.mjs';
 import { describeConfig, loadConfig } from '../src/config.mjs';
@@ -84,19 +80,13 @@ function captureLogger() {
 test('topic-batch: deriveTopicBatchId hashes the exact canonical tuple', () => {
   const expected = sha256(JSON.stringify(['oc_1', 'root', 'om_root', 'om_a', 'om_b']));
   assert.equal(deriveTopicBatchId('oc_1', 'om_root', ['om_b', 'om_a']), expected);
-  assert.notEqual(
-    deriveTopicBatchId('oc_1', 'om_root', ['om_a', 'om_b']),
-    deriveBatchId('oc_1', ['om_a', 'om_b']),
-  );
+  assert.notEqual(deriveTopicBatchId('oc_1', 'om_root', ['om_a', 'om_b']), deriveBatchId('oc_1', ['om_a', 'om_b']));
 });
 
 test('topic-batch: createInboundInbox rejects a non-boolean batchByRoot', (t) => {
   const dir = tempDir(t);
   for (const bad of ['true', 1, null]) {
-    assert.throws(
-      () => createInboundInbox({ dir, scrubber: (x) => x, batchByRoot: bad }),
-      TypeError,
-    );
+    assert.throws(() => createInboundInbox({ dir, scrubber: (x) => x, batchByRoot: bad }), TypeError);
   }
 });
 
@@ -110,7 +100,10 @@ test('topic-batch: default false groups different roots into one legacy batch', 
   assert.equal(preview.batches.length, 1);
   assert.equal(preview.batches[0].batch_id, expectedId);
   const claimed = inbox.claimBatch('oc_1', { at: 1_700_000_000_000 });
-  assert.deepEqual(claimed.map((r) => r.message_id), ['om_a', 'om_b', 'om_c']);
+  assert.deepEqual(
+    claimed.map((r) => r.message_id),
+    ['om_a', 'om_b', 'om_c'],
+  );
   assert.equal(claimed[0].batch_id, expectedId);
 });
 
@@ -135,19 +128,31 @@ test('topic-batch: enabled partitions by chat and trimmed root; rootless fallbac
 
   // Claim order: non-empty roots ascending (om_root_a then om_root_b), then rootless.
   const first = inbox.claimBatch('oc_1', { at: 1_700_000_000_000 });
-  assert.deepEqual(first.map((r) => r.message_id), ['om_a1', 'om_a2']);
+  assert.deepEqual(
+    first.map((r) => r.message_id),
+    ['om_a1', 'om_a2'],
+  );
   assert.equal(first[0].batch_id, expectedA);
   const second = inbox.claimBatch('oc_1', { at: 1_700_000_000_001 });
-  assert.deepEqual(second.map((r) => r.message_id), ['om_b']);
+  assert.deepEqual(
+    second.map((r) => r.message_id),
+    ['om_b'],
+  );
   assert.equal(second[0].batch_id, expectedB);
   const third = inbox.claimBatch('oc_1', { at: 1_700_000_000_002 });
-  assert.deepEqual(third.map((r) => r.message_id), ['om_rootless']);
+  assert.deepEqual(
+    third.map((r) => r.message_id),
+    ['om_rootless'],
+  );
   assert.equal(third[0].batch_id, expectedRootless);
   assert.deepEqual(inbox.claimBatch('oc_1', { at: 1_700_000_000_003 }), []);
 
   // Other chat retains its own partition id.
   const other = inbox.claimBatch('oc_2', { at: 1_700_000_000_004 });
-  assert.deepEqual(other.map((r) => r.message_id), ['om_other_chat']);
+  assert.deepEqual(
+    other.map((r) => r.message_id),
+    ['om_other_chat'],
+  );
   assert.equal(other[0].batch_id, deriveTopicBatchId('oc_2', 'om_root_a', ['om_other_chat']));
 });
 
@@ -163,7 +168,10 @@ test('topic-batch: existing non-null batch group is claimed first intact', (t) =
 
   enqueueClaimable(inbox, { message_id: 'om_fresh', root_id: 'om_root_a' });
   const next = inbox.claimBatch('oc_1', { at: 102 });
-  assert.deepEqual(next.map((r) => r.message_id), ['om_existing']);
+  assert.deepEqual(
+    next.map((r) => r.message_id),
+    ['om_existing'],
+  );
   assert.equal(next[0].batch_id, existingBatchId);
 });
 
@@ -201,10 +209,13 @@ test('topic-batch: requeueUnacked re-partitions per trimmed root and fallback', 
   for (let guard = 0; guard < 10; guard += 1) {
     const next = inbox.claimBatch('oc_1', { at: 301 + guard });
     if (next.length === 0) break;
-    inbox.markDispatched(next.map((r) => r.message_id), {
-      batchId: next[0].batch_id,
-      at: 301 + guard,
-    });
+    inbox.markDispatched(
+      next.map((r) => r.message_id),
+      {
+        batchId: next[0].batch_id,
+        at: 301 + guard,
+      },
+    );
   }
   inbox.requeueUnacked(['om_a1'], { at: 302 });
   assert.equal(inbox.recordFor('om_a1').batch_id, deriveTopicBatchId('oc_1', 'om_root_a', ['om_a1']));
@@ -288,7 +299,10 @@ test('topic-batch: dispatchChat retains default single-group behavior and failur
   handler.tick({ at: 1_700_000_000_000 });
   await handler.flush();
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0].messages.map((m) => m.message_id), ['om_a', 'om_b']);
+  assert.deepEqual(
+    calls[0].messages.map((m) => m.message_id),
+    ['om_a', 'om_b'],
+  );
   assert.equal(inbox.recordFor('om_a').state, 'received');
   assert.equal(inbox.recordFor('om_b').state, 'received');
   assert.equal(inbox.recordFor('om_a').attempts, 1);

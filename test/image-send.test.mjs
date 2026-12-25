@@ -4,17 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import {
-  ImageSendError,
-  buildImageCard,
-  sendImageMessage,
-} from '../src/image-send.mjs';
-import {
-  IMAGE_SEND_USAGE,
-  UsageError,
-  main,
-  parseImageSendArgs,
-} from '../src/image-send-cli.mjs';
+import { ImageSendError, buildImageCard, sendImageMessage } from '../src/image-send.mjs';
+import { IMAGE_SEND_USAGE, UsageError, main, parseImageSendArgs } from '../src/image-send-cli.mjs';
 
 const PNG = Buffer.concat([
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
@@ -46,7 +37,7 @@ function capture() {
   };
 }
 
-function makeClient({ uploadResponse, sendResponse } = {}) {
+function makeClient({ uploadResponse = undefined, sendResponse = undefined } = {}) {
   const calls = { uploads: [], replies: [], creates: [] };
   const client = {
     im: {
@@ -107,30 +98,14 @@ test('parseImageSendArgs parses image mode with chat target', () => {
 });
 
 test('parseImageSendArgs defaults and validation errors', () => {
-  const defaults = parseImageSendArgs([
-    '--image',
-    '/tmp/a.png',
-    '--message-id',
-    'om_msg_1',
-  ]);
+  const defaults = parseImageSendArgs(['--image', '/tmp/a.png', '--message-id', 'om_msg_1']);
   assert.equal(defaults.mode, 'image');
   assert.equal(defaults.envFile, undefined);
 
   assert.throws(() => parseImageSendArgs(['--chat-id', 'oc_1']), UsageError);
+  assert.throws(() => parseImageSendArgs(['--image', '/tmp/a.png']), /One of --message-id or --chat-id is required/);
   assert.throws(
-    () => parseImageSendArgs(['--image', '/tmp/a.png']),
-    /One of --message-id or --chat-id is required/,
-  );
-  assert.throws(
-    () =>
-      parseImageSendArgs([
-        '--image',
-        '/tmp/a.png',
-        '--chat-id',
-        'oc_1',
-        '--message-id',
-        'om_1',
-      ]),
+    () => parseImageSendArgs(['--image', '/tmp/a.png', '--chat-id', 'oc_1', '--message-id', 'om_1']),
     /exactly one/,
   );
   assert.throws(
@@ -142,15 +117,7 @@ test('parseImageSendArgs defaults and validation errors', () => {
     /--message-id must start with "om_"/,
   );
   assert.throws(
-    () =>
-      parseImageSendArgs([
-        '--image',
-        '/tmp/a.png',
-        '--chat-id',
-        'oc_1',
-        '--mode',
-        'video',
-      ]),
+    () => parseImageSendArgs(['--image', '/tmp/a.png', '--chat-id', 'oc_1', '--mode', 'video']),
     /--mode must be "image" or "card"/,
   );
   assert.throws(
@@ -291,10 +258,7 @@ test('sendImageMessage surfaces upload and send failures as ImageSendError', asy
         target: { type: 'chat', id: 'oc_chat_1' },
         imagePath: file,
       }),
-    (error) =>
-      error instanceof ImageSendError &&
-      error.code === 'FEISHU_API_ERROR' &&
-      /230001/.test(error.message),
+    (error) => error instanceof ImageSendError && error.code === 'FEISHU_API_ERROR' && /230001/.test(error.message),
   );
 });
 
@@ -311,19 +275,11 @@ test('CLI main --dry-run --json prints a machine-readable plan without credentia
   const file = writePng(t);
   const stdout = capture();
   const stderr = capture();
-  const code = await main(
-    [
-      '--image',
-      file,
-      '--chat-id',
-      'oc_chat_1',
-      '--mode',
-      'image',
-      '--dry-run',
-      '--json',
-    ],
-    { stdout, stderr, env: {} },
-  );
+  const code = await main(['--image', file, '--chat-id', 'oc_chat_1', '--mode', 'image', '--dry-run', '--json'], {
+    stdout,
+    stderr,
+    env: {},
+  });
 
   assert.equal(code, 0);
   assert.equal(stderr.text, '');
@@ -366,7 +322,10 @@ test('CLI main --dry-run --json card mode includes a Card 2.0 preview', async (t
   assert.equal(result.mode, 'card');
   assert.equal(result.card.schema, '2.0');
   assert.equal(result.card.header.title.content, 'Preview');
-  assert.equal(result.card.body.elements.some((entry) => entry.tag === 'img'), true);
+  assert.equal(
+    result.card.body.elements.some((entry) => entry.tag === 'img'),
+    true,
+  );
   assert.equal(result.message.msg_type, 'interactive');
   assert.deepEqual(JSON.parse(result.message.content), result.card);
 });
@@ -375,13 +334,7 @@ test('CLI main rejects a missing image file with exit code 2', async () => {
   const stdout = capture();
   const stderr = capture();
   const code = await main(
-    [
-      '--image',
-      path.join(os.tmpdir(), 'agent-lark-image-send-missing.png'),
-      '--chat-id',
-      'oc_chat_1',
-      '--dry-run',
-    ],
+    ['--image', path.join(os.tmpdir(), 'agent-lark-image-send-missing.png'), '--chat-id', 'oc_chat_1', '--dry-run'],
     { stdout, stderr, env: {} },
   );
   assert.equal(code, 2);
@@ -398,19 +351,7 @@ test('CLI main sends with injected client and prints a JSON result', async (t) =
   const stderr = capture();
   const { client, calls } = makeClient();
   const code = await main(
-    [
-      '--image',
-      file,
-      '--chat-id',
-      'oc_chat_1',
-      '--mode',
-      'card',
-      '--title',
-      'Live',
-      '--json',
-      '--env-file',
-      envFile,
-    ],
+    ['--image', file, '--chat-id', 'oc_chat_1', '--mode', 'card', '--title', 'Live', '--json', '--env-file', envFile],
     {
       stdout,
       stderr,
@@ -430,7 +371,7 @@ test('CLI main sends with injected client and prints a JSON result', async (t) =
   assert.equal(result.message_id, 'om_create_1');
 });
 
-function attachReactionMock(client, { listError } = {}) {
+function attachReactionMock(client, { listError = undefined } = {}) {
   const reactionCalls = { lists: [], adds: [], deletes: [] };
   client.im.messageReaction = {
     list: async (params) => {
@@ -478,20 +419,11 @@ test('parseImageSendArgs supports --no-reaction and --done-emoji', () => {
   assert.equal(opts.noReaction, true);
   assert.equal(opts.doneEmoji, 'THUMBSUP');
   assert.equal(
-    parseImageSendArgs(['--image', '/tmp/a.png', '--message-id', 'om_msg_1', '--done-emoji', 'none'])
-      .doneEmoji,
+    parseImageSendArgs(['--image', '/tmp/a.png', '--message-id', 'om_msg_1', '--done-emoji', 'none']).doneEmoji,
     '',
   );
   assert.throws(
-    () =>
-      parseImageSendArgs([
-        '--image',
-        '/tmp/a.png',
-        '--message-id',
-        'om_msg_1',
-        '--done-emoji',
-        'bad emoji!',
-      ]),
+    () => parseImageSendArgs(['--image', '/tmp/a.png', '--message-id', 'om_msg_1', '--done-emoji', 'bad emoji!']),
     (error) => error instanceof UsageError && /--done-emoji/.test(error.message),
   );
 });
@@ -530,9 +462,7 @@ test('CLI main --message-id image send replaces app working reaction with DONE',
   assert.deepEqual(reactionCalls.lists, [
     { path: { message_id: 'om_parent_1' }, params: { reaction_type: 'OnIt', page_size: 50 } },
   ]);
-  assert.deepEqual(reactionCalls.deletes, [
-    { path: { message_id: 'om_parent_1', reaction_id: 'app_reaction_1' } },
-  ]);
+  assert.deepEqual(reactionCalls.deletes, [{ path: { message_id: 'om_parent_1', reaction_id: 'app_reaction_1' } }]);
   assert.deepEqual(reactionCalls.adds, [
     { path: { message_id: 'om_parent_1' }, data: { reaction_type: { emoji_type: 'DONE' } } },
   ]);
@@ -544,16 +474,13 @@ test('CLI main skips reaction transition for chat target, --no-reaction and --do
 
   const chat = makeClient();
   const chatReactions = attachReactionMock(chat.client);
-  const chatCode = await main(
-    ['--image', file, '--chat-id', 'oc_chat_1', '--json', '--env-file', envFile],
-    {
-      stdout: capture(),
-      stderr: capture(),
-      env: {},
-      client: chat.client,
-      sdk: {},
-    },
-  );
+  const chatCode = await main(['--image', file, '--chat-id', 'oc_chat_1', '--json', '--env-file', envFile], {
+    stdout: capture(),
+    stderr: capture(),
+    env: {},
+    client: chat.client,
+    sdk: {},
+  });
   assert.equal(chatCode, 0);
   assert.equal(chatReactions.lists.length, 0);
   assert.equal(chatReactions.adds.length, 0);
@@ -561,16 +488,7 @@ test('CLI main skips reaction transition for chat target, --no-reaction and --do
   const noReaction = makeClient();
   const noReactionCalls = attachReactionMock(noReaction.client);
   const noReactionCode = await main(
-    [
-      '--image',
-      file,
-      '--message-id',
-      'om_parent_1',
-      '--no-reaction',
-      '--json',
-      '--env-file',
-      envFile,
-    ],
+    ['--image', file, '--message-id', 'om_parent_1', '--no-reaction', '--json', '--env-file', envFile],
     {
       stdout: capture(),
       stderr: capture(),
@@ -589,17 +507,7 @@ test('CLI main skips reaction transition for chat target, --no-reaction and --do
     const noDoneCalls = attachReactionMock(noDone.client);
     const noDoneOut = capture();
     const noDoneCode = await main(
-      [
-        '--image',
-        file,
-        '--message-id',
-        'om_parent_1',
-        '--done-emoji',
-        disabled,
-        '--json',
-        '--env-file',
-        envFile,
-      ],
+      ['--image', file, '--message-id', 'om_parent_1', '--done-emoji', disabled, '--json', '--env-file', envFile],
       {
         stdout: noDoneOut,
         stderr: capture(),
@@ -618,24 +526,13 @@ test('CLI main skips reaction transition for chat target, --no-reaction and --do
   // A disabled config value still removes the bridge's working reaction.
   const envOff = makeClient();
   const envOffCalls = attachReactionMock(envOff.client);
-  const envOffCode = await main(
-    [
-      '--image',
-      file,
-      '--message-id',
-      'om_parent_1',
-      '--json',
-      '--env-file',
-      envFile,
-    ],
-    {
-      stdout: capture(),
-      stderr: capture(),
-      env: { FEISHU_DONE_EMOJI: 'off' },
-      client: envOff.client,
-      sdk: {},
-    },
-  );
+  const envOffCode = await main(['--image', file, '--message-id', 'om_parent_1', '--json', '--env-file', envFile], {
+    stdout: capture(),
+    stderr: capture(),
+    env: { FEISHU_DONE_EMOJI: 'off' },
+    client: envOff.client,
+    sdk: {},
+  });
   assert.equal(envOffCode, 0);
   assert.equal(envOffCalls.deletes.length, 1);
   assert.equal(envOffCalls.adds.length, 0);
@@ -649,10 +546,13 @@ test('CLI main image send succeeds when the reaction API fails', async (t) => {
   const stdout = capture();
   const stderr = capture();
 
-  const code = await main(
-    ['--image', file, '--message-id', 'om_parent_1', '--json', '--env-file', envFile],
-    { stdout, stderr, env: {}, client, sdk: {} },
-  );
+  const code = await main(['--image', file, '--message-id', 'om_parent_1', '--json', '--env-file', envFile], {
+    stdout,
+    stderr,
+    env: {},
+    client,
+    sdk: {},
+  });
 
   assert.equal(code, 0);
   const result = JSON.parse(stdout.text);

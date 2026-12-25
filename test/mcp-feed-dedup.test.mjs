@@ -199,7 +199,7 @@ test('S2-T8 invalid feed_dedup values fail closed with INVALID_TOOL_ARGUMENTS be
     input: {},
     chat_id: 'oc_feed_validation',
   };
-  const cases = [
+  const cases = /** @type {any[]} */ ([
     ['wrong type string', { feed_dedup: 'feed.json' }, 'arguments.feed_dedup'],
     ['wrong type null', { feed_dedup: null }, 'arguments.feed_dedup'],
     ['wrong type array', { feed_dedup: [] }, 'arguments.feed_dedup'],
@@ -212,20 +212,72 @@ test('S2-T8 invalid feed_dedup values fail closed with INVALID_TOOL_ARGUMENTS be
     ['unknown key', { feed_dedup: { file_path: 'feed.json', bogus: 1 } }, 'arguments.feed_dedup.bogus'],
     ['empty dedup_key', { feed_dedup: { file_path: 'feed.json', dedup_key: '' } }, 'arguments.feed_dedup.dedup_key'],
     ['blank dedup_key', { feed_dedup: { file_path: 'feed.json', dedup_key: '   ' } }, 'arguments.feed_dedup.dedup_key'],
-    ['oversized dedup_key', { feed_dedup: { file_path: 'feed.json', dedup_key: 'k'.repeat(257) } }, 'arguments.feed_dedup.dedup_key'],
-    ['control char dedup_key', { feed_dedup: { file_path: 'feed.json', dedup_key: 'a\u0001b' } }, 'arguments.feed_dedup.dedup_key'],
-    ['negative cooldown', { feed_dedup: { file_path: 'feed.json', cooldown_ms: -1 } }, 'arguments.feed_dedup.cooldown_ms'],
-    ['fractional cooldown', { feed_dedup: { file_path: 'feed.json', cooldown_ms: 1.5 } }, 'arguments.feed_dedup.cooldown_ms'],
-    ['string cooldown', { feed_dedup: { file_path: 'feed.json', cooldown_ms: '100' } }, 'arguments.feed_dedup.cooldown_ms'],
-    ['oversized cooldown', { feed_dedup: { file_path: 'feed.json', cooldown_ms: 86400001 } }, 'arguments.feed_dedup.cooldown_ms'],
-    ['negative burst window', { feed_dedup: { file_path: 'feed.json', burst_window_ms: -1 } }, 'arguments.feed_dedup.burst_window_ms'],
-    ['fractional burst window', { feed_dedup: { file_path: 'feed.json', burst_window_ms: 2.5 } }, 'arguments.feed_dedup.burst_window_ms'],
-    ['oversized burst window', { feed_dedup: { file_path: 'feed.json', burst_window_ms: 604800001 } }, 'arguments.feed_dedup.burst_window_ms'],
-    ['zero burst cap', { feed_dedup: { file_path: 'feed.json', burst_cap_per_window: 0 } }, 'arguments.feed_dedup.burst_cap_per_window'],
-    ['oversized burst cap', { feed_dedup: { file_path: 'feed.json', burst_cap_per_window: 1001 } }, 'arguments.feed_dedup.burst_cap_per_window'],
-    ['fractional burst cap', { feed_dedup: { file_path: 'feed.json', burst_cap_per_window: 1.5 } }, 'arguments.feed_dedup.burst_cap_per_window'],
-    ['burst window less than cooldown', { feed_dedup: { file_path: 'feed.json', cooldown_ms: 2000, burst_window_ms: 1000 } }, 'arguments.feed_dedup.burst_window_ms'],
-  ];
+    [
+      'oversized dedup_key',
+      { feed_dedup: { file_path: 'feed.json', dedup_key: 'k'.repeat(257) } },
+      'arguments.feed_dedup.dedup_key',
+    ],
+    [
+      'control char dedup_key',
+      { feed_dedup: { file_path: 'feed.json', dedup_key: 'a\u0001b' } },
+      'arguments.feed_dedup.dedup_key',
+    ],
+    [
+      'negative cooldown',
+      { feed_dedup: { file_path: 'feed.json', cooldown_ms: -1 } },
+      'arguments.feed_dedup.cooldown_ms',
+    ],
+    [
+      'fractional cooldown',
+      { feed_dedup: { file_path: 'feed.json', cooldown_ms: 1.5 } },
+      'arguments.feed_dedup.cooldown_ms',
+    ],
+    [
+      'string cooldown',
+      { feed_dedup: { file_path: 'feed.json', cooldown_ms: '100' } },
+      'arguments.feed_dedup.cooldown_ms',
+    ],
+    [
+      'oversized cooldown',
+      { feed_dedup: { file_path: 'feed.json', cooldown_ms: 86400001 } },
+      'arguments.feed_dedup.cooldown_ms',
+    ],
+    [
+      'negative burst window',
+      { feed_dedup: { file_path: 'feed.json', burst_window_ms: -1 } },
+      'arguments.feed_dedup.burst_window_ms',
+    ],
+    [
+      'fractional burst window',
+      { feed_dedup: { file_path: 'feed.json', burst_window_ms: 2.5 } },
+      'arguments.feed_dedup.burst_window_ms',
+    ],
+    [
+      'oversized burst window',
+      { feed_dedup: { file_path: 'feed.json', burst_window_ms: 604800001 } },
+      'arguments.feed_dedup.burst_window_ms',
+    ],
+    [
+      'zero burst cap',
+      { feed_dedup: { file_path: 'feed.json', burst_cap_per_window: 0 } },
+      'arguments.feed_dedup.burst_cap_per_window',
+    ],
+    [
+      'oversized burst cap',
+      { feed_dedup: { file_path: 'feed.json', burst_cap_per_window: 1001 } },
+      'arguments.feed_dedup.burst_cap_per_window',
+    ],
+    [
+      'fractional burst cap',
+      { feed_dedup: { file_path: 'feed.json', burst_cap_per_window: 1.5 } },
+      'arguments.feed_dedup.burst_cap_per_window',
+    ],
+    [
+      'burst window less than cooldown',
+      { feed_dedup: { file_path: 'feed.json', cooldown_ms: 2000, burst_window_ms: 1000 } },
+      'arguments.feed_dedup.burst_window_ms',
+    ],
+  ]);
   let id = 1;
   for (const [label, overrides, expectedPath] of cases) {
     const { result, payload } = await callTool(server, id, 'send_decision_card', {
@@ -253,9 +305,7 @@ test('S2-T8 invalid feed_dedup values fail closed with INVALID_TOOL_ARGUMENTS be
   assert.equal(dryConflict.payload.code, 'INVALID_TOOL_ARGUMENTS');
   assert.ok(
     dryConflict.payload.errors.some(
-      (entry) =>
-        entry.path === 'arguments.feed_dedup' &&
-        entry.why === 'is not allowed with dry_run: true',
+      (entry) => entry.path === 'arguments.feed_dedup' && entry.why === 'is not allowed with dry_run: true',
     ),
     JSON.stringify(dryConflict.payload.errors),
   );
@@ -620,9 +670,7 @@ test('S2-T8 all built-in templates default allow_input=false with recommended pr
     const buttons = collectByTag(preview.payload.card, 'button');
     assert.ok(
       buttons.some(
-        (button) =>
-          button.type === 'primary' &&
-          button.value?.choice_id === preview.payload.request.options[0].id,
+        (button) => button.type === 'primary' && button.value?.choice_id === preview.payload.request.options[0].id,
       ),
       `${name} rendered card must contain the recommended primary button`,
     );
@@ -728,9 +776,7 @@ test('S2-T8 external template defaults allow_input=false and renders without inp
   const buttons = collectByTag(preview.payload.card, 'button');
   assert.ok(
     buttons.some(
-      (button) =>
-        button.type === 'primary' &&
-        button.value?.choice_id === preview.payload.request.options[0].id,
+      (button) => button.type === 'primary' && button.value?.choice_id === preview.payload.request.options[0].id,
     ),
   );
 });
@@ -752,7 +798,10 @@ test('S2-T8 raw approval dry-run and live preserve allow_input=false and explici
   const previewButtons = collectByTag(preview.payload.card, 'button');
   assert.deepEqual(
     previewButtons.map((button) => [button.value?.choice_id, button.type]),
-    [['approve', 'primary'], ['reject', 'danger']],
+    [
+      ['approve', 'primary'],
+      ['reject', 'danger'],
+    ],
   );
 
   const { server, dir, mock } = makeServer(t);
@@ -776,11 +825,12 @@ test('S2-T8 raw approval dry-run and live preserve allow_input=false and explici
   const sentButtons = collectByTag(sentCard, 'button');
   assert.deepEqual(
     sentButtons.map((button) => [button.value?.choice_id, button.type]),
-    [['approve', 'danger'], ['reject', 'primary']],
+    [
+      ['approve', 'danger'],
+      ['reject', 'primary'],
+    ],
   );
-  const stored = new HitlRequestStore({ filePath: path.join(dir, 'store.json') }).get(
-    'req_raw_live_styles',
-  );
+  const stored = new HitlRequestStore({ filePath: path.join(dir, 'store.json') }).get('req_raw_live_styles');
   assert.equal(stored.request.allow_input, false);
   assert.deepEqual(stored.request.options, explicitOptions);
 });
@@ -842,9 +892,7 @@ test('P2-1 feed_dedup EACCES in spaced and parenthesized directories scrubs all 
     return;
   }
   for (const [index, sub] of ['work dir', 'work (dir)'].entries()) {
-    const dir = fs.mkdtempSync(
-      path.join(os.tmpdir(), 'agent-lark-mcp-feed-eacces-'),
-    );
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-mcp-feed-eacces-'));
     const feedDir = path.join(dir, sub);
     const stateDir = path.join(feedDir, 'feed.json.d');
     try {

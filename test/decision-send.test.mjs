@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { main } from '../src/decision-send-cli.mjs';
+import { getDecisionStatus, updateDecisionExecution } from '../src/decision-send.mjs';
+import { DECISION_SEND_USAGE, UsageError, main, parseDecisionSendArgs } from '../src/decision-send-cli.mjs';
+import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 
 function tmpDir(t) {
@@ -46,10 +49,11 @@ test('dry-run prints the Card 2.0 JSON without loading credentials or calling Fe
   const dir = tmpDir(t);
   const { file } = writeRequest(dir);
   const io = captureIo();
-  const code = await main(
-    ['--request', file, '--dry-run', '--json'],
-    { env: {}, stdout: io.stdout, stderr: io.stderr },
-  );
+  const code = await main(['--request', file, '--dry-run', '--json'], {
+    env: {},
+    stdout: io.stdout,
+    stderr: io.stderr,
+  });
   assert.equal(code, 0);
   const result = JSON.parse(io.out);
   assert.equal(result.ok, true);
@@ -76,27 +80,16 @@ test('send creates an interactive Card 2.0 message and registers the request', a
     },
   };
   const io = captureIo();
-  const code = await main(
-    [
-      '--request',
-      file,
-      '--chat-id',
-      'oc_test_chat',
-      '--store',
-      storeFile,
-      '--json',
-    ],
-    {
-      env: {
-        FEISHU_APP_ID: 'cli_test',
-        FEISHU_APP_SECRET: 'secret_test',
-      },
-      client,
-      stdout: io.stdout,
-      stderr: io.stderr,
-      now: () => new Date('2026-12-15T14:00:00.000Z'),
+  const code = await main(['--request', file, '--chat-id', 'oc_test_chat', '--store', storeFile, '--json'], {
+    env: {
+      FEISHU_APP_ID: 'cli_test',
+      FEISHU_APP_SECRET: 'secret_test',
     },
-  );
+    client,
+    stdout: io.stdout,
+    stderr: io.stderr,
+    now: () => new Date('2026-12-15T14:00:00.000Z'),
+  });
   assert.equal(code, 0, io.err);
   const result = JSON.parse(io.out);
   assert.deepEqual(result, {
@@ -126,10 +119,11 @@ test('an invalid DecisionRequest exits 2 without calling Feishu', async (t) => {
   const dir = tmpDir(t);
   const { file } = writeRequest(dir, { kind: 'vote' });
   const io = captureIo();
-  const code = await main(
-    ['--request', file, '--chat-id', 'oc_test_chat', '--json'],
-    { env: {}, stdout: io.stdout, stderr: io.stderr },
-  );
+  const code = await main(['--request', file, '--chat-id', 'oc_test_chat', '--json'], {
+    env: {},
+    stdout: io.stdout,
+    stderr: io.stderr,
+  });
   assert.equal(code, 2);
   assert.match(io.err, /kind|INVALID/i);
 });
@@ -139,29 +133,18 @@ test('Feishu API rejection exits 1 and does not register the request', async (t)
   const { file } = writeRequest(dir);
   const storeFile = path.join(dir, 'store.json');
   const io = captureIo();
-  const code = await main(
-    [
-      '--request',
-      file,
-      '--chat-id',
-      'oc_test_chat',
-      '--store',
-      storeFile,
-      '--json',
-    ],
-    {
-      env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
-      client: {
-        im: {
-          message: {
-            create: async () => ({ code: 99991663, msg: 'invalid receive_id' }),
-          },
+  const code = await main(['--request', file, '--chat-id', 'oc_test_chat', '--store', storeFile, '--json'], {
+    env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
+    client: {
+      im: {
+        message: {
+          create: async () => ({ code: 99991663, msg: 'invalid receive_id' }),
         },
       },
-      stdout: io.stdout,
-      stderr: io.stderr,
     },
-  );
+    stdout: io.stdout,
+    stderr: io.stderr,
+  });
   assert.equal(code, 1);
   assert.match(io.err, /99991663/);
   assert.equal(new HitlRequestStore({ filePath: storeFile }).get('req_cli_1'), null);
@@ -170,18 +153,6 @@ test('Feishu API rejection exits 1 and does not register the request', async (t)
 // ---------------------------------------------------------------------------
 // S2-T4 / S2-T5 — execution receipts: service layer + CLI
 // ---------------------------------------------------------------------------
-
-import { createHash, randomUUID } from 'node:crypto';
-import {
-  getDecisionStatus,
-  updateDecisionExecution,
-} from '../src/decision-send.mjs';
-import {
-  DECISION_SEND_USAGE,
-  UsageError,
-  parseDecisionSendArgs,
-} from '../src/decision-send-cli.mjs';
-import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
 
 const RECEIPT_NOW = '2026-12-17T12:00:00.000Z';
 const REVISION_RE = /^r-[0-9a-f]{64}\.r\d{6}\.json$/;
@@ -278,14 +249,7 @@ function makePatchClient({ failWith = null, calls = [] } = {}) {
 }
 
 test('S2-T5.1 CLI parser accepts new receipt flags and enforces mutual exclusion', () => {
-  for (const flag of [
-    '--apply',
-    '--fail',
-    '--status',
-    '--summary',
-    '--execution-id',
-    '--reported-by',
-  ]) {
+  for (const flag of ['--apply', '--fail', '--status', '--summary', '--execution-id', '--reported-by']) {
     assert.ok(DECISION_SEND_USAGE.includes(flag), flag);
   }
   const apply = parseDecisionSendArgs([
@@ -405,16 +369,7 @@ test('S2-T5.1 CLI validates receipt fields (exit 2) and scrubs before length che
   // Short secret expansion (`[REDACTED]`) pushes a raw <=500 value over 500.
   const expandIo = captureIo();
   const expandCode = await main(
-    [
-      '--apply',
-      id,
-      '--summary',
-      `${'x'.repeat(496)}zz`,
-      '--store',
-      storePath,
-      '--dry-run',
-      '--json',
-    ],
+    ['--apply', id, '--summary', `${'x'.repeat(496)}zz`, '--store', storePath, '--dry-run', '--json'],
     {
       env: { LARK_APP_SECRET: 'zz' },
       stdout: expandIo.stdout,
@@ -719,24 +674,13 @@ test('S2-T5.1 CLI --apply/--fail live JSON, patch, idempotent and conflict/exit 
 
   // Idempotent retry: exit 0, no extra patch.
   io = baseIo();
-  code = await main(
-    [
-      '--apply',
-      id,
-      '--execution-id',
-      'exec-cli-1',
-      '--store',
-      storePath,
-      '--json',
-    ],
-    {
-      env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
-      client,
-      stdout: io.stdout,
-      stderr: io.stderr,
-      now: () => RECEIPT_NOW,
-    },
-  );
+  code = await main(['--apply', id, '--execution-id', 'exec-cli-1', '--store', storePath, '--json'], {
+    env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
+    client,
+    stdout: io.stdout,
+    stderr: io.stderr,
+    now: () => RECEIPT_NOW,
+  });
   assert.equal(code, 0, io.err);
   const repeated = JSON.parse(io.out);
   assert.equal(repeated.ok, true);
@@ -747,24 +691,13 @@ test('S2-T5.1 CLI --apply/--fail live JSON, patch, idempotent and conflict/exit 
   // execution_conflict -> EXECUTION_CONFLICT exit 1, no store mutation.
   const beforeConflict = snapshotTree(dir);
   io = baseIo();
-  code = await main(
-    [
-      '--apply',
-      id,
-      '--execution-id',
-      'exec-cli-2',
-      '--store',
-      storePath,
-      '--json',
-    ],
-    {
-      env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
-      client,
-      stdout: io.stdout,
-      stderr: io.stderr,
-      now: () => RECEIPT_NOW,
-    },
-  );
+  code = await main(['--apply', id, '--execution-id', 'exec-cli-2', '--store', storePath, '--json'], {
+    env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
+    client,
+    stdout: io.stdout,
+    stderr: io.stderr,
+    now: () => RECEIPT_NOW,
+  });
   assert.equal(code, 1);
   const conflict = JSON.parse(io.out);
   assert.equal(conflict.ok, false);
@@ -777,16 +710,13 @@ test('S2-T5.1 CLI --apply/--fail live JSON, patch, idempotent and conflict/exit 
 
   // Opposite outcome -> ALREADY_APPLIED exit 1.
   io = baseIo();
-  code = await main(
-    ['--fail', id, '--store', storePath, '--json'],
-    {
-      env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
-      client,
-      stdout: io.stdout,
-      stderr: io.stderr,
-      now: () => RECEIPT_NOW,
-    },
-  );
+  code = await main(['--fail', id, '--store', storePath, '--json'], {
+    env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
+    client,
+    stdout: io.stdout,
+    stderr: io.stderr,
+    now: () => RECEIPT_NOW,
+  });
   assert.equal(code, 1);
   const opposite = JSON.parse(io.out);
   assert.equal(opposite.ok, false);
@@ -808,16 +738,13 @@ test('S2-T5.1 CLI --apply/--fail live JSON, patch, idempotent and conflict/exit 
     { message_id: 'om_pending', chat_id: 'oc_chat_exec' },
   );
   io = baseIo();
-  code = await main(
-    ['--apply', 'req_pending', '--store', pendingStorePath, '--json'],
-    {
-      env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
-      client,
-      stdout: io.stdout,
-      stderr: io.stderr,
-      now: () => RECEIPT_NOW,
-    },
-  );
+  code = await main(['--apply', 'req_pending', '--store', pendingStorePath, '--json'], {
+    env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
+    client,
+    stdout: io.stdout,
+    stderr: io.stderr,
+    now: () => RECEIPT_NOW,
+  });
   assert.equal(code, 1);
   const notResolved = JSON.parse(io.out);
   assert.equal(notResolved.ok, false);
@@ -826,16 +753,13 @@ test('S2-T5.1 CLI --apply/--fail live JSON, patch, idempotent and conflict/exit 
 
   // missing -> NOT_FOUND exit 1.
   io = baseIo();
-  code = await main(
-    ['--fail', 'req_missing', '--store', storePath, '--json'],
-    {
-      env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
-      client,
-      stdout: io.stdout,
-      stderr: io.stderr,
-      now: () => RECEIPT_NOW,
-    },
-  );
+  code = await main(['--fail', 'req_missing', '--store', storePath, '--json'], {
+    env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
+    client,
+    stdout: io.stdout,
+    stderr: io.stderr,
+    now: () => RECEIPT_NOW,
+  });
   assert.equal(code, 1);
   const notFound = JSON.parse(io.out);
   assert.equal(notFound.ok, false);
@@ -856,17 +780,7 @@ test('S2-T5.1 CLI --fail live renders failed receipt and scrubs patch error', as
   };
   const io = captureIo();
   const code = await main(
-    [
-      '--fail',
-      id,
-      '--summary',
-      '发布失败',
-      '--execution-id',
-      'exec-fail-1',
-      '--store',
-      storePath,
-      '--json',
-    ],
+    ['--fail', id, '--summary', '发布失败', '--execution-id', 'exec-fail-1', '--store', storePath, '--json'],
     {
       env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
       client: failingClient,
@@ -907,19 +821,13 @@ test('S2-T5.1 CLI --dry-run previews receipt card with zero store mutation and n
     },
   };
   const io = captureIo();
-  const code = await main(
-    [
-      '--apply',
-      id,
-      '--summary',
-      'preview only',
-      '--store',
-      storePath,
-      '--dry-run',
-      '--json',
-    ],
-    { env: {}, client, stdout: io.stdout, stderr: io.stderr, now: () => RECEIPT_NOW },
-  );
+  const code = await main(['--apply', id, '--summary', 'preview only', '--store', storePath, '--dry-run', '--json'], {
+    env: {},
+    client,
+    stdout: io.stdout,
+    stderr: io.stderr,
+    now: () => RECEIPT_NOW,
+  });
   assert.equal(code, 0, io.err);
   const preview = JSON.parse(io.out);
   assert.equal(preview.ok, true);
@@ -965,18 +873,15 @@ test('S2-T4/T5 getDecisionStatus and CLI --status are pure-read zero-write and c
   );
   let sdkCalled = false;
   const io = captureIo();
-  const code = await main(
-    ['--status', id, '--store', storePath, '--json'],
-    {
-      env: trapEnv,
-      get sdk() {
-        sdkCalled = true;
-        throw new Error('status must not load sdk');
-      },
-      stdout: io.stdout,
-      stderr: io.stderr,
+  const code = await main(['--status', id, '--store', storePath, '--json'], {
+    env: trapEnv,
+    get sdk() {
+      sdkCalled = true;
+      throw new Error('status must not load sdk');
     },
-  );
+    stdout: io.stdout,
+    stderr: io.stderr,
+  });
   assert.equal(code, 0, io.err);
   assert.equal(sdkCalled, false);
   const status = JSON.parse(io.out);
@@ -996,43 +901,44 @@ test('S2-T4/T5 getDecisionStatus and CLI --status are pure-read zero-write and c
   // legacy-only store: zero disk writes, no .d created, legacy bytes unchanged.
   const legacyDir = tmpDir(t);
   const legacyFile = path.join(legacyDir, 'requests.json');
-  const legacyRaw = `${JSON.stringify({
-    version: 1,
-    updated_at: RECEIPT_NOW,
-    requests: {
-      req_legacy_status: {
-        request_id: 'req_legacy_status',
-        status: 'resolved',
-        request: normalizeDecisionRequest({
+  const legacyRaw = `${JSON.stringify(
+    {
+      version: 1,
+      updated_at: RECEIPT_NOW,
+      requests: {
+        req_legacy_status: {
           request_id: 'req_legacy_status',
-          source_bot: 'router',
-          kind: 'approval',
-          title: 'Legacy',
-          summary: 'Legacy summary',
-        }),
-        message_id: 'om_legacy',
-        chat_id: 'oc_legacy',
-        created_at: RECEIPT_NOW,
-        expires_at: null,
-        processing: null,
-        last_error: null,
-        resolution: { choice_id: 'approve' },
-        updated_at: RECEIPT_NOW,
+          status: 'resolved',
+          request: normalizeDecisionRequest({
+            request_id: 'req_legacy_status',
+            source_bot: 'router',
+            kind: 'approval',
+            title: 'Legacy',
+            summary: 'Legacy summary',
+          }),
+          message_id: 'om_legacy',
+          chat_id: 'oc_legacy',
+          created_at: RECEIPT_NOW,
+          expires_at: null,
+          processing: null,
+          last_error: null,
+          resolution: { choice_id: 'approve' },
+          updated_at: RECEIPT_NOW,
+        },
       },
     },
-  }, null, 2)}\n`;
+    null,
+    2,
+  )}\n`;
   fs.writeFileSync(legacyFile, legacyRaw, 'utf8');
   const legacyStat = fs.statSync(legacyFile);
   const legacyDirBefore = fs.readdirSync(legacyDir).sort();
   const legacyIo = captureIo();
-  const legacyCode = await main(
-    ['--status', 'req_legacy_status', '--store', legacyFile, '--json'],
-    {
-      env: trapEnv,
-      stdout: legacyIo.stdout,
-      stderr: legacyIo.stderr,
-    },
-  );
+  const legacyCode = await main(['--status', 'req_legacy_status', '--store', legacyFile, '--json'], {
+    env: trapEnv,
+    stdout: legacyIo.stdout,
+    stderr: legacyIo.stderr,
+  });
   assert.equal(legacyCode, 0, legacyIo.err);
   const legacyStatus = JSON.parse(legacyIo.out);
   assert.equal(legacyStatus.ok, true);
@@ -1050,10 +956,11 @@ test('S2-T4/T5 getDecisionStatus and CLI --status are pure-read zero-write and c
   const emptyDir = tmpDir(t);
   const emptyFile = path.join(emptyDir, 'requests.json');
   const emptyIo = captureIo();
-  const emptyCode = await main(
-    ['--status', 'req_none', '--store', emptyFile, '--json'],
-    { env: trapEnv, stdout: emptyIo.stdout, stderr: emptyIo.stderr },
-  );
+  const emptyCode = await main(['--status', 'req_none', '--store', emptyFile, '--json'], {
+    env: trapEnv,
+    stdout: emptyIo.stdout,
+    stderr: emptyIo.stderr,
+  });
   assert.equal(emptyCode, 1);
   const notFound = JSON.parse(emptyIo.out);
   assert.equal(notFound.ok, false);
@@ -1071,10 +978,7 @@ test('S2-T4/T5 getDecisionStatus and CLI --status are pure-read zero-write and c
   const compactStoreDir = `${compactFile}.d`;
   fs.mkdirSync(compactStoreDir, { recursive: true, mode: 0o700 });
   fs.writeFileSync(
-    path.join(
-      compactStoreDir,
-      `r-${sha256(compactId)}.r000001.json`,
-    ),
+    path.join(compactStoreDir, `r-${sha256(compactId)}.r000001.json`),
     JSON.stringify({
       store_version: 2,
       revision: 1,
@@ -1089,10 +993,11 @@ test('S2-T4/T5 getDecisionStatus and CLI --status are pure-read zero-write and c
   );
   const compactBefore = snapshotTree(compactDir);
   const compactIo = captureIo();
-  const compactCode = await main(
-    ['--status', compactId, '--store', compactFile, '--json'],
-    { env: trapEnv, stdout: compactIo.stdout, stderr: compactIo.stderr },
-  );
+  const compactCode = await main(['--status', compactId, '--store', compactFile, '--json'], {
+    env: trapEnv,
+    stdout: compactIo.stdout,
+    stderr: compactIo.stderr,
+  });
   assert.equal(compactCode, 1);
   const compactResult = JSON.parse(compactIo.out);
   assert.equal(compactResult.ok, false);
@@ -1121,39 +1026,40 @@ test('R1-F2 all C0/C1 controls are normalized in patch_error and persisted metad
   assert.match(result.patch_error, /second/);
   assert.match(result.patch_error, /tail/);
   assert.match(result.patch_error, /end/);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(result.patch_error), false);
   assert.equal(JSON.stringify(result).includes('\\u0001'), false);
   const stored = new HitlRequestStore({ filePath: storePath }).get(id);
   assert.equal(stored.status, 'applied');
   assert.equal(stored.execution.card_patched_at, null);
   assert.equal(stored.execution.card_patch_error, result.patch_error);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(stored.execution.card_patch_error), false);
 
   // CLI path: returned JSON and persisted metadata match with no controls.
   const cliSeed = seedReceiptStore(t, { id: 'req_r1_f2_cli' });
   const io = captureIo();
-  const code = await main(
-    ['--fail', cliSeed.id, '--store', cliSeed.storePath, '--json'],
-    {
-      env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
-      client: makePatchClient({
-        failWith: new Error('alpha\u0001beta\u0002gamma\u0003delta\u0007omega'),
-      }),
-      stdout: io.stdout,
-      stderr: io.stderr,
-      now: () => RECEIPT_NOW,
-    },
-  );
+  const code = await main(['--fail', cliSeed.id, '--store', cliSeed.storePath, '--json'], {
+    env: { FEISHU_APP_ID: 'cli_test', FEISHU_APP_SECRET: 'secret_test' },
+    client: makePatchClient({
+      failWith: new Error('alpha\u0001beta\u0002gamma\u0003delta\u0007omega'),
+    }),
+    stdout: io.stdout,
+    stderr: io.stderr,
+    now: () => RECEIPT_NOW,
+  });
   assert.equal(code, 0, io.err);
   const cliResult = JSON.parse(io.out);
   assert.equal(cliResult.ok, true);
   assert.equal(cliResult.patched, false);
   assert.match(cliResult.patch_error, /alpha/);
   assert.match(cliResult.patch_error, /omega/);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(cliResult.patch_error), false);
   const cliStored = new HitlRequestStore({ filePath: cliSeed.storePath }).get(cliSeed.id);
   assert.equal(cliStored.execution.card_patched_at, null);
   assert.equal(cliStored.execution.card_patch_error, cliResult.patch_error);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(cliStored.execution.card_patch_error), false);
 });
 
@@ -1191,7 +1097,10 @@ test('R1-F3 equivalent percent-encoded secret variants are scrubbed in service, 
   const stored = new HitlRequestStore({ filePath: storePath }).get(id);
   assert.equal(JSON.stringify(stored).toLowerCase().includes('abc%2fdef'), false);
   assert.match(stored.execution.summary, /\[REDACTED\]/);
-  const rawStore = snapshotTree(dir).map((entry) => entry.content).join('\n').toLowerCase();
+  const rawStore = snapshotTree(dir)
+    .map((entry) => entry.content)
+    .join('\n')
+    .toLowerCase();
   assert.equal(rawStore.includes('abc%2fdef'), false);
   assert.equal(rawStore.includes('abc%2Fdef'.toLowerCase()), false);
 
@@ -1253,18 +1162,15 @@ test('R1-F3 equivalent percent-encoded secret variants are scrubbed in service, 
 test('R1-F4 CLI client initialization failure persists scrubbed card_patch_error metadata', async (t) => {
   const { storePath, id } = seedReceiptStore(t);
   const io = captureIo();
-  const code = await main(
-    ['--apply', id, '--store', storePath, '--json'],
-    {
-      env: { LARK_APP_ID: 'cli_test', LARK_APP_SECRET: 'init_secret_123' },
-      get sdk() {
-        throw new Error('sdk init failed init_secret_123\n    at stack (/tmp/init.mjs:1:1)');
-      },
-      stdout: io.stdout,
-      stderr: io.stderr,
-      now: () => RECEIPT_NOW,
+  const code = await main(['--apply', id, '--store', storePath, '--json'], {
+    env: { LARK_APP_ID: 'cli_test', LARK_APP_SECRET: 'init_secret_123' },
+    get sdk() {
+      throw new Error('sdk init failed init_secret_123\n    at stack (/tmp/init.mjs:1:1)');
     },
-  );
+    stdout: io.stdout,
+    stderr: io.stderr,
+    now: () => RECEIPT_NOW,
+  });
   assert.equal(code, 0, io.err);
   const result = JSON.parse(io.out);
   assert.equal(result.ok, true);
@@ -1275,21 +1181,25 @@ test('R1-F4 CLI client initialization failure persists scrubbed card_patch_error
   assert.match(result.patch_error, /\[REDACTED\]/);
   assert.equal(result.patch_error.includes('init_secret_123'), false);
   assert.equal(result.patch_error.includes('\n'), false);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(result.patch_error), false);
   const record = new HitlRequestStore({ filePath: storePath }).get(id);
   assert.equal(record.status, 'applied');
   assert.equal(record.execution.card_patched_at, null);
   assert.equal(record.execution.card_patch_error, result.patch_error);
   assert.equal(record.execution.card_patch_error.includes('init_secret_123'), false);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(record.execution.card_patch_error), false);
 
   // Empty environment (config error path) also persists the patch failure.
   const second = seedReceiptStore(t, { id: 'req_r1_f4_empty_env' });
   const io2 = captureIo();
-  const code2 = await main(
-    ['--fail', second.id, '--store', second.storePath, '--json'],
-    { env: {}, stdout: io2.stdout, stderr: io2.stderr, now: () => RECEIPT_NOW },
-  );
+  const code2 = await main(['--fail', second.id, '--store', second.storePath, '--json'], {
+    env: {},
+    stdout: io2.stdout,
+    stderr: io2.stderr,
+    now: () => RECEIPT_NOW,
+  });
   assert.equal(code2, 0, io2.err);
   const result2 = JSON.parse(io2.out);
   assert.equal(result2.ok, true);

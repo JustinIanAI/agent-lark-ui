@@ -4,17 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import {
-  ConfigError,
-  PACKAGE_ROOT,
-  defaultHitlStorePath,
-  loadConfig,
-  resolveHitlStorePath,
-} from '../src/config.mjs';
-import {
-  DEFAULT_STORE_PATH,
-  sendDecisionRequest,
-} from '../src/decision-send.mjs';
+import { ConfigError, PACKAGE_ROOT, defaultHitlStorePath, loadConfig, resolveHitlStorePath } from '../src/config.mjs';
+import { DEFAULT_STORE_PATH, sendDecisionRequest } from '../src/decision-send.mjs';
 import { main as sendMain } from '../src/decision-send-cli.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { createMcpServer } from '../src/mcp-server.mjs';
@@ -59,7 +50,7 @@ function captureIo() {
   };
 }
 
-function makeClient({ createImpl, patchImpl } = {}) {
+function makeClient({ createImpl = undefined, patchImpl = undefined } = {}) {
   const calls = { create: [], patch: [] };
   const client = {
     im: {
@@ -190,10 +181,7 @@ test('REQ-W35-015: canonical Store resolution precedence, env-file order and no 
     path.resolve(cwd, 'feishu-env.json'),
   );
   writeFile(cwd, '.env', 'AGENT_HITL_STORE=cwd-env.json\n');
-  assert.equal(
-    resolveHitlStorePath({ env: {}, packageRoot: pkgRoot, cwd }),
-    path.resolve(cwd, 'cwd-env.json'),
-  );
+  assert.equal(resolveHitlStorePath({ env: {}, packageRoot: pkgRoot, cwd }), path.resolve(cwd, 'cwd-env.json'));
   writeFile(pkgRoot, '.env', 'AGENT_HITL_STORE=pkg-env.json\n');
   assert.equal(
     resolveHitlStorePath({ env: {}, packageRoot: pkgRoot, cwd: path.join(dir, 'empty-cwd') }),
@@ -202,11 +190,12 @@ test('REQ-W35-015: canonical Store resolution precedence, env-file order and no 
 
   // Missing explicit env file fails closed even when explicit store path wins.
   assert.throws(
-    () => resolveHitlStorePath({
-      explicitPath: explicit,
-      envFile: path.join(dir, 'missing.env'),
-      existsSync: fs.existsSync,
-    }),
+    () =>
+      resolveHitlStorePath({
+        explicitPath: explicit,
+        envFile: path.join(dir, 'missing.env'),
+        existsSync: fs.existsSync,
+      }),
     ConfigError,
   );
 
@@ -237,11 +226,27 @@ test('REQ-W35-015/016: feed-dedup precedes preflight; happy live send persists t
 
   let effects = 0;
   const suppressed = await sendDecisionRequest({
-    client: { im: { message: { create: async () => { effects += 1; return { code: 0, data: { message_id: 'x' } }; } } } },
+    client: {
+      im: {
+        message: {
+          create: async () => {
+            effects += 1;
+            return { code: 0, data: { message_id: 'x' } };
+          },
+        },
+      },
+    },
     request: req,
     chatId: 'oc_test_chat',
     storePath: '   ',
-    feedDedup: { decide: () => ({ action: 'suppress', reason: 'cooldown', suppressed_count: 1, next_allowed_at: '2026-01-01T00:00:00Z' }) },
+    feedDedup: {
+      decide: () => ({
+        action: 'suppress',
+        reason: 'cooldown',
+        suppressed_count: 1,
+        next_allowed_at: '2026-01-01T00:00:00Z',
+      }),
+    },
   });
   assert.equal(suppressed.ok, true);
   assert.equal(suppressed.warnings[0].code, 'FEED_SUPPRESSED');
@@ -249,11 +254,27 @@ test('REQ-W35-015/016: feed-dedup precedes preflight; happy live send persists t
   assert.equal(fs.existsSync(storePath), false);
 
   const suppressedMissingEnv = await sendDecisionRequest({
-    client: { im: { message: { create: async () => { effects += 1; return { code: 0, data: { message_id: 'x' } }; } } } },
+    client: {
+      im: {
+        message: {
+          create: async () => {
+            effects += 1;
+            return { code: 0, data: { message_id: 'x' } };
+          },
+        },
+      },
+    },
     request: req,
     chatId: 'oc_test_chat',
     envFile: path.join(dir, 'nope.env'),
-    feedDedup: { decide: () => ({ action: 'coalesce', reason: 'burst', suppressed_count: 2, next_allowed_at: '2026-01-01T00:00:00Z' }) },
+    feedDedup: {
+      decide: () => ({
+        action: 'coalesce',
+        reason: 'burst',
+        suppressed_count: 2,
+        next_allowed_at: '2026-01-01T00:00:00Z',
+      }),
+    },
   });
   assert.equal(suppressedMissingEnv.ok, true);
   assert.equal(suppressedMissingEnv.warnings[0].code, 'FEED_COALESCED');
@@ -261,7 +282,16 @@ test('REQ-W35-015/016: feed-dedup precedes preflight; happy live send persists t
 
   // Blank store path on unsuppressed send fails closed with no send effect.
   const blank = await sendDecisionRequest({
-    client: { im: { message: { create: async () => { effects += 1; return { code: 0, data: { message_id: 'x' } }; } } } },
+    client: {
+      im: {
+        message: {
+          create: async () => {
+            effects += 1;
+            return { code: 0, data: { message_id: 'x' } };
+          },
+        },
+      },
+    },
     request: req,
     chatId: 'oc_test_chat',
     storePath: '   ',
@@ -271,7 +301,16 @@ test('REQ-W35-015/016: feed-dedup precedes preflight; happy live send persists t
   assert.equal(effects, 0);
 
   const unresolvedEnvFile = await sendDecisionRequest({
-    client: { im: { message: { create: async () => { effects += 1; return { code: 0, data: { message_id: 'x' } }; } } } },
+    client: {
+      im: {
+        message: {
+          create: async () => {
+            effects += 1;
+            return { code: 0, data: { message_id: 'x' } };
+          },
+        },
+      },
+    },
     request: request({ request_id: 'req_store_2' }),
     chatId: 'oc_test_chat',
     envFile: path.join(dir, 'missing.env'),
@@ -351,7 +390,10 @@ test('REQ-W35-016/017: persist failure and every readback mismatch fail closed a
   assert.equal(persistResult.error.code, 'STORE_PERSIST_FAILED');
   assert.equal(persistResult.error.message, 'disk full');
   assert.equal(persistResult.orphan_patch_error, undefined);
-  assert.equal(persistAudit.some((e) => e.event === 'decision_sent'), false);
+  assert.equal(
+    persistAudit.some((e) => e.event === 'decision_sent'),
+    false,
+  );
   assert.equal(persistCalls.create.length, 1);
   assert.equal(persistCalls.patch.length, 1);
   assert.match(persistCalls.patch[0].data.content, /决策状态写入校验失败/);
@@ -393,7 +435,9 @@ test('REQ-W35-016/017: persist failure and every readback mismatch fail closed a
       reason: 'read_error',
       store: {
         registerAndSupersede: () => ({ superseded: [] }),
-        getStatus: () => { throw new Error('read exploded'); },
+        getStatus: () => {
+          throw new Error('read exploded');
+        },
         get: () => goodRecord,
       },
     },
@@ -457,7 +501,10 @@ test('REQ-W35-016/017: persist failure and every readback mismatch fail closed a
     assert.equal(result.orphan_card_patched, true, entry.reason);
     assert.equal(result.message_id, 'om_store_1');
     assert.equal(result.chat_id, 'oc_test_chat');
-    assert.equal(audit.some((e) => e.event === 'decision_sent'), false);
+    assert.equal(
+      audit.some((e) => e.event === 'decision_sent'),
+      false,
+    );
     assert.equal(calls.create.length, 1);
     assert.equal(calls.patch.length, 1, `${entry.reason}: only orphan patch, no superseded patch`);
   }
@@ -473,9 +520,12 @@ test('REQ-W35-017: CLI exits 1 with JSON/stderr orphan reporting and never print
     const io = captureIo();
     const code = await sendMain(
       [
-        '--request', inputFile,
-        '--chat-id', 'oc_test_chat',
-        '--store', '/dev/null/agent-lark-store.json',
+        '--request',
+        inputFile,
+        '--chat-id',
+        'oc_test_chat',
+        '--store',
+        '/dev/null/agent-lark-store.json',
         ...(json ? ['--json'] : []),
       ],
       {
@@ -584,11 +634,18 @@ test('REQ-W35-015: bridge uses canonical resolver when config lacks hitlStorePat
     }
   }
   class FakeEventDispatcher {
-    register(handlers) { this.handlers = handlers; return this; }
+    register(handlers) {
+      this.handlers = handlers;
+      return this;
+    }
   }
   class FakeWSClient {
-    async start() { this.started = true; }
-    close() { this.closed = true; }
+    async start() {
+      this.started = true;
+    }
+    close() {
+      this.closed = true;
+    }
   }
   const sdk = {
     Client: FakeClient,
@@ -667,4 +724,3 @@ test('REQ-W35-016 regression: real HitlRequestStore performs one fresh disk read
   assert.equal(getCalls, 1, 'must perform exactly one fresh disk get() readback');
   assert.equal(getStatusCalls, 0, 'must not perform a redundant getStatus() disk read');
 });
-

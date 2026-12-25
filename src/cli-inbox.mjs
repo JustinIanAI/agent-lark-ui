@@ -6,13 +6,7 @@
  * `src/inbox-consumer.mjs` module so CLI and MCP semantics stay identical.
  */
 
-import {
-  collectConfigSecrets,
-  loadCliConfig,
-  oneLine,
-  parseValueToken,
-  splitFlag,
-} from './cli-helpers.mjs';
+import { collectConfigSecrets, loadCliConfig, oneLine, parseValueToken, splitFlag } from './cli-helpers.mjs';
 import { scrubConfiguredSecrets } from './security/redact.mjs';
 import {
   createConfiguredInbox,
@@ -37,6 +31,7 @@ const USAGE = [
   '',
 ].join('\n');
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const SAFE_CHAT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
@@ -45,26 +40,14 @@ function invalid(message) {
 }
 
 function validateMessageId(id) {
-  if (
-    typeof id !== 'string' ||
-    id.length < 1 ||
-    id.length > 256 ||
-    id.trim() === '' ||
-    CONTROL_RE.test(id)
-  ) {
+  if (typeof id !== 'string' || id.length < 1 || id.length > 256 || id.trim() === '' || CONTROL_RE.test(id)) {
     return false;
   }
   return true;
 }
 
 function validateLeaseId(id) {
-  if (
-    typeof id !== 'string' ||
-    id.length < 1 ||
-    id.length > 128 ||
-    id.trim() === '' ||
-    CONTROL_RE.test(id)
-  ) {
+  if (typeof id !== 'string' || id.length < 1 || id.length > 128 || id.trim() === '' || CONTROL_RE.test(id)) {
     return false;
   }
   return true;
@@ -104,7 +87,7 @@ function parsePullArgs(argv) {
     const { flag, inlineValue, hasInline } = splitFlag(arg);
     if (flag === '--chat-id' || flag === '--limit' || flag === '--env-file') {
       const parsed = parseValueToken(flag, hasInline ? inlineValue : undefined, argv, index);
-      if (parsed.error) return invalid(parsed.error);
+      if ('error' in parsed) return invalid(parsed.error);
       index = parsed.nextIndex;
       const value = parsed.value;
       if (flag === '--chat-id') {
@@ -164,7 +147,7 @@ function parseAckArgs(argv) {
     const { flag, inlineValue, hasInline } = splitFlag(arg);
     if (flag === '--message-id' || flag === '--message-ids' || flag === '--lease-id' || flag === '--env-file') {
       const parsed = parseValueToken(flag, hasInline ? inlineValue : undefined, argv, index);
-      if (parsed.error) return invalid(parsed.error);
+      if ('error' in parsed) return invalid(parsed.error);
       index = parsed.nextIndex;
       const value = parsed.value;
       if (flag === '--message-id') {
@@ -231,9 +214,14 @@ export async function runInboxCli(argv = [], io = {}) {
       return 0;
     }
     if (arg === '--env-file' || arg.startsWith('--env-file=')) {
-      const { flag, inlineValue, hasInline } = splitFlag(arg);
-      const parsed = parseValueToken(flag, hasInline ? inlineValue : undefined, args, index);
-      if (parsed.error) return fail(parsed.error);
+      const { flag, inlineValue, hasInline } = splitFlag(String(arg));
+      const parsed = parseValueToken(
+        String(flag),
+        hasInline ? String(inlineValue) : undefined,
+        /** @type {string[]} */ (args),
+        index,
+      );
+      if ('error' in parsed) return fail(parsed.error);
       index = parsed.nextIndex;
       if (leadingEnvFile !== undefined) return fail('duplicate --env-file');
       leadingEnvFile = parsed.value;
@@ -282,12 +270,7 @@ export async function runInboxCli(argv = [], io = {}) {
   let inbox;
   try {
     const factory = typeof io.createInbox === 'function' ? io.createInbox : createConfiguredInbox;
-    const nowFn =
-      typeof io.now === 'function'
-        ? io.now
-        : typeof io.now === 'number'
-          ? () => io.now
-          : () => Date.now();
+    const nowFn = typeof io.now === 'function' ? io.now : typeof io.now === 'number' ? () => io.now : () => Date.now();
     inbox = factory(config, { now: nowFn, scrubber, ensure: false });
   } catch (error) {
     return fail(scrubErrorMessage(error, scrubber), 2);
@@ -323,11 +306,7 @@ export async function runInboxCli(argv = [], io = {}) {
       return 0;
     }
     if (isPull && options.mode === 'claim') {
-      const nowMs = typeof io.now === 'function'
-        ? io.now()
-        : typeof io.now === 'number'
-          ? io.now
-          : Date.now();
+      const nowMs = typeof io.now === 'function' ? io.now() : typeof io.now === 'number' ? io.now : Date.now();
       const result = claimInboundQueue({
         inbox,
         chatId: options.chatId,
@@ -354,11 +333,7 @@ export async function runInboxCli(argv = [], io = {}) {
       return 0;
     }
     // ack
-    const nowMs = typeof io.now === 'function'
-      ? io.now()
-      : typeof io.now === 'number'
-        ? io.now
-        : Date.now();
+    const nowMs = typeof io.now === 'function' ? io.now() : typeof io.now === 'number' ? io.now : Date.now();
     const envelope = ackInboundQueue({
       inbox,
       messageIds: options.messageIds,
@@ -385,9 +360,7 @@ export async function runInboxCli(argv = [], io = {}) {
       for (const bucket of ['acked', 'already_acked', 'received', 'in_flight', 'dead_letter', 'unknown']) {
         lines.push(`- ${bucket}: ${envelope[bucket].join(',')}`);
       }
-      lines.push(
-        `- errors: ${envelope.errors.map((entry) => `${entry.message_id}:${entry.code}`).join(',')}`,
-      );
+      lines.push(`- errors: ${envelope.errors.map((entry) => `${entry.message_id}:${entry.code}`).join(',')}`);
       stdout.write(scrubber(`${lines.join('\n')}\n`));
     }
     return envelope.ok === true ? 0 : 1;

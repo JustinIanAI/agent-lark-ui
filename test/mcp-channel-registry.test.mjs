@@ -4,15 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import {
-  CHANNEL_INTERFACE_VERSION,
-  createChannelRegistry,
-  defineChannelAdapter,
-} from '../src/channels/contract.mjs';
-import {
-  updateDecisionExecution,
-  updateDecisionLifecycle,
-} from '../src/decision-delivery.mjs';
+import { CHANNEL_INTERFACE_VERSION, createChannelRegistry, defineChannelAdapter } from '../src/channels/contract.mjs';
+import { updateDecisionExecution, updateDecisionLifecycle } from '../src/decision-delivery.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { createInboundInbox } from '../src/inbound-inbox.mjs';
 import { createMcpServer } from '../src/mcp-server.mjs';
@@ -156,13 +149,8 @@ function seedResolvedDecision(storePath, requestId, messageId = 'om_resolved_1')
 }
 
 test('layering boundaries: feishu adapter and MCP handlers have zero forbidden imports', () => {
-  const feishuSource = fs.readFileSync(
-    new URL('../src/channels/feishu.mjs', import.meta.url),
-    'utf8',
-  );
-  const feishuImports = [
-    ...feishuSource.matchAll(/from\s+['"]([^'"]+)['"]/g),
-  ].map((m) => m[1]).sort();
+  const feishuSource = fs.readFileSync(new URL('../src/channels/feishu.mjs', import.meta.url), 'utf8');
+  const feishuImports = [...feishuSource.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((m) => m[1]).sort();
   assert.deepEqual(feishuImports, [
     '../decision-delivery.mjs',
     '../internal/utils.mjs',
@@ -175,11 +163,7 @@ test('layering boundaries: feishu adapter and MCP handlers have zero forbidden i
   for (const rel of ['../src/mcp/handlers/send.mjs', '../src/mcp/handlers/lifecycle.mjs']) {
     const src = fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
     assert.equal(src.includes('/sdk.mjs'), false, `${rel} must not import sdk.mjs`);
-    assert.equal(
-      src.includes('/channels/feishu.mjs'),
-      false,
-      `${rel} must not import channels/feishu.mjs`,
-    );
+    assert.equal(src.includes('/channels/feishu.mjs'), false, `${rel} must not import channels/feishu.mjs`);
   }
 });
 

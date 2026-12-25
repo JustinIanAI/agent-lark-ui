@@ -5,10 +5,7 @@ import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import {
-  validateExternalTemplateDefinition,
-  buildExternalTemplate,
-} from '../src/templates/external-template.mjs';
+import { validateExternalTemplateDefinition, buildExternalTemplate } from '../src/templates/external-template.mjs';
 import { loadExternalTemplates } from '../src/templates/external-loader.mjs';
 import * as rootApi from '../src/index.mjs';
 import { createMcpServer, ExternalTemplateLoadError } from '../src/mcp-server.mjs';
@@ -61,12 +58,7 @@ function build(raw) {
 }
 
 test('source audit: external modules contain no dynamic code execution or regexp construction', () => {
-  const root = path.join(
-    path.dirname(fileURLToPath(import.meta.url)),
-    '..',
-    'src',
-    'templates',
-  );
+  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'templates');
   for (const file of [
     'strict-json.mjs',
     'external-template.mjs',
@@ -117,7 +109,7 @@ test('placeholder scanner stays linear under malformed amplification payloads', 
 
 test('values containing placeholders are never re-expanded and static structures reject raw blocks/options', () => {
   const template = build(baseDefinition());
-  const literalPayload = '{{body}} {{title_value}} $& $1 $` $\' \\';
+  const literalPayload = "{{body}} {{title_value}} $& $1 $` $' \\";
   const result = template.compile({
     request_id: 'req_security_002',
     source_bot: 'security-bot',
@@ -140,7 +132,10 @@ test('values containing placeholders are never re-expanded and static structures
   ];
   const rawBlockResult = validateExternalTemplateDefinition(rawBlock);
   assert.equal(rawBlockResult.ok, false);
-  assert.equal(rawBlockResult.errors.some((e) => e.code === 'UNKNOWN_FIELD'), true);
+  assert.equal(
+    rawBlockResult.errors.some((e) => e.code === 'UNKNOWN_FIELD'),
+    true,
+  );
   assert.equal(JSON.stringify(rawBlockResult).includes('<script>'), false);
 
   const rawActions = baseDefinition();
@@ -150,7 +145,10 @@ test('values containing placeholders are never re-expanded and static structures
   ];
   const rawActionsResult = validateExternalTemplateDefinition(rawActions);
   assert.equal(rawActionsResult.ok, false);
-  assert.equal(rawActionsResult.errors.some((e) => e.code === 'INVALID_OPTION'), true);
+  assert.equal(
+    rawActionsResult.errors.some((e) => e.code === 'INVALID_OPTION'),
+    true,
+  );
 });
 
 test('minimal_example and schema URL domains sanitize sensitive values while preserving clean URLs', () => {
@@ -177,21 +175,14 @@ test('minimal_example and schema URL domains sanitize sensitive values while pre
 
   const template = buildExternalTemplate(validated.definition, { secrets: [secret] });
   const schema = template.getSchema({ secrets: [secret] });
-  assert.equal(
-    schema.json_schema.$schema,
-    'https://json-schema.org/draft/2020-12/schema',
-  );
-  assert.equal(
-    JSON.stringify(schema).includes('https://json-schema.org/draft/2020-12/schema'),
-    true,
-  );
+  assert.equal(schema.json_schema.$schema, 'https://json-schema.org/draft/2020-12/schema');
+  assert.equal(JSON.stringify(schema).includes('https://json-schema.org/draft/2020-12/schema'), true);
   assert.equal(schema.minimal_example.url, 'https://example.com/release#section');
   assert.equal(schema.minimal_example.notes, '[REDACTED]');
   assert.equal(template.compile(schema.minimal_example).ok, true);
 
   const sensitiveUrlRaw = baseDefinition();
-  sensitiveUrlRaw.minimal_example.url =
-    'https://user:pass@example.com/path?token=abc&x=1#access_token=abc';
+  sensitiveUrlRaw.minimal_example.url = 'https://user:pass@example.com/path?token=abc&x=1#access_token=abc';
   const validatedSensitive = validateExternalTemplateDefinition(sensitiveUrlRaw, {
     secrets: [],
   });
@@ -229,6 +220,7 @@ test('input getters and proxies fail closed without invocation leaks or raw thro
       throw new Error('GETTER_SECRET_MESSAGE');
     },
   });
+  /** @type {any} */
   let result;
   assert.doesNotThrow(() => {
     result = template.compile(input);
@@ -270,8 +262,11 @@ test('prototype pollution attempts through definition, example and input stay is
   const result = validateExternalTemplateDefinition(raw);
   assert.equal(result.ok, false);
   assert.equal(result.error, undefined);
-  assert.equal(result.errors.some((e) => e.code === 'FORBIDDEN_KEY'), true);
-  assert.equal(({}).polluted, undefined);
+  assert.equal(
+    result.errors.some((e) => e.code === 'FORBIDDEN_KEY'),
+    true,
+  );
+  assert.equal(/** @type {any} */ ({}).polluted, undefined);
 
   const template = build(baseDefinition());
   const input = {
@@ -288,34 +283,70 @@ test('prototype pollution attempts through definition, example and input stay is
   });
   const compiled = template.compile(input);
   assert.equal(compiled.ok, false);
-  assert.equal(compiled.errors.some((e) => e.code === 'FORBIDDEN_KEY'), true);
-  assert.equal(({}).polluted, undefined);
-  assert.equal(Object.prototype.polluted, undefined);
+  assert.equal(
+    compiled.errors.some((e) => e.code === 'FORBIDDEN_KEY'),
+    true,
+  );
+  assert.equal(/** @type {any} */ ({}).polluted, undefined);
+  assert.equal(/** @type {any} */ (Object.prototype).polluted, undefined);
 });
 
 test('fuzz malformed declarations and inputs return structured envelopes without throwing', () => {
   const base = baseDefinition();
   const mutations = [
-    (raw) => { raw.template_schema_version = null; },
-    (raw) => { raw.fields = null; },
-    (raw) => { raw.fields = [{ name: 'x', type: 'string', max_length: -1 }]; },
-    (raw) => { raw.fields = [{ name: 'x', type: 'string_list', single_line: true }]; },
-    (raw) => { raw.subject = []; },
-    (raw) => { raw.subject = { id_template: 42 }; },
-    (raw) => { raw.blocks = [null]; },
-    (raw) => { raw.blocks = [{ type: 'callout', markdown: '{{}}' }]; },
-    (raw) => { raw.blocks = [{ type: 'image', img_key: 'img_@@' }]; },
-    (raw) => { raw.options = 'not-array'; },
-    (raw) => { raw.minimal_example = []; },
-    (raw) => { raw.title_template = '\u0000\u0001'; },
-    (raw) => { raw.description = 'bad\u007fcontrol'; },
-    (raw) => { raw.fields[0].name = 'a'.repeat(500); },
-    (raw) => { raw.fields[0].max_length = Number.MAX_SAFE_INTEGER; },
-    (raw) => { raw.blocks[0].markdown = 'x'.repeat(25000); },
+    (raw) => {
+      raw.template_schema_version = null;
+    },
+    (raw) => {
+      raw.fields = null;
+    },
+    (raw) => {
+      raw.fields = [{ name: 'x', type: 'string', max_length: -1 }];
+    },
+    (raw) => {
+      raw.fields = [{ name: 'x', type: 'string_list', single_line: true }];
+    },
+    (raw) => {
+      raw.subject = [];
+    },
+    (raw) => {
+      raw.subject = { id_template: 42 };
+    },
+    (raw) => {
+      raw.blocks = [null];
+    },
+    (raw) => {
+      raw.blocks = [{ type: 'callout', markdown: '{{}}' }];
+    },
+    (raw) => {
+      raw.blocks = [{ type: 'image', img_key: 'img_@@' }];
+    },
+    (raw) => {
+      raw.options = 'not-array';
+    },
+    (raw) => {
+      raw.minimal_example = [];
+    },
+    (raw) => {
+      raw.title_template = '\u0000\u0001';
+    },
+    (raw) => {
+      raw.description = 'bad\u007fcontrol';
+    },
+    (raw) => {
+      raw.fields[0].name = 'a'.repeat(500);
+    },
+    (raw) => {
+      raw.fields[0].max_length = Number.MAX_SAFE_INTEGER;
+    },
+    (raw) => {
+      raw.blocks[0].markdown = 'x'.repeat(25000);
+    },
   ];
   for (const mutate of mutations) {
     const raw = baseDefinition();
     mutate(raw);
+    /** @type {any} */
     let result;
     assert.doesNotThrow(() => {
       result = validateExternalTemplateDefinition(raw);
@@ -324,7 +355,9 @@ test('fuzz malformed declarations and inputs return structured envelopes without
     assert.equal(result.code, 'INVALID_EXTERNAL_TEMPLATE');
     assert.ok(Array.isArray(result.errors) && result.errors.length > 0);
     for (const entry of result.errors) {
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
       assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(entry.why), false);
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
       assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(entry.hint), false);
       assert.ok(entry.why.length <= 300);
       assert.ok(entry.hint.length <= 300);
@@ -344,6 +377,7 @@ test('fuzz malformed declarations and inputs return structured envelopes without
     { request_id: 'r', source_bot: 'b', title_value: 't', body: 'b', ['x'.repeat(5000)]: 'v' },
   ];
   for (const input of weirdInputs) {
+    /** @type {any} */
     let result;
     assert.doesNotThrow(() => {
       result = template.compile(input);
@@ -356,7 +390,6 @@ test('fuzz malformed declarations and inputs return structured envelopes without
     assert.equal(result.template, 'security-check');
   }
 });
-
 
 test('S2-T7 public API exports locked Slice 1/2 names and preserves existing exports', () => {
   for (const name of [
@@ -385,10 +418,7 @@ test('S2-T7 public API exports locked Slice 1/2 names and preserves existing exp
   ]) {
     assert.notEqual(rootApi[name], undefined, `missing Slice 1 export ${name}`);
   }
-  for (const numberName of [
-    'CONTRACT_CHANGE_TEMPLATE',
-    'TECH_DECISION_TEMPLATE',
-  ]) {
+  for (const numberName of ['CONTRACT_CHANGE_TEMPLATE', 'TECH_DECISION_TEMPLATE']) {
     assert.equal(typeof rootApi[numberName], 'string');
   }
   for (const fnName of [
@@ -458,10 +488,7 @@ test('S2-T7 public API exports locked Slice 1/2 names and preserves existing exp
 
 test('S2-T7 source audit: loader security contract, no forbidden imports, package filter excludes specs', () => {
   const rootDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const loader = readFileSync(
-    path.join(rootDir, 'src', 'templates', 'external-loader.mjs'),
-    'utf8',
-  );
+  const loader = readFileSync(path.join(rootDir, 'src', 'templates', 'external-loader.mjs'), 'utf8');
   for (const token of [
     'realpathSync',
     'lstatSync',
@@ -502,17 +529,16 @@ test('S2-T7 source audit: loader security contract, no forbidden imports, packag
     false,
   );
   assert.deepEqual(pkg.dependencies, { '@larksuiteoapi/node-sdk': '^1.46.0' });
-  assert.equal(pkg.devDependencies, undefined);
-  const lock = JSON.parse(
-    readFileSync(path.join(rootDir, 'package-lock.json'), 'utf8'),
-  );
+  assert.deepEqual(pkg.devDependencies, {
+    '@biomejs/biome': '2.6.12',
+    '@types/node': '22.20.8',
+    typescript: '5.9.3',
+  });
+  const lock = JSON.parse(readFileSync(path.join(rootDir, 'package-lock.json'), 'utf8'));
   assert.equal(lock.version, '1.1.0');
   assert.equal(lock.packages?.['']?.version, '1.1.0');
   assert.equal(rootApi.MCP_SERVER_VERSION, '1.1.0');
-  const mcpBin = readFileSync(
-    path.join(rootDir, 'bin', 'agent-lark-mcp.mjs'),
-    'utf8',
-  );
+  const mcpBin = readFileSync(path.join(rootDir, 'bin', 'agent-lark-mcp.mjs'), 'utf8');
   assert.match(mcpBin, /process\.exitCode = await runMcpStdio\(\);/);
   assert.equal(mcpBin.includes('templateFile'), false);
   assert.equal(mcpBin.includes('templatesDir'), false);
@@ -523,10 +549,7 @@ test('S2-T7 docs and Skill sync cover Slice 2 external format, flags, env, secur
   const readme = readFileSync(path.join(rootDir, 'README.md'), 'utf8');
   const protocol = readFileSync(path.join(rootDir, 'docs', 'protocol.md'), 'utf8');
   const changelog = readFileSync(path.join(rootDir, 'CHANGELOG.md'), 'utf8');
-  const skill = readFileSync(
-    path.join(rootDir, 'skills', 'agent-lark-ui', 'SKILL.md'),
-    'utf8',
-  );
+  const skill = readFileSync(path.join(rootDir, 'skills', 'agent-lark-ui', 'SKILL.md'), 'utf8');
   const skillLines = skill.trimEnd().split(/\r?\n/).length;
   assert.ok(skillLines >= 35 && skillLines <= 50, `SKILL.md lines=${skillLines}`);
   for (const token of [
@@ -540,16 +563,8 @@ test('S2-T7 docs and Skill sync cover Slice 2 external format, flags, env, secur
   ]) {
     assert.equal(skill.includes(token), true, `SKILL missing ${token}`);
   }
-  assert.equal(
-    readme.includes('NUL/C0/C1'),
-    false,
-    'README must not overstate C1 control rejection',
-  );
-  assert.equal(
-    readme.includes('NUL/C0/DEL'),
-    true,
-    'README must state actual NUL/C0/DEL control scope',
-  );
+  assert.equal(readme.includes('NUL/C0/C1'), false, 'README must not overstate C1 control rejection');
+  assert.equal(readme.includes('NUL/C0/DEL'), true, 'README must state actual NUL/C0/DEL control scope');
   for (const token of [
     'contract-change',
     'tech-decision',
@@ -595,10 +610,7 @@ test('S2-T7 docs and Skill sync cover Slice 2 external format, flags, env, secur
   ]) {
     assert.equal(protocol.includes(token), true, `protocol missing ${token}`);
   }
-  const releaseSection = changelog.slice(
-    changelog.indexOf('## v0.7.0'),
-    changelog.indexOf('## v0.6.1'),
-  );
+  const releaseSection = changelog.slice(changelog.indexOf('## v0.7.0'), changelog.indexOf('## v0.6.1'));
   for (const token of [
     'Slice 2',
     'loadExternalTemplates',
@@ -628,13 +640,17 @@ test('S2-T7 cross-surface prototype pollution attempt fails closed at loader, CL
   assert.equal(loaded.templates, undefined);
   assert.equal(JSON.stringify(loaded).includes(secret), false);
   assert.equal(JSON.stringify(loaded).includes(dir), false);
-  assert.equal(({}).polluted, undefined);
-  assert.equal(Object.prototype.polluted, undefined);
+  assert.equal(/** @type {any} */ ({}).polluted, undefined);
+  assert.equal(/** @type {any} */ (Object.prototype).polluted, undefined);
 
   const cli = spawnSync(
     process.execPath,
-    [path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'agent-lark-send.mjs'),
-      '--list-templates', '--template-file', badFile],
+    [
+      path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'agent-lark-send.mjs'),
+      '--list-templates',
+      '--template-file',
+      badFile,
+    ],
     { encoding: 'utf8', env: { LARK_APP_SECRET: secret } },
   );
   assert.equal(cli.status, 2);
@@ -643,7 +659,7 @@ test('S2-T7 cross-surface prototype pollution attempt fails closed at loader, CL
   assert.equal(cli.stderr.includes(secret), false);
   assert.equal(cli.stderr.includes(dir), false);
   assert.equal(cli.stderr.trim().split('\n').length, 1);
-  assert.equal(({}).polluted, undefined);
+  assert.equal(/** @type {any} */ ({}).polluted, undefined);
 
   let thrown;
   try {
@@ -658,8 +674,8 @@ test('S2-T7 cross-surface prototype pollution attempt fails closed at loader, CL
   assert.equal(thrown.cause_code, 'FORBIDDEN_KEY');
   assert.equal(JSON.stringify(thrown.errors).includes(secret), false);
   assert.equal(JSON.stringify(thrown.errors).includes(dir), false);
-  assert.equal(({}).polluted, undefined);
-  assert.equal(Object.prototype.polluted, undefined);
+  assert.equal(/** @type {any} */ ({}).polluted, undefined);
+  assert.equal(/** @type {any} */ (Object.prototype).polluted, undefined);
 });
 
 test('S2-T7 configured-first secrets scrub across CLI and MCP external list/schema/dry-run while preserving clean URLs and $schema', async (t) => {
@@ -694,22 +710,16 @@ test('S2-T7 configured-first secrets scrub across CLI and MCP external list/sche
     }),
   );
   const env = { LARK_APP_SECRET: secret };
-  const cliBin = path.join(
-    path.dirname(fileURLToPath(import.meta.url)),
-    '..',
-    'bin',
-    'agent-lark-send.mjs',
-  );
+  const cliBin = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'agent-lark-send.mjs');
   const noLeak = (text) =>
     text.includes(secret) === false &&
     text.includes(secretEncoded) === false &&
     text.toLowerCase().includes(secretEncoded.toLowerCase()) === false;
 
-  const cliList = spawnSync(
-    process.execPath,
-    [cliBin, '--list-templates', '--template-file', file],
-    { encoding: 'utf8', env },
-  );
+  const cliList = spawnSync(process.execPath, [cliBin, '--list-templates', '--template-file', file], {
+    encoding: 'utf8',
+    env,
+  });
   assert.equal(cliList.status, 0, cliList.stderr);
   assert.equal(noLeak(cliList.stdout), true);
   const cliListPayload = JSON.parse(cliList.stdout);
@@ -731,7 +741,17 @@ test('S2-T7 configured-first secrets scrub across CLI and MCP external list/sche
 
   const cliDryRun = spawnSync(
     process.execPath,
-    [cliBin, '--template', 'security-surface', '--request', requestFile, '--dry-run', '--json', '--template-file', file],
+    [
+      cliBin,
+      '--template',
+      'security-surface',
+      '--request',
+      requestFile,
+      '--dry-run',
+      '--json',
+      '--template-file',
+      file,
+    ],
     { encoding: 'utf8', env },
   );
   assert.equal(cliDryRun.status, 0, cliDryRun.stderr);
@@ -749,6 +769,7 @@ test('S2-T7 configured-first secrets scrub across CLI and MCP external list/sche
   assert.equal(serialized.includes('user:pass'), false);
   assert.equal(serialized.includes('token=abc'), false);
   assert.equal(serialized.includes('#frag'), false);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(serialized), false);
 
   const mcp = createMcpServer({ env, templateFile: file });
@@ -760,10 +781,7 @@ test('S2-T7 configured-first secrets scrub across CLI and MCP external list/sche
   });
   assert.equal(noLeak(JSON.stringify(mcpList)), true);
   const mcpListPayload = mcpList.result.structuredContent;
-  assert.equal(
-    mcpListPayload.templates.find((entry) => entry.name === 'security-surface').source,
-    'external',
-  );
+  assert.equal(mcpListPayload.templates.find((entry) => entry.name === 'security-surface').source, 'external');
   const mcpSchema = await mcp.handleMessage({
     jsonrpc: '2.0',
     id: 2,
@@ -771,10 +789,7 @@ test('S2-T7 configured-first secrets scrub across CLI and MCP external list/sche
     params: { name: 'get_decision_template_schema', arguments: { template: 'security-surface' } },
   });
   assert.equal(noLeak(JSON.stringify(mcpSchema)), true);
-  assert.equal(
-    mcpSchema.result.structuredContent.json_schema.$schema,
-    'https://json-schema.org/draft/2020-12/schema',
-  );
+  assert.equal(mcpSchema.result.structuredContent.json_schema.$schema, 'https://json-schema.org/draft/2020-12/schema');
   const mcpDryRun = await mcp.handleMessage({
     jsonrpc: '2.0',
     id: 3,

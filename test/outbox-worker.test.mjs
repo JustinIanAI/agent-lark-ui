@@ -217,7 +217,10 @@ test('B1: maxAttempts=1 claim -> expire -> recover -> drainOnce never delivers',
   const worker = createOutboxWorker({
     store,
     now: () => new Date(NOW_MS + 5000).toISOString(),
-    deliver: async () => { deliverCalls += 1; return { ok: true }; },
+    deliver: async () => {
+      deliverCalls += 1;
+      return { ok: true };
+    },
   });
   const result = await worker.drainOnce();
   assert.equal(deliverCalls, 0);
@@ -362,11 +365,13 @@ test('worker treats CAS_CONFLICT and ALREADY_TERMINAL on markDelivered/markFaile
           };
         },
         markDelivered: () => {
+          /** @type {Error & { code?: string }} */
           const err = new Error(`fenced ${code}`);
           err.code = code;
           throw err;
         },
         markFailed: () => {
+          /** @type {Error & { code?: string }} */
           const err = new Error(`fenced ${code}`);
           err.code = code;
           throw err;
@@ -450,7 +455,7 @@ test('createOutboxWorker validates concurrency option as a positive integer', as
         createOutboxWorker({
           store,
           deliver: async () => ({ ok: true }),
-          concurrency: invalid,
+          concurrency: /** @type {any} */ (invalid),
         }),
       (error) => error instanceof OutboxWorkerError && /concurrency/.test(error.message),
       `expected concurrency=${String(invalid)} to be rejected`,
@@ -471,6 +476,7 @@ test('drainAll drains 3 fast entries concurrently while 1 blocked webhook stays 
   store.enqueueUnique('webhook', { request_id: 'req_fast_2', execution_id: null });
   store.enqueueUnique('webhook', { request_id: 'req_fast_3', execution_id: null });
 
+  /** @type {any} */
   let releaseSlow = null;
   let slowStartedResolve = null;
   const slowStarted = new Promise((resolve) => {
@@ -503,11 +509,7 @@ test('drainAll drains 3 fast entries concurrently while 1 blocked webhook stays 
           slowFinished = true;
         } else {
           await new Promise((resolve) => setTimeout(resolve, 10));
-          assert.equal(
-            slowFinished,
-            false,
-            `fast entry ${reqId} should complete while slow webhook is still blocked`,
-          );
+          assert.equal(slowFinished, false, `fast entry ${reqId} should complete while slow webhook is still blocked`);
           completedWhileSlowBlocked.push(reqId);
           if (completedWhileSlowBlocked.length === 3) {
             fastDoneResolve();
@@ -529,7 +531,7 @@ test('drainAll drains 3 fast entries concurrently while 1 blocked webhook stays 
   assert.equal(slowFinished, false);
   assert.ok(maxActive >= 2 && maxActive <= 4, `expected bounded concurrency 2..4, got ${maxActive}`);
 
-  releaseSlow();
+  releaseSlow?.();
   const summary = await drainPromise;
   assert.deepEqual(summary, {
     claimed: 4,
@@ -563,6 +565,7 @@ test('drainAll serializes entries sharing a request_id while unrelated entries r
   const inFlightByRequest = new Map();
   let sharedOverlapDetected = false;
   let independentRanDuringShared = false;
+  /** @type {any} */
   let releaseFirstShared = null;
   let firstSharedStartedResolve = null;
   const firstSharedStarted = new Promise((resolve) => {
@@ -614,7 +617,7 @@ test('drainAll serializes entries sharing a request_id while unrelated entries r
   await firstSharedStarted;
   await independentDone;
   assert.equal(sharedDeliveries, 1, 'second entry for req_shared must wait until first completes');
-  releaseFirstShared();
+  releaseFirstShared?.();
 
   const summary = await drainPromise;
   assert.equal(sharedOverlapDetected, false, 'entries sharing request_id must never overlap');
@@ -768,8 +771,6 @@ test('drainAll stops claiming new entries on AbortSignal and waits for active sl
   assert.equal(store.status().pending, 3);
 });
 
-
-
 test('drainAll executes zero store.status() calls and reports exact claimed/delivered/failed/dead_lettered/skipped_future counts', async (t) => {
   const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
   const dir = tmpDir(t);
@@ -830,5 +831,3 @@ test('drainAll executes zero store.status() calls and reports exact claimed/deli
   assert.equal(finalStatus.pending, 1);
   assert.equal(finalStatus.in_flight, 0);
 });
-
-

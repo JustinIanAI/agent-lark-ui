@@ -9,17 +9,8 @@
  */
 
 import { MAX_BLOCK_MARKDOWN } from '../blocks.mjs';
-import {
-  BaseDecisionTemplate,
-  MAX_REQUEST_ID,
-  REQUEST_ID_RE,
-  buildEnvelopeJsonSchema,
-} from './base-template.mjs';
-import {
-  isSafeHttpUrlValue,
-  pickSafeUrl,
-  safeText,
-} from './example-safe.mjs';
+import { BaseDecisionTemplate, MAX_REQUEST_ID, REQUEST_ID_RE, buildEnvelopeJsonSchema } from './base-template.mjs';
+import { isSafeHttpUrlValue, pickSafeUrl, safeText } from './example-safe.mjs';
 import { sanitizeTemplateUrl } from './sanitize.mjs';
 import {
   chunkMarkdown,
@@ -58,7 +49,9 @@ export const DEFAULT_RISK_AUTHORIZATION_OPTIONS = Object.freeze([
   }),
 ]);
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const BLOCK_MARKDOWN_CHUNK = MAX_BLOCK_MARKDOWN - 256;
@@ -110,40 +103,23 @@ function validateOperation(operation, missing, errors) {
   const nestedHint = 'Provide operation: { id, title, summary, revision?, url? }.';
   if (operation === undefined || operation === null) {
     missing.push(missingEntry('operation', 'is required', nestedHint));
-    missing.push(
-      missingEntry('operation.id', 'is required', 'Provide operation.id.'),
-    );
-    missing.push(
-      missingEntry('operation.title', 'is required', 'Provide operation.title.'),
-    );
-    missing.push(
-      missingEntry('operation.summary', 'is required', 'Provide operation.summary.'),
-    );
+    missing.push(missingEntry('operation.id', 'is required', 'Provide operation.id.'));
+    missing.push(missingEntry('operation.title', 'is required', 'Provide operation.title.'));
+    missing.push(missingEntry('operation.summary', 'is required', 'Provide operation.summary.'));
     return null;
   }
   if (!isPlainObject(operation)) {
     missing.push(missingEntry('operation', 'must be a plain object', nestedHint));
-    missing.push(
-      missingEntry('operation.id', 'is required', 'Provide operation.id.'),
-    );
-    missing.push(
-      missingEntry('operation.title', 'is required', 'Provide operation.title.'),
-    );
-    missing.push(
-      missingEntry('operation.summary', 'is required', 'Provide operation.summary.'),
-    );
+    missing.push(missingEntry('operation.id', 'is required', 'Provide operation.id.'));
+    missing.push(missingEntry('operation.title', 'is required', 'Provide operation.title.'));
+    missing.push(missingEntry('operation.summary', 'is required', 'Provide operation.summary.'));
     return null;
   }
   for (const key of Object.keys(operation)) {
     if (FORBIDDEN_KEYS.has(key)) continue;
     if (!OPERATION_FIELDS.includes(key)) {
       errors.push(
-        errorEntry(
-          'operation',
-          'UNKNOWN_FIELD',
-          'is not part of risk-authorization.operation',
-          OPERATION_HINT,
-        ),
+        errorEntry('operation', 'UNKNOWN_FIELD', 'is not part of risk-authorization.operation', OPERATION_HINT),
       );
     }
   }
@@ -158,17 +134,12 @@ function validateOperation(operation, missing, errors) {
     max: MAX_OPERATION_TITLE,
     hint: 'Provide a concise operation title (max 300 chars).',
   });
-  const summary = requiredText(
-    missing,
-    operation.summary,
-    'operation.summary',
-    {
-      max: MAX_SUMMARY,
-      singleLine: false,
-      multiline: true,
-      hint: 'Describe the operation content (max 2000 chars).',
-    },
-  );
+  const summary = requiredText(missing, operation.summary, 'operation.summary', {
+    max: MAX_SUMMARY,
+    singleLine: false,
+    multiline: true,
+    hint: 'Describe the operation content (max 2000 chars).',
+  });
 
   let revision;
   if (operation.revision !== undefined) {
@@ -184,12 +155,7 @@ function validateOperation(operation, missing, errors) {
   if (operation.url !== undefined) {
     if (typeof operation.url !== 'string') {
       errors.push(
-        errorEntry(
-          'operation.url',
-          'INVALID_TYPE',
-          'must be a string',
-          'Provide operation.url as an http(s) URL.',
-        ),
+        errorEntry('operation.url', 'INVALID_TYPE', 'must be a string', 'Provide operation.url as an http(s) URL.'),
       );
     } else if (!isHttpUrl(operation.url)) {
       errors.push(
@@ -334,8 +300,7 @@ export const RISK_AUTHORIZATION_MINIMAL_EXAMPLE = deepFreeze({
   compliance_ref: 'SOC2-2026-Q4-access-rotation',
   compliance_notes: 'Rotation window recorded in the audit log before execution.',
   expected_result: 'All clusters authenticate with the new credentials within the window.',
-  not_executing_consequence:
-    'Credentials age past policy limits; the next audit flags overdue rotation.',
+  not_executing_consequence: 'Credentials age past policy limits; the next audit flags overdue rotation.',
   mitigations: ['Rotate one cluster at a time', 'Verify each cluster before the next'],
   constraints: ['Do not change the protocol or stored request schema'],
   risks: ['A mistyped cluster name could lock out a live service'],
@@ -343,46 +308,37 @@ export const RISK_AUTHORIZATION_MINIMAL_EXAMPLE = deepFreeze({
 
 function buildFallbackRiskAuthorizationExample(secrets) {
   return {
-    request_id: safeTechIdentifier(secrets, ['req_safe_example', 'req_example_001', 'req_risk_example'], REQUEST_ID_RE, MAX_REQUEST_ID, 'req'),
-    source_bot:
-      safeText(secrets, ['ops-lead', 'safe-bot', 'risk-bot']) ?? 'bot',
+    request_id: safeTechIdentifier(
+      secrets,
+      ['req_safe_example', 'req_example_001', 'req_risk_example'],
+      REQUEST_ID_RE,
+      MAX_REQUEST_ID,
+      'req',
+    ),
+    source_bot: safeText(secrets, ['ops-lead', 'safe-bot', 'risk-bot']) ?? 'bot',
     operation: {
-      id: safeTechIdentifier(secrets, ['RA-001', 'RA-101', 'RA-EXAMPLE', 'RISK-001'], REQUEST_ID_RE, MAX_OPERATION_ID, 'RA'),
+      id: safeTechIdentifier(
+        secrets,
+        ['RA-001', 'RA-101', 'RA-EXAMPLE', 'RISK-001'],
+        REQUEST_ID_RE,
+        MAX_OPERATION_ID,
+        'RA',
+      ),
       title:
-        safeText(secrets, [
-          'Sanitized risk operation',
-          'Risk authorization approval',
-          'Safe operation title',
-        ]) ?? 'Risk operation',
+        safeText(secrets, ['Sanitized risk operation', 'Risk authorization approval', 'Safe operation title']) ??
+        'Risk operation',
       summary:
-        safeText(secrets, [
-          'Sanitized operation summary.',
-          'Safe operation summary.',
-          'Details omitted.',
-        ]) ?? 'Safe content.',
+        safeText(secrets, ['Sanitized operation summary.', 'Safe operation summary.', 'Details omitted.']) ??
+        'Safe content.',
     },
-    target_scope:
-      safeText(secrets, ['Sanitized scope.', 'Safe scope.', 'Details omitted.']) ??
-      'Safe scope.',
+    target_scope: safeText(secrets, ['Sanitized scope.', 'Safe scope.', 'Details omitted.']) ?? 'Safe scope.',
     risk_level: RISK_LEVELS[2],
     blast_radius:
-      safeText(secrets, [
-        'Sanitized blast radius.',
-        'Safe blast radius.',
-        'Details omitted.',
-      ]) ?? 'Safe content.',
+      safeText(secrets, ['Sanitized blast radius.', 'Safe blast radius.', 'Details omitted.']) ?? 'Safe content.',
     rollback_plan:
-      safeText(secrets, [
-        'Sanitized rollback plan.',
-        'Safe rollback plan.',
-        'Details omitted.',
-      ]) ?? 'Safe content.',
+      safeText(secrets, ['Sanitized rollback plan.', 'Safe rollback plan.', 'Details omitted.']) ?? 'Safe content.',
     compliance_ref:
-      safeText(secrets, [
-        'Sanitized compliance ref.',
-        'Safe compliance ref.',
-        'Details omitted.',
-      ]) ?? 'Safe ref.',
+      safeText(secrets, ['Sanitized compliance ref.', 'Safe compliance ref.', 'Details omitted.']) ?? 'Safe ref.',
   };
 }
 
@@ -393,7 +349,13 @@ function repairRiskAuthorizationExample(sanitized, secrets) {
     !REQUEST_ID_RE.test(sanitized.request_id) ||
     SINGLE_LINE_CONTROL_RE.test(sanitized.request_id)
   ) {
-    sanitized.request_id = safeTechIdentifier(secrets, ['req_safe_example', 'req_example_001', 'req_risk_example'], REQUEST_ID_RE, MAX_REQUEST_ID, 'req');
+    sanitized.request_id = safeTechIdentifier(
+      secrets,
+      ['req_safe_example', 'req_example_001', 'req_risk_example'],
+      REQUEST_ID_RE,
+      MAX_REQUEST_ID,
+      'req',
+    );
   }
   if (!isPlainObject(sanitized.operation)) {
     return buildFallbackRiskAuthorizationExample(secrets);
@@ -404,7 +366,13 @@ function repairRiskAuthorizationExample(sanitized, secrets) {
     !REQUEST_ID_RE.test(operation.id) ||
     SINGLE_LINE_CONTROL_RE.test(operation.id)
   ) {
-    operation.id = safeTechIdentifier(secrets, ['RA-001', 'RA-101', 'RA-EXAMPLE', 'RISK-001'], REQUEST_ID_RE, MAX_OPERATION_ID, 'RA');
+    operation.id = safeTechIdentifier(
+      secrets,
+      ['RA-001', 'RA-101', 'RA-EXAMPLE', 'RISK-001'],
+      REQUEST_ID_RE,
+      MAX_OPERATION_ID,
+      'RA',
+    );
   }
   if (
     typeof operation.title !== 'string' ||
@@ -413,11 +381,8 @@ function repairRiskAuthorizationExample(sanitized, secrets) {
     SINGLE_LINE_CONTROL_RE.test(operation.title)
   ) {
     operation.title =
-      safeText(secrets, [
-        'Sanitized risk operation',
-        'Risk authorization approval',
-        'Safe operation title',
-      ]) ?? 'Risk operation';
+      safeText(secrets, ['Sanitized risk operation', 'Risk authorization approval', 'Safe operation title']) ??
+      'Risk operation';
   }
   if (
     typeof operation.summary !== 'string' ||
@@ -426,11 +391,8 @@ function repairRiskAuthorizationExample(sanitized, secrets) {
     CONTROL_CHAR_RE.test(operation.summary)
   ) {
     operation.summary =
-      safeText(secrets, [
-        'Sanitized operation summary.',
-        'Safe operation summary.',
-        'Details omitted.',
-      ]) ?? 'Safe content.';
+      safeText(secrets, ['Sanitized operation summary.', 'Safe operation summary.', 'Details omitted.']) ??
+      'Safe content.';
   }
   if (operation.revision !== undefined) {
     if (
@@ -438,7 +400,13 @@ function repairRiskAuthorizationExample(sanitized, secrets) {
       !REQUEST_ID_RE.test(operation.revision) ||
       SINGLE_LINE_CONTROL_RE.test(operation.revision)
     ) {
-      operation.revision = safeTechIdentifier(secrets, ['v1.0', 'rev-1', 'revision-1'], REQUEST_ID_RE, MAX_OPERATION_REVISION, 'rev');
+      operation.revision = safeTechIdentifier(
+        secrets,
+        ['v1.0', 'rev-1', 'revision-1'],
+        REQUEST_ID_RE,
+        MAX_OPERATION_REVISION,
+        'rev',
+      );
     }
   }
   if (operation.url !== undefined && !isSafeHttpUrlValue(operation.url, secrets)) {
@@ -447,73 +415,45 @@ function repairRiskAuthorizationExample(sanitized, secrets) {
     else delete operation.url;
   }
 
-  ensureTechText(
-    sanitized,
-    'target_scope',
-    MAX_TARGET_SCOPE,
-    secrets,
-    ['Sanitized scope.', 'Safe scope.', 'Details omitted.'],
-  );
-  if (
-    typeof sanitized.risk_level !== 'string' ||
-    !RISK_LEVELS.includes(sanitized.risk_level)
-  ) {
+  ensureTechText(sanitized, 'target_scope', MAX_TARGET_SCOPE, secrets, [
+    'Sanitized scope.',
+    'Safe scope.',
+    'Details omitted.',
+  ]);
+  if (typeof sanitized.risk_level !== 'string' || !RISK_LEVELS.includes(sanitized.risk_level)) {
     sanitized.risk_level = RISK_LEVELS[2];
   }
-  ensureTechText(
-    sanitized,
-    'blast_radius',
-    MAX_BLAST_RADIUS,
-    secrets,
-    ['Sanitized blast radius.', 'Safe blast radius.', 'Details omitted.'],
-  );
-  ensureTechText(
-    sanitized,
-    'rollback_plan',
-    MAX_ROLLBACK_PLAN,
-    secrets,
-    ['Sanitized rollback plan.', 'Safe rollback plan.', 'Details omitted.'],
-  );
-  ensureTechText(
-    sanitized,
-    'compliance_ref',
-    MAX_COMPLIANCE_REF,
-    secrets,
-    ['Sanitized compliance ref.', 'Safe compliance ref.', 'Details omitted.'],
-  );
+  ensureTechText(sanitized, 'blast_radius', MAX_BLAST_RADIUS, secrets, [
+    'Sanitized blast radius.',
+    'Safe blast radius.',
+    'Details omitted.',
+  ]);
+  ensureTechText(sanitized, 'rollback_plan', MAX_ROLLBACK_PLAN, secrets, [
+    'Sanitized rollback plan.',
+    'Safe rollback plan.',
+    'Details omitted.',
+  ]);
+  ensureTechText(sanitized, 'compliance_ref', MAX_COMPLIANCE_REF, secrets, [
+    'Sanitized compliance ref.',
+    'Safe compliance ref.',
+    'Details omitted.',
+  ]);
   for (const field of ['compliance_notes', 'expected_result', 'not_executing_consequence']) {
     ensureTechText(
       sanitized,
       field,
-      field === 'compliance_notes' ? MAX_COMPLIANCE_NOTES : field === 'expected_result' ? MAX_EXPECTED_RESULT : MAX_NOT_EXECUTING,
+      field === 'compliance_notes'
+        ? MAX_COMPLIANCE_NOTES
+        : field === 'expected_result'
+          ? MAX_EXPECTED_RESULT
+          : MAX_NOT_EXECUTING,
       secrets,
       ['Sanitized detail.', 'Safe detail.', 'Details omitted.'],
     );
   }
-  repairTechStringList(
-    sanitized,
-    'mitigations',
-    MAX_LIST_ITEMS,
-    MAX_LIST_ITEM,
-    secrets,
-    'Safe mitigation.',
-  );
-  repairTechStringList(
-    sanitized,
-    'constraints',
-    MAX_LIST_ITEMS,
-    MAX_LIST_ITEM,
-    secrets,
-    'Safe constraint.',
-  );
-  repairTechStringList(
-    sanitized,
-    'risks',
-    MAX_LIST_ITEMS,
-    MAX_LIST_ITEM,
-    secrets,
-    'Safe risk.',
-  );
+  repairTechStringList(sanitized, 'mitigations', MAX_LIST_ITEMS, MAX_LIST_ITEM, secrets, 'Safe mitigation.');
+  repairTechStringList(sanitized, 'constraints', MAX_LIST_ITEMS, MAX_LIST_ITEM, secrets, 'Safe constraint.');
+  repairTechStringList(sanitized, 'risks', MAX_LIST_ITEMS, MAX_LIST_ITEM, secrets, 'Safe risk.');
   return sanitized;
 }
 
@@ -584,21 +524,9 @@ class RiskAuthorizationTemplate extends BaseDecisionTemplate {
 
     let riskLevel = null;
     if (input.risk_level === undefined || input.risk_level === null) {
-      missing.push(
-        missingEntry(
-          'risk_level',
-          'is required',
-          'Use one of low, medium, high, critical.',
-        ),
-      );
+      missing.push(missingEntry('risk_level', 'is required', 'Use one of low, medium, high, critical.'));
     } else if (typeof input.risk_level !== 'string') {
-      missing.push(
-        missingEntry(
-          'risk_level',
-          'must be a string',
-          'Use one of low, medium, high, critical.',
-        ),
-      );
+      missing.push(missingEntry('risk_level', 'must be a string', 'Use one of low, medium, high, critical.'));
     } else if (!RISK_LEVELS.includes(input.risk_level)) {
       missing.push(
         missingEntry(
@@ -653,17 +581,12 @@ class RiskAuthorizationTemplate extends BaseDecisionTemplate {
     const notExecutingConsequence =
       input.not_executing_consequence === undefined
         ? null
-        : optionalText(
-            errors,
-            input.not_executing_consequence,
-            'not_executing_consequence',
-            {
-              max: MAX_NOT_EXECUTING,
-              singleLine: false,
-              multiline: true,
-              hint: 'Describe the consequence of not executing (max 2000 chars).',
-            },
-          );
+        : optionalText(errors, input.not_executing_consequence, 'not_executing_consequence', {
+            max: MAX_NOT_EXECUTING,
+            singleLine: false,
+            multiline: true,
+            hint: 'Describe the consequence of not executing (max 2000 chars).',
+          });
 
     const mitigations =
       input.mitigations === undefined
@@ -741,9 +664,7 @@ class RiskAuthorizationTemplate extends BaseDecisionTemplate {
     } = prepared;
     const blocks = [];
 
-    const summaryLines = [
-      `**Risk Authorization · ${operation.id}** — ${operation.title}`,
-    ];
+    const summaryLines = [`**Risk Authorization · ${operation.id}** — ${operation.title}`];
     const detailParts = [];
     if (operation.revision !== undefined) {
       detailParts.push(`\`${operation.revision}\``);
@@ -781,18 +702,12 @@ class RiskAuthorizationTemplate extends BaseDecisionTemplate {
     });
 
     if (mitigations.length > 0) {
-      const chunks = chunkMarkdown(
-        mitigations.map((item) => `- ${item}`).join('\n'),
-        BLOCK_MARKDOWN_CHUNK,
-      );
+      const chunks = chunkMarkdown(mitigations.map((item) => `- ${item}`).join('\n'), BLOCK_MARKDOWN_CHUNK);
       chunks.forEach((markdown, index) => {
         blocks.push({
           type: 'callout',
           tone: 'info',
-          title:
-            chunks.length === 1
-              ? '缓解措施'
-              : `缓解措施 (${index + 1}/${chunks.length})`,
+          title: chunks.length === 1 ? '缓解措施' : `缓解措施 (${index + 1}/${chunks.length})`,
           markdown,
         });
       });
@@ -832,10 +747,7 @@ class RiskAuthorizationTemplate extends BaseDecisionTemplate {
       chunks.forEach((markdown, index) => {
         blocks.push({
           type: 'collapsible',
-          title:
-            chunks.length === 1
-              ? '查看完整证据'
-              : `查看完整证据 (${index + 1}/${chunks.length})`,
+          title: chunks.length === 1 ? '查看完整证据' : `查看完整证据 (${index + 1}/${chunks.length})`,
           expanded: false,
           markdown,
         });

@@ -38,10 +38,7 @@ test('info-request exports, defaults, schema and minimal example', () => {
     { id: 'reply_in_chat', label: '💬 直接在聊天/语音回复', style: 'default' },
   ]);
   assert.equal(Object.isFrozen(INFO_REQUEST_JSON_SCHEMA), true);
-  assert.equal(
-    INFO_REQUEST_JSON_SCHEMA.$schema,
-    'https://json-schema.org/draft/2020-12/schema',
-  );
+  assert.equal(INFO_REQUEST_JSON_SCHEMA.$schema, 'https://json-schema.org/draft/2020-12/schema');
   assert.equal(INFO_REQUEST_JSON_SCHEMA.type, 'object');
   assert.equal(INFO_REQUEST_JSON_SCHEMA.additionalProperties, false);
   assert.deepEqual(INFO_REQUEST_JSON_SCHEMA.required, [
@@ -52,38 +49,17 @@ test('info-request exports, defaults, schema and minimal example', () => {
     'usage_purpose',
     'candidate_choices',
   ]);
-  assert.deepEqual(INFO_REQUEST_JSON_SCHEMA.anyOf, [
-    { required: ['source_bot'] },
-    { required: ['source_agent'] },
+  assert.deepEqual(INFO_REQUEST_JSON_SCHEMA.anyOf, [{ required: ['source_bot'] }, { required: ['source_agent'] }]);
+  assert.equal(INFO_REQUEST_JSON_SCHEMA.properties.decision.additionalProperties, false);
+  assert.equal(INFO_REQUEST_JSON_SCHEMA.properties.decision.required.includes('id'), true);
+  assert.equal(INFO_REQUEST_JSON_SCHEMA.properties.candidate_choices.minItems, 2);
+  assert.equal(INFO_REQUEST_JSON_SCHEMA.properties.candidate_choices.maxItems, 8);
+  assert.equal(INFO_REQUEST_JSON_SCHEMA.properties.candidate_choices.items.additionalProperties, false);
+  assert.deepEqual(Object.keys(INFO_REQUEST_JSON_SCHEMA.properties.candidate_choices.items.properties).sort(), [
+    'label',
+    'when',
   ]);
-  assert.equal(
-    INFO_REQUEST_JSON_SCHEMA.properties.decision.additionalProperties,
-    false,
-  );
-  assert.equal(
-    INFO_REQUEST_JSON_SCHEMA.properties.decision.required.includes('id'),
-    true,
-  );
-  assert.equal(
-    INFO_REQUEST_JSON_SCHEMA.properties.candidate_choices.minItems,
-    2,
-  );
-  assert.equal(
-    INFO_REQUEST_JSON_SCHEMA.properties.candidate_choices.maxItems,
-    8,
-  );
-  assert.equal(
-    INFO_REQUEST_JSON_SCHEMA.properties.candidate_choices.items.additionalProperties,
-    false,
-  );
-  assert.deepEqual(
-    Object.keys(INFO_REQUEST_JSON_SCHEMA.properties.candidate_choices.items.properties).sort(),
-    ['label', 'when'],
-  );
-  assert.equal(
-    INFO_REQUEST_JSON_SCHEMA.properties.allow_input.description.includes('false'),
-    true,
-  );
+  assert.equal(INFO_REQUEST_JSON_SCHEMA.properties.allow_input.description.includes('false'), true);
 
   const schema = getInfoRequestSchema();
   assert.equal(schema.template, 'info-request');
@@ -98,10 +74,7 @@ test('info-request exports, defaults, schema and minimal example', () => {
   schema.json_schema.title = 'hacked';
   schema.minimal_example.decision.title = 'hacked';
   assert.notEqual(getInfoRequestSchema().json_schema.title, 'hacked');
-  assert.notEqual(
-    getInfoRequestSchema().minimal_example.decision.title,
-    'hacked',
-  );
+  assert.notEqual(getInfoRequestSchema().minimal_example.decision.title, 'hacked');
 });
 
 test('info-request required evidence self-heals', () => {
@@ -142,9 +115,7 @@ test('info-request required evidence self-heals', () => {
   assert.ok(blank.missing.some((e) => e.field === 'missing_context'));
   assert.ok(blank.missing.some((e) => e.field === 'decision.id'));
 
-  const shortChoices = validateInfoRequestInput(
-    example({ candidate_choices: [{ label: 'A', when: 'w' }] }),
-  );
+  const shortChoices = validateInfoRequestInput(example({ candidate_choices: [{ label: 'A', when: 'w' }] }));
   assert.equal(shortChoices.code, 'MISSING_REQUIRED_EVIDENCE');
   const choiceEntry = shortChoices.missing.find((e) => e.field === 'candidate_choices');
   assert.ok(choiceEntry, 'candidate_choices range entry');
@@ -165,11 +136,7 @@ test('info-request structural, unknown, forbidden and sparse errors', () => {
     }),
   );
   assert.equal(nestedDecision.code, 'INVALID_TEMPLATE_INPUT');
-  assert.ok(
-    nestedDecision.errors.some(
-      (e) => e.field === 'decision' && e.code === 'UNKNOWN_FIELD',
-    ),
-  );
+  assert.ok(nestedDecision.errors.some((e) => e.field === 'decision' && e.code === 'UNKNOWN_FIELD'));
   assert.equal(JSON.stringify(nestedDecision).includes('nestedSecretKey'), false);
 
   const nestedChoice = compileInfoRequestInput(
@@ -181,18 +148,10 @@ test('info-request structural, unknown, forbidden and sparse errors', () => {
     }),
   );
   assert.equal(nestedChoice.code, 'INVALID_TEMPLATE_INPUT');
-  assert.ok(
-    nestedChoice.errors.some(
-      (e) =>
-        e.field === 'candidate_choices[0]' && e.code === 'UNKNOWN_FIELD',
-    ),
-  );
+  assert.ok(nestedChoice.errors.some((e) => e.field === 'candidate_choices[0]' && e.code === 'UNKNOWN_FIELD'));
 
   const forbidden = JSON.parse(
-    JSON.stringify(example()).replace(
-      '"source_bot"',
-      '"__proto__":{"polluted":true},"source_bot"',
-    ),
+    JSON.stringify(example()).replace('"source_bot"', '"__proto__":{"polluted":true},"source_bot"'),
   );
   const forbiddenResult = validateInfoRequestInput(forbidden);
   assert.equal(forbiddenResult.code, 'INVALID_TEMPLATE_INPUT');
@@ -237,15 +196,11 @@ test('info-request candidate_choices duplicate label and item-level evidence', (
     }),
   );
   assert.equal(duplicate.code, 'INVALID_TEMPLATE_INPUT');
-  const dupEntry = duplicate.errors.find(
-    (e) => e.code === 'DUPLICATE_CHOICE_LABEL',
-  );
+  const dupEntry = duplicate.errors.find((e) => e.code === 'DUPLICATE_CHOICE_LABEL');
   assert.ok(dupEntry, 'DUPLICATE_CHOICE_LABEL entry');
   assert.equal(dupEntry.field, 'candidate_choices[1].label');
 
-  const overLimit = compileInfoRequestInput(
-    example({ candidate_choices: Array(9).fill({ label: 'L', when: 'w' }) }),
-  );
+  const overLimit = compileInfoRequestInput(example({ candidate_choices: Array(9).fill({ label: 'L', when: 'w' }) }));
   // Over-limit is a required-evidence failure per the frozen contract
   // (missing/blank/wrong-type/over-limit required evidence -> missing[]).
   assert.equal(overLimit.code, 'MISSING_REQUIRED_EVIDENCE');
@@ -255,20 +210,26 @@ test('info-request candidate_choices duplicate label and item-level evidence', (
   );
 
   const blankLabel = compileInfoRequestInput(
-    example({ candidate_choices: [{ label: '   ', when: 'w' }, { label: 'B', when: 'w' }] }),
+    example({
+      candidate_choices: [
+        { label: '   ', when: 'w' },
+        { label: 'B', when: 'w' },
+      ],
+    }),
   );
   assert.equal(blankLabel.code, 'MISSING_REQUIRED_EVIDENCE');
-  assert.ok(
-    blankLabel.missing.some((e) => e.field === 'candidate_choices[0].label'),
-  );
+  assert.ok(blankLabel.missing.some((e) => e.field === 'candidate_choices[0].label'));
 
   const nonStringWhen = compileInfoRequestInput(
-    example({ candidate_choices: [{ label: 'A', when: 42 }, { label: 'B', when: 'w' }] }),
+    example({
+      candidate_choices: [
+        { label: 'A', when: 42 },
+        { label: 'B', when: 'w' },
+      ],
+    }),
   );
   assert.equal(nonStringWhen.code, 'MISSING_REQUIRED_EVIDENCE');
-  assert.ok(
-    nonStringWhen.missing.some((e) => e.field === 'candidate_choices[0].when'),
-  );
+  assert.ok(nonStringWhen.missing.some((e) => e.field === 'candidate_choices[0].when'));
 
   const longWhen = compileInfoRequestInput(
     example({
@@ -279,9 +240,7 @@ test('info-request candidate_choices duplicate label and item-level evidence', (
     }),
   );
   assert.equal(longWhen.code, 'MISSING_REQUIRED_EVIDENCE');
-  assert.ok(
-    longWhen.missing.some((e) => e.field === 'candidate_choices[0].when'),
-  );
+  assert.ok(longWhen.missing.some((e) => e.field === 'candidate_choices[0].when'));
 });
 
 test('info-request compile/card mapping, Path 1 lock and block order', () => {
@@ -312,22 +271,13 @@ test('info-request compile/card mapping, Path 1 lock and block order', () => {
   assert.deepEqual(input, snapshot);
 
   assert.equal(compiled.request.kind, 'approval');
-  assert.equal(
-    compiled.request.subject_id,
-    `info-request:${INFO_REQUEST_MINIMAL_EXAMPLE.decision.id}`,
-  );
-  assert.equal(
-    compiled.request.subject_revision,
-    INFO_REQUEST_MINIMAL_EXAMPLE.decision.revision,
-  );
+  assert.equal(compiled.request.subject_id, `info-request:${INFO_REQUEST_MINIMAL_EXAMPLE.decision.id}`);
+  assert.equal(compiled.request.subject_revision, INFO_REQUEST_MINIMAL_EXAMPLE.decision.revision);
   assert.equal(
     compiled.request.title,
     `${INFO_REQUEST_MINIMAL_EXAMPLE.decision.id}: ${INFO_REQUEST_MINIMAL_EXAMPLE.decision.title}`,
   );
-  assert.equal(
-    compiled.request.summary,
-    INFO_REQUEST_MINIMAL_EXAMPLE.question,
-  );
+  assert.equal(compiled.request.summary, INFO_REQUEST_MINIMAL_EXAMPLE.question);
   assert.deepEqual(compiled.request.options, DEFAULT_INFO_REQUEST_OPTIONS);
   assert.equal(compiled.request.allow_input, true);
   assert.equal(compiled.request.goal_id, 'goal-ir');
@@ -339,18 +289,12 @@ test('info-request compile/card mapping, Path 1 lock and block order', () => {
   assert.equal(compiled.card.schema, '2.0');
   assert.equal(compiled.card.config.width_mode, 'fill');
   assert.equal(compiled.card.config.update_multi, true);
-  assert.equal(
-    compiled.card.header.title.content,
-    `[Info Request · ops-lead] ${compiled.request.title}`,
-  );
+  assert.equal(compiled.card.header.title.content, `[Info Request · ops-lead] ${compiled.request.title}`);
   assert.equal(compiled.card.header.title.content.length <= 200, true);
 
   const blocks = compiled.blocks;
   assert.equal(blocks[0].type, 'summary');
-  assert.match(
-    blocks[0].markdown,
-    /\*\*Info Request · IR-001\*\* —/,
-  );
+  assert.match(blocks[0].markdown, /\*\*Info Request · IR-001\*\* —/);
   const missing = blocks.find((b) => b.title === '缺失信息');
   assert.equal(missing.tone, 'warning');
   assert.equal(missing.markdown, INFO_REQUEST_MINIMAL_EXAMPLE.missing_context);
@@ -359,17 +303,12 @@ test('info-request compile/card mapping, Path 1 lock and block order', () => {
   assert.equal(purpose.markdown, INFO_REQUEST_MINIMAL_EXAMPLE.usage_purpose);
   const existing = blocks.find((b) => b.title === '已有信息');
   assert.equal(existing.tone, 'info');
-  assert.equal(
-    existing.markdown,
-    '- Doc A\n- Doc B',
-  );
+  assert.equal(existing.markdown, '- Doc A\n- Doc B');
   const choices = blocks.find((b) => b.title === '候选选择');
   assert.equal(choices.tone, 'success');
   assert.equal(
     choices.markdown,
-    INFO_REQUEST_MINIMAL_EXAMPLE.candidate_choices
-      .map((choice) => `- **${choice.label}**：${choice.when}`)
-      .join('\n'),
+    INFO_REQUEST_MINIMAL_EXAMPLE.candidate_choices.map((choice) => `- **${choice.label}**：${choice.when}`).join('\n'),
   );
   const assumption = blocks.find((b) => b.title === '默认假设');
   assert.equal(assumption.tone, 'info');
@@ -388,9 +327,18 @@ test('info-request compile/card mapping, Path 1 lock and block order', () => {
   const minimalText = JSON.stringify(minimal.card);
   assert.equal(minimalText.includes('"tag":"form"'), false);
   assert.equal(minimalText.includes('"tag":"input"'), false);
-  assert.equal(minimal.blocks.some((b) => b.title === '已有信息'), true);
-  assert.equal(minimal.blocks.some((b) => b.title === '默认假设'), true);
-  assert.equal(minimal.blocks.some((b) => b.type === 'collapsible'), false);
+  assert.equal(
+    minimal.blocks.some((b) => b.title === '已有信息'),
+    true,
+  );
+  assert.equal(
+    minimal.blocks.some((b) => b.title === '默认假设'),
+    true,
+  );
+  assert.equal(
+    minimal.blocks.some((b) => b.type === 'collapsible'),
+    false,
+  );
 
   const explicitInput = example({ allow_input: true });
   const explicit = compileInfoRequestInput(explicitInput);
@@ -407,18 +355,17 @@ test('info-request assert, determinism, controls and CRLF normalization', () => 
   });
   assert.throws(
     () => assertValidInfoRequestInput({}),
-    (error) => {
-      assert.ok(error instanceof TemplateValidationError);
-      assert.equal(error.template, 'info-request');
-      assert.equal(error.code, 'MISSING_REQUIRED_EVIDENCE');
-      assert.ok(error.result && error.result.ok === false);
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.ok(error instanceof TemplateValidationError);
+        assert.equal(error.template, 'info-request');
+        assert.equal(error.code, 'MISSING_REQUIRED_EVIDENCE');
+        assert.ok(error.result && error.result.ok === false);
+        return true;
+      }
+    ),
   );
-  assert.deepEqual(
-    compileInfoRequestInput(example()),
-    compileInfoRequestInput(example()),
-  );
+  assert.deepEqual(compileInfoRequestInput(example()), compileInfoRequestInput(example()));
 
   const normalized = compileInfoRequestInput(
     example({
@@ -446,7 +393,10 @@ test('info-request assert, determinism, controls and CRLF normalization', () => 
     const result = validateInfoRequestInput(bad);
     assert.equal(result.ok, false, field);
     const entries = [...(result.missing ?? []), ...(result.errors ?? [])];
-    assert.ok(entries.some((e) => e.field === field), field);
+    assert.ok(
+      entries.some((e) => e.field === field),
+      field,
+    );
     assert.equal(JSON.stringify(result).includes('\u0007'), false);
   }
 
@@ -487,10 +437,7 @@ test('info-request sanitizes outputs, diagnostics and preserves clean URLs', () 
   assert.equal(text.includes('user:pass'), false);
   assert.equal(text.includes('token=abc'), false);
   assert.match(result.request.title, /\[REDACTED\]/);
-  assert.equal(
-    result.request.subject_id,
-    `info-request:${INFO_REQUEST_MINIMAL_EXAMPLE.decision.id}`,
-  );
+  assert.equal(result.request.subject_id, `info-request:${INFO_REQUEST_MINIMAL_EXAMPLE.decision.id}`);
 
   const clean = compileInfoRequestInput(
     example({
@@ -501,17 +448,10 @@ test('info-request sanitizes outputs, diagnostics and preserves clean URLs', () 
     }),
   );
   assert.equal(clean.ok, true);
-  assert.ok(
-    clean.blocks[0].markdown.includes(
-      'https://github.com/acme/repo/pull/9?view=full#section',
-    ),
-  );
+  assert.ok(clean.blocks[0].markdown.includes('https://github.com/acme/repo/pull/9?view=full#section'));
 
   const secretDiag = 'prefixSecret token=abc suffixSecret';
-  const invalid = validateInfoRequestInput(
-    { question: `leak ${secretDiag} Bearer tok` },
-    { secrets: [secretDiag] },
-  );
+  const invalid = validateInfoRequestInput({ question: `leak ${secretDiag} Bearer tok` }, { secrets: [secretDiag] });
   assert.equal(invalid.ok, false);
   const diagText = JSON.stringify(invalid);
   assert.equal(diagText.includes('prefixSecret'), false);
@@ -522,10 +462,9 @@ test('info-request sanitizes outputs, diagnostics and preserves clean URLs', () 
 
 test('info-request direct helpers scrub configured secrets from fixed template fields', () => {
   const secret = 'info-request';
-  const validateResult = validateInfoRequestInput(
-    example({ request_id: 'req_direct_helper_scrub_1' }),
-    { secrets: [secret] },
-  );
+  const validateResult = validateInfoRequestInput(example({ request_id: 'req_direct_helper_scrub_1' }), {
+    secrets: [secret],
+  });
   assert.equal(validateResult.ok, true);
   assert.equal(JSON.stringify(validateResult).includes(secret), false);
   assert.equal(validateResult.template, 'info-request'.replace('info-request', '[REDACTED]'));
@@ -540,16 +479,8 @@ test('info-request minimal example compiles under secrets overlapping http, http
   for (const secret of ['http', 'https', '[REDACTED]']) {
     const schema = getInfoRequestSchema({ secrets: [secret] });
     assert.equal(schema.template.includes(secret), false, secret);
-    assert.equal(
-      JSON.stringify(schema).includes(secret),
-      false,
-      secret,
-    );
-    assert.equal(
-      compileInfoRequestInput(schema.minimal_example, { secrets: [secret] }).ok,
-      true,
-      secret,
-    );
+    assert.equal(JSON.stringify(schema).includes(secret), false, secret);
+    assert.equal(compileInfoRequestInput(schema.minimal_example, { secrets: [secret] }).ok, true, secret);
   }
 });
 
@@ -593,13 +524,9 @@ test('Round 1 regression: normalizeMultiline collapses real CRLF/CR to LF', () =
 });
 
 test('Round 1 regression: chunkMarkdown splits on real newlines', () => {
-  const compiled = compileInfoRequestInput(
-    example({ existing_info: Array(20).fill('x'.repeat(990)) }),
-  );
+  const compiled = compileInfoRequestInput(example({ existing_info: Array(20).fill('x'.repeat(990)) }));
   assert.equal(compiled.ok, true, JSON.stringify(compiled.errors));
-  const chunks = compiled.blocks.filter((b) =>
-    String(b.title).startsWith('已有信息'),
-  );
+  const chunks = compiled.blocks.filter((b) => String(b.title).startsWith('已有信息'));
   assert.ok(chunks.length > 1, 'long existing_info must split into multiple chunks');
   for (const block of chunks) {
     assert.ok(!block.markdown.includes('\r'), 'chunk must not contain CR');
@@ -619,9 +546,7 @@ test('Round 1 regression: UNSAFE_MARKDOWN_URL_RE rejects markdown-injection URLs
     'http://host.test/a\\b',
   ];
   for (const url of injectionCases) {
-    const result = compileInfoRequestInput(
-      example({ decision: { id: 'IR-1', title: 'T', url } }),
-    );
+    const result = compileInfoRequestInput(example({ decision: { id: 'IR-1', title: 'T', url } }));
     assert.equal(result.ok, false, `url=${url} must be rejected`);
     assert.ok(
       result.errors.some((e) => e.field === 'decision.url'),
@@ -636,16 +561,10 @@ test('Round 1 regression: UNSAFE_MARKDOWN_URL_RE rejects markdown-injection URLs
 
 test('Round 1 hardening: subject_id overlapping a configured secret fails closed SECRET_IN_SUBJECT', () => {
   const secret = 'info-request:IR-77';
-  const result = compileInfoRequestInput(
-    example({ decision: { id: 'IR-77', title: 'T' } }),
-    { secrets: [secret] },
-  );
+  const result = compileInfoRequestInput(example({ decision: { id: 'IR-77', title: 'T' } }), { secrets: [secret] });
   assert.equal(result.ok, false);
   assert.equal(result.code, 'TEMPLATE_COMPILE_ERROR');
-  assert.equal(
-    result.errors.find((e) => e.field === 'subject_id')?.code,
-    'SECRET_IN_SUBJECT',
-  );
+  assert.equal(result.errors.find((e) => e.field === 'subject_id')?.code, 'SECRET_IN_SUBJECT');
   assert.equal(
     JSON.stringify(result).includes('[REDACTED]IR-77'),
     false,

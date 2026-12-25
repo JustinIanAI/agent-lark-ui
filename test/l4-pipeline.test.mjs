@@ -106,10 +106,7 @@ function externalInput(overrides = {}) {
 // ── composeBlockSurfaceSync / composeBlockSurface ──────────────────────────
 
 test('S2-T3: composeBlockSurfaceSync returns deterministic core with zero warnings', () => {
-  const blocks = [
-    { type: 'summary', markdown: 'Hello **world**' },
-    { type: 'divider' },
-  ];
+  const blocks = [{ type: 'summary', markdown: 'Hello **world**' }, { type: 'divider' }];
   const result = composeBlockSurfaceSync(blocks);
   assert.equal(result.source, 'core');
   assert.deepEqual(result.warnings, []);
@@ -130,11 +127,13 @@ test('S2-T3: composeBlockSurfaceSync applies the profile allowlist', () => {
 test('S2-T3: composeBlockSurfaceSync rejects invalid blocks and layout hints', () => {
   assert.throws(
     () => composeBlockSurfaceSync([{ type: 'not_a_real_block' }]),
-    (error) => error?.name === 'ComposerError' && error.code === 'INVALID_BLOCKS',
+    /** @type {(error: any) => any} */ ((error) => error?.name === 'ComposerError' && error.code === 'INVALID_BLOCKS'),
   );
   assert.throws(
     () => composeBlockSurfaceSync([{ type: 'divider' }], { layoutHint: 'bogus' }),
-    (error) => error?.name === 'ComposerError' && error.code === 'INVALID_LAYOUT_HINT',
+    /** @type {(error: any) => any} */ (
+      (error) => error?.name === 'ComposerError' && error.code === 'INVALID_LAYOUT_HINT'
+    ),
   );
 });
 
@@ -209,17 +208,21 @@ test('S2-T3: renderL4Blocks renders elements and propagates fold warnings', () =
     profile,
     warnings,
   });
-  assert.equal(result.elements.some((el) => el.tag === 'collapsible_panel'), true);
-  assert.equal(result.warnings.some((entry) => entry.code === 'OVERSIZED_BLOCK_FOLDED'), true);
+  assert.equal(
+    result.elements.some((el) => el.tag === 'collapsible_panel'),
+    true,
+  );
+  assert.equal(
+    result.warnings.some((entry) => entry.code === 'OVERSIZED_BLOCK_FOLDED'),
+    true,
+  );
   assert.equal(warnings.length, result.warnings.length);
 });
 
 test('S2-T3: renderL4Blocks falls back for invalid blocks without throwing', () => {
   const result = renderL4Blocks([{ type: 'not_a_real_block' }]);
   assert.deepEqual(result.elements, [{ tag: 'markdown', content: FALLBACK_TEXT }]);
-  assert.deepEqual(result.warnings, [
-    { code: L4_PIPELINE_FALLBACK_CODE, stage: 'validate' },
-  ]);
+  assert.deepEqual(result.warnings, [{ code: L4_PIPELINE_FALLBACK_CODE, stage: 'validate' }]);
 });
 
 test('S2-T3: renderL4Blocks catches render and budget stage errors', () => {
@@ -235,17 +238,13 @@ test('S2-T3: renderL4Blocks catches render and budget stage errors', () => {
     profile: throwingProfile(FEISHU_CARD_V2_PROFILE, 'table', 'render exploded'),
   });
   assert.deepEqual(renderResult.elements, [{ tag: 'markdown', content: FALLBACK_TEXT }]);
-  assert.deepEqual(renderResult.warnings, [
-    { code: L4_PIPELINE_FALLBACK_CODE, stage: 'render' },
-  ]);
+  assert.deepEqual(renderResult.warnings, [{ code: L4_PIPELINE_FALLBACK_CODE, stage: 'render' }]);
 
   const budgetResult = renderL4Blocks([{ type: 'summary', markdown: 'budget probe' }], {
     profile: throwingProfile(FEISHU_CARD_V2_PROFILE, 'card_byte_limit', 'budget exploded'),
   });
   assert.deepEqual(budgetResult.elements, [{ tag: 'markdown', content: FALLBACK_TEXT }]);
-  assert.deepEqual(budgetResult.warnings, [
-    { code: L4_PIPELINE_FALLBACK_CODE, stage: 'budget' },
-  ]);
+  assert.deepEqual(budgetResult.warnings, [{ code: L4_PIPELINE_FALLBACK_CODE, stage: 'budget' }]);
 });
 
 // ── runL4Pipeline / renderRawL4Surface ─────────────────────────────────────
@@ -301,9 +300,7 @@ test('S2-T3: runL4Pipeline stage failures return a valid fallback Card 2.0', asy
   assert.equal(validate.source, 'fallback');
   assert.deepEqual(validate.blocks, []);
   assert.deepEqual(validate.elements, [{ tag: 'markdown', content: FALLBACK_TEXT }]);
-  assert.deepEqual(validate.warnings, [
-    { code: L4_PIPELINE_FALLBACK_CODE, stage: 'validate' },
-  ]);
+  assert.deepEqual(validate.warnings, [{ code: L4_PIPELINE_FALLBACK_CODE, stage: 'validate' }]);
   assert.equal(validate.card.schema, '2.0');
   assert.deepEqual(validate.card.config, { width_mode: 'fill', update_multi: true });
   assert.deepEqual(validate.card.body.elements, validate.elements);
@@ -312,18 +309,13 @@ test('S2-T3: runL4Pipeline stage failures return a valid fallback Card 2.0', asy
     layoutHint: 'not-a-hint',
   });
   assert.equal(compose.source, 'fallback');
-  assert.deepEqual(compose.warnings, [
-    { code: L4_PIPELINE_FALLBACK_CODE, stage: 'compose' },
-  ]);
+  assert.deepEqual(compose.warnings, [{ code: L4_PIPELINE_FALLBACK_CODE, stage: 'compose' }]);
   assert.equal(compose.card.schema, '2.0');
   assert.equal(validateDecisionRequest(undefined).ok, false);
 });
 
 test('S2-T3: renderRawL4Surface uses the shared pipeline and profile limits', async () => {
-  const blocks = [
-    { type: 'summary', markdown: 'Hello **raw**' },
-    { type: 'divider' },
-  ];
+  const blocks = [{ type: 'summary', markdown: 'Hello **raw**' }, { type: 'divider' }];
   const raw = await renderRawL4Surface(blocks);
   assert.equal(raw.ok, true);
   assert.equal(raw.schema, '2.0');
@@ -343,8 +335,14 @@ test('S2-T3: renderRawL4Surface uses the shared pipeline and profile limits', as
   const folded = await renderRawL4Surface([{ type: 'summary', markdown: 'B'.repeat(120) }], {
     profile: withProfile({ max_block_markdown: 40 }),
   });
-  assert.equal(folded.elements.some((el) => el.tag === 'collapsible_panel'), true);
-  assert.equal(folded.warnings.some((w) => w.code === 'OVERSIZED_BLOCK_FOLDED'), true);
+  assert.equal(
+    folded.elements.some((el) => el.tag === 'collapsible_panel'),
+    true,
+  );
+  assert.equal(
+    folded.warnings.some((w) => w.code === 'OVERSIZED_BLOCK_FOLDED'),
+    true,
+  );
 
   const invalid = await renderRawL4Surface([{ type: 'nope' }]);
   assert.equal(invalid.ok, true);
@@ -388,11 +386,7 @@ test('S2-T3: built-in compile propagates sanitized pipeline warnings', () => {
     assert.equal(Array.isArray(result.warnings) && result.warnings.length > 0, true, name);
     for (const warning of result.warnings) {
       for (const key of Object.keys(warning)) {
-        assert.equal(
-          L4_WARNING_WHITELIST.includes(key),
-          true,
-          `${name} warning key ${key} must be whitelisted`,
-        );
+        assert.equal(L4_WARNING_WHITELIST.includes(key), true, `${name} warning key ${key} must be whitelisted`);
       }
     }
   }
@@ -404,21 +398,23 @@ test('S2-T3: restricted profile allowlist applies identically to built-in, exter
     capabilityProfile: profile,
   });
   assert.equal(builtin.ok, true, JSON.stringify(builtin.errors ?? builtin));
-  assert.equal(builtin.card.body.elements.every((el) => el.tag === 'markdown'), true);
+  assert.equal(
+    builtin.card.body.elements.every((el) => el.tag === 'markdown'),
+    true,
+  );
 
   const template = buildExternalTemplate(externalRaw());
   const external = template.compile(externalInput(), { capabilityProfile: profile });
   assert.equal(external.ok, true, JSON.stringify(external.errors ?? external));
-  assert.equal(external.card.body.elements.every((el) => el.tag === 'markdown'), true);
+  assert.equal(
+    external.card.body.elements.every((el) => el.tag === 'markdown'),
+    true,
+  );
   assert.equal(JSON.stringify(external.card).includes('button'), false);
 
-  const raw = await renderRawL4Surface(
-    [
-      { type: 'summary', markdown: 'raw summary' },
-      { type: 'divider' },
-    ],
-    { profile },
-  );
+  const raw = await renderRawL4Surface([{ type: 'summary', markdown: 'raw summary' }, { type: 'divider' }], {
+    profile,
+  });
   assert.deepEqual(raw.blocks, [{ type: 'summary', markdown: 'raw summary' }]);
 });
 
@@ -438,8 +434,7 @@ test('S2-T3: restricted profile markdown/byte/element limits apply uniformly', a
   assert.equal(builtin.ok, true, JSON.stringify(builtin.errors ?? builtin));
   assert.equal(
     JSON.stringify(builtin.card).includes('collapsible_panel') ||
-      (Array.isArray(builtin.warnings) &&
-        builtin.warnings.some((w) => w.code === 'OVERSIZED_BLOCK_FOLDED')),
+      (Array.isArray(builtin.warnings) && builtin.warnings.some((w) => w.code === 'OVERSIZED_BLOCK_FOLDED')),
     true,
     'restricted markdown limit must fold or warn on built-in path',
   );
@@ -447,8 +442,14 @@ test('S2-T3: restricted profile markdown/byte/element limits apply uniformly', a
   const raw = await renderRawL4Surface([{ type: 'summary', markdown: 'Y'.repeat(200) }], {
     profile: tinyProfile,
   });
-  assert.equal(raw.elements.some((el) => el.tag === 'collapsible_panel'), true);
-  assert.equal(raw.warnings.some((w) => w.code === 'OVERSIZED_BLOCK_FOLDED'), true);
+  assert.equal(
+    raw.elements.some((el) => el.tag === 'collapsible_panel'),
+    true,
+  );
+  assert.equal(
+    raw.warnings.some((w) => w.code === 'OVERSIZED_BLOCK_FOLDED'),
+    true,
+  );
 });
 
 // ── Warning whitelist sanitization ─────────────────────────────────────────
@@ -506,11 +507,7 @@ test('S2-T3: compile warnings are sanitized to the frozen key whitelist', () => 
   });
 
   assert.deepEqual(
-    sanitizeL4Warnings([
-      { code: 'A', stage: 'render', bad: true, missing: undefined },
-      null,
-      { bad: true },
-    ]),
+    sanitizeL4Warnings([{ code: 'A', stage: 'render', bad: true, missing: undefined }, null, { bad: true }]),
     [{ code: 'A', stage: 'render' }],
   );
 });

@@ -7,15 +7,12 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import * as mcpModule from '../src/mcp-server.mjs';
-import { getTemplate, listTemplates, registerTemplate } from '../src/templates/index.mjs';
+import { getTemplate, listTemplates } from '../src/templates/index.mjs';
 import { AGENT_LARK_TEMPLATES_ENV } from '../src/templates/external-loader.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 
 const { MCP_TOOLS, MCP_SERVER_NAME, createMcpServer, runMcpStdio } = mcpModule;
-const ROOT = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '..',
-);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MCP_BIN = path.join(ROOT, 'bin', 'agent-lark-mcp.mjs');
 
 const tempDirs = [];
@@ -183,8 +180,75 @@ test('MCP external sources: explicit file/dir and env loading are isolated per s
     'Release readiness approval for external MCP loading.',
   );
 
-  assert.deepEqual((await listServer(betaServer)).map((entry) => entry.name), [
-    'beta-release',
+  assert.deepEqual(
+    (await listServer(betaServer)).map((entry) => entry.name),
+    [
+      'beta-release',
+      'contract-change',
+      'execution-blocked',
+      'info-request',
+      'pr-review',
+      'release-approval',
+      'resource-coordination',
+      'risk-authorization',
+      'tech-decision',
+    ],
+  );
+  assert.deepEqual(
+    (await listServer(baseServer)).map((entry) => entry.name),
+    [
+      'contract-change',
+      'execution-blocked',
+      'info-request',
+      'pr-review',
+      'release-approval',
+      'resource-coordination',
+      'risk-authorization',
+      'tech-decision',
+    ],
+  );
+  assert.deepEqual(
+    (await listServer(envServer)).map((entry) => [entry.name, entry.source]),
+    [
+      ['contract-change', 'builtin'],
+      ['env-release', 'external'],
+      ['execution-blocked', 'builtin'],
+      ['info-request', 'builtin'],
+      ['pr-review', 'builtin'],
+      ['release-approval', 'builtin'],
+      ['resource-coordination', 'builtin'],
+      ['risk-authorization', 'builtin'],
+      ['tech-decision', 'builtin'],
+    ],
+  );
+  assert.deepEqual(
+    (await listServer(overrideServer)).map((entry) => entry.name),
+    [
+      'alpha-release',
+      'contract-change',
+      'execution-blocked',
+      'info-request',
+      'pr-review',
+      'release-approval',
+      'resource-coordination',
+      'risk-authorization',
+      'tech-decision',
+    ],
+  );
+  assert.deepEqual(
+    (await listServer(emptyEnvServer)).map((entry) => entry.name),
+    [
+      'contract-change',
+      'execution-blocked',
+      'info-request',
+      'pr-review',
+      'release-approval',
+      'resource-coordination',
+      'risk-authorization',
+      'tech-decision',
+    ],
+  );
+  assert.deepEqual(listTemplates(), [
     'contract-change',
     'execution-blocked',
     'info-request',
@@ -194,49 +258,6 @@ test('MCP external sources: explicit file/dir and env loading are isolated per s
     'risk-authorization',
     'tech-decision',
   ]);
-  assert.deepEqual((await listServer(baseServer)).map((entry) => entry.name), [
-      'contract-change',
-      'execution-blocked',
-      'info-request',
-      'pr-review',
-      'release-approval',
-      'resource-coordination',
-      'risk-authorization',
-      'tech-decision',
-  ]);
-  assert.deepEqual((await listServer(envServer)).map((entry) => [entry.name, entry.source]), [
-    ['contract-change', 'builtin'],
-    ['env-release', 'external'],
-    ['execution-blocked', 'builtin'],
-    ['info-request', 'builtin'],
-    ['pr-review', 'builtin'],
-    ['release-approval', 'builtin'],
-    ['resource-coordination', 'builtin'],
-    ['risk-authorization', 'builtin'],
-    ['tech-decision', 'builtin'],
-  ]);
-  assert.deepEqual((await listServer(overrideServer)).map((entry) => entry.name), [
-    'alpha-release',
-    'contract-change',
-    'execution-blocked',
-    'info-request',
-    'pr-review',
-    'release-approval',
-    'resource-coordination',
-    'risk-authorization',
-    'tech-decision',
-  ]);
-  assert.deepEqual((await listServer(emptyEnvServer)).map((entry) => entry.name), [
-      'contract-change',
-      'execution-blocked',
-      'info-request',
-      'pr-review',
-      'release-approval',
-      'resource-coordination',
-      'risk-authorization',
-      'tech-decision',
-  ]);
-  assert.deepEqual(listTemplates(), ['contract-change', 'execution-blocked', 'info-request', 'pr-review', 'release-approval', 'resource-coordination', 'risk-authorization', 'tech-decision']);
   assert.equal(getTemplate('alpha-release'), null);
   assert.equal(getTemplate('env-release'), null);
 });
@@ -353,10 +374,7 @@ test('MCP external templates redact active env secrets in descriptors, schema, d
 
   const descriptors = await listServer(server);
   assert.equal(JSON.stringify(descriptors).includes(secret), false);
-  assert.match(
-    descriptors.find((entry) => entry.name === 'alpha-release').description,
-    /\[REDACTED\]/,
-  );
+  assert.match(descriptors.find((entry) => entry.name === 'alpha-release').description, /\[REDACTED\]/);
 
   const schema = await callTool(server, 2, 'get_decision_template_schema', {
     template: 'alpha-release',
@@ -395,9 +413,7 @@ test('MCP external templates redact active env secrets in descriptors, schema, d
   assert.equal(sent.length, 1);
   assert.equal(JSON.stringify(sent[0]).includes(secret), false);
   assert.deepEqual(JSON.parse(sent[0].data.content).schema, '2.0');
-  const stored = new HitlRequestStore({ filePath: storePath }).get(
-    'req_mcp_external_001',
-  );
+  const stored = new HitlRequestStore({ filePath: storePath }).get('req_mcp_external_001');
   assert.ok(stored);
   assert.equal(JSON.stringify(stored).includes(secret), false);
 
@@ -420,11 +436,7 @@ test('MCP external templates redact active env secrets in descriptors, schema, d
 test('MCP external startup fails closed with ExternalTemplateLoadError and scrubbed fields', () => {
   const dir = makeTempDir();
   const secret = 'mcp-startup-secret-789';
-  const broken = writeRaw(
-    dir,
-    'broken.json',
-    `{"description":"${secret}","broken":`,
-  );
+  const broken = writeRaw(dir, 'broken.json', `{"description":"${secret}","broken":`);
   const ErrorClass = mcpModule.ExternalTemplateLoadError;
   assert.equal(typeof ErrorClass, 'function');
 
@@ -443,6 +455,7 @@ test('MCP external startup fails closed with ExternalTemplateLoadError and scrub
   assert.equal(thrown.code, 'EXTERNAL_TEMPLATE_LOAD_ERROR');
   assert.equal(thrown.cause_code, 'INVALID_JSON');
   assert.equal(thrown.message, 'external template load failed (INVALID_JSON)');
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(thrown.message), false);
   assert.ok(Array.isArray(thrown.errors));
   assert.equal(thrown.errors.length >= 1, true);
@@ -457,6 +470,7 @@ test('MCP external startup fails closed with ExternalTemplateLoadError and scrub
   assert.equal(serializedErrors.includes(secret), false);
   assert.equal(serializedErrors.includes(dir), false);
   assert.equal(serializedErrors.includes(os.tmpdir()), false);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(serializedErrors), false);
   assert.equal(String(thrown).includes(secret), false);
   assert.equal(String(thrown).includes(dir), false);
@@ -512,6 +526,7 @@ test('runMcpStdio catches external startup failures with stderr-only diagnostic 
   assert.equal(lines.length, 1);
   assert.equal(lines[0], 'agent-lark-mcp: external template load failed (INVALID_JSON)');
   assert.equal(lines[0].length <= 300, true);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(lines[0]), false);
   assert.equal(stderr.includes(secret), false);
   assert.equal(stderr.includes(dir), false);
@@ -616,25 +631,22 @@ test('MCP tool surface stays byte-identical with external templates configured a
   const right = await withExternal.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
   assert.equal(right.result.tools.length, 14);
   assert.deepEqual(right.result.tools, left.result.tools);
-  assert.deepEqual(
-    MCP_TOOLS.map((tool) => tool.name).sort(),
-    [
-      'ack_inbound_messages',
-      'cancel_decision_card',
-      'claim_inbound_batch',
-      'get_decision_metrics',
-      'get_decision_status',
-      'get_decision_template_schema',
-      'get_ui_blocks_schema',
-      'invalidate_decision_card',
-      'list_decision_templates',
-      'mark_decision_applied',
-      'mark_decision_failed',
-      'peek_inbound_inbox',
-      'send_decision_card',
-      'wait_for_decision',
-    ],
-  );
+  assert.deepEqual(MCP_TOOLS.map((tool) => tool.name).sort(), [
+    'ack_inbound_messages',
+    'cancel_decision_card',
+    'claim_inbound_batch',
+    'get_decision_metrics',
+    'get_decision_status',
+    'get_decision_template_schema',
+    'get_ui_blocks_schema',
+    'invalidate_decision_card',
+    'list_decision_templates',
+    'mark_decision_applied',
+    'mark_decision_failed',
+    'peek_inbound_inbox',
+    'send_decision_card',
+    'wait_for_decision',
+  ]);
   for (const tool of right.result.tools) {
     const serialized = JSON.stringify(tool);
     assert.equal(/template_?file|templates_?dir|AGENT_LARK_TEMPLATES/i.test(serialized), false, tool.name);

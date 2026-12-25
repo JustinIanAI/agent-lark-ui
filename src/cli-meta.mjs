@@ -16,11 +16,7 @@ export { readPackageVersion };
  * @returns {boolean}
  */
 export function isSoleVersionFlag(argv) {
-  return (
-    Array.isArray(argv) &&
-    argv.length === 1 &&
-    (argv[0] === '--version' || argv[0] === '-v')
-  );
+  return Array.isArray(argv) && argv.length === 1 && (argv[0] === '--version' || argv[0] === '-v');
 }
 
 /**
@@ -37,12 +33,14 @@ export function writeVersion(stdout, version) {
 export async function runVersionedCli(mainFn, options = {}) {
   const argv = options.argv ?? process.argv.slice(2);
   const stdout = options.stdout ?? process.stdout;
-  const setExitCode = options.setExitCode ?? ((code) => { process.exitCode = code; });
+  const setExitCode =
+    options.setExitCode ??
+    ((code) => {
+      process.exitCode = code;
+    });
   const readVersion = options.readVersion ?? readPackageVersion;
 
-  const code = isSoleVersionFlag(argv)
-    ? (writeVersion(stdout, readVersion()), 0)
-    : await mainFn(argv);
+  const code = isSoleVersionFlag(argv) ? (writeVersion(stdout, readVersion()), 0) : await mainFn(argv);
   setExitCode(code);
   return code;
 }

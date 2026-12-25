@@ -24,20 +24,14 @@ export const LEGACY_NON_PATH_PATTERNS = Object.freeze([
 
 // --- Host home paths (macOS, Linux, Windows) --------------------------------
 
-export const MACOS_HOME_PATH_PATTERN = rule(
-  'macos_home_path',
-  new RegExp('/Us' + 'ers/'),
-);
+export const MACOS_HOME_PATH_PATTERN = rule('macos_home_path', new RegExp('/Us' + 'ers/'));
 
 export const LINUX_HOME_PATH_PATTERN = rule(
   'linux_home_path',
   new RegExp('(?:^|[\\s`\'"(=])(?:/ho' + 'me/[A-Za-z0-9._-]+|/ro' + 'ot/)'),
 );
 
-export const WINDOWS_HOME_PATH_PATTERN = rule(
-  'windows_home_path',
-  new RegExp('[A-Za-z]:\\\\Us' + 'ers\\\\'),
-);
+export const WINDOWS_HOME_PATH_PATTERN = rule('windows_home_path', new RegExp('[A-Za-z]:\\\\Us' + 'ers\\\\'));
 
 export const HOST_HOME_PATH_PATTERNS = Object.freeze([
   MACOS_HOME_PATH_PATTERN,
@@ -49,13 +43,7 @@ export const HOST_HOME_PATH_PATTERNS = Object.freeze([
 export const STRICT_HOST_PATH_PATTERN = rule(
   'host_path',
   new RegExp(
-    '(?:^|[\\s`\'"(])(?:/(?:' +
-      'Us' +
-      'ers|' +
-      'ho' +
-      'me|' +
-      'ro' +
-      'ot|private|var|opt|Volumes|tmp)/|[A-Za-z]:\\\\)',
+    '(?:^|[\\s`\'"(])(?:/(?:' + 'Us' + 'ers|' + 'ho' + 'me|' + 'ro' + 'ot|private|var|opt|Volumes|tmp)/|[A-Za-z]:\\\\)',
   ),
 );
 
@@ -66,20 +54,11 @@ export const FEISHU_APP_ID_PATTERN = rule(
   new RegExp('\\bcl' + 'i_(?!x+\\b)(?:[0-9a-f]{12,}|[A-Za-z0-9]{16,})\\b', 'i'),
 );
 
-export const FEISHU_CHAT_ID_PATTERN = rule(
-  'feishu_chat_id',
-  new RegExp('\\bo' + 'c_[0-9a-f]{12,}\\b', 'i'),
-);
+export const FEISHU_CHAT_ID_PATTERN = rule('feishu_chat_id', new RegExp('\\bo' + 'c_[0-9a-f]{12,}\\b', 'i'));
 
-export const FEISHU_USER_ID_PATTERN = rule(
-  'feishu_user_id',
-  new RegExp('\\bo' + 'u_[0-9a-f]{12,}\\b', 'i'),
-);
+export const FEISHU_USER_ID_PATTERN = rule('feishu_user_id', new RegExp('\\bo' + 'u_[0-9a-f]{12,}\\b', 'i'));
 
-export const FEISHU_MESSAGE_ID_PATTERN = rule(
-  'feishu_message_id',
-  new RegExp('\\bo' + 'm_[0-9a-f]{12,}\\b', 'i'),
-);
+export const FEISHU_MESSAGE_ID_PATTERN = rule('feishu_message_id', new RegExp('\\bo' + 'm_[0-9a-f]{12,}\\b', 'i'));
 
 export const FEISHU_ID_PATTERNS = Object.freeze([
   FEISHU_APP_ID_PATTERN,
@@ -90,30 +69,21 @@ export const FEISHU_ID_PATTERNS = Object.freeze([
 
 // --- Bearer tokens ----------------------------------------------------------
 
-export const BEARER_TOKEN_PATTERN = rule(
-  'bearer_token',
-  new RegExp('\\bBea' + 'rer\\s+[A-Za-z0-9._~+\\/-]{20,}', 'i'),
-);
+export const BEARER_TOKEN_PATTERN = rule('bearer_token', new RegExp('\\bBea' + 'rer\\s+[A-Za-z0-9._~+\\/-]{20,}', 'i'));
 
 export const BEARER_TOKEN_STRICT_PATTERN = rule(
   'bearer_token',
   new RegExp('\\bBea' + 'rer\\s+[A-Za-z0-9._~+\\/-]{8,}'),
 );
 
-export const BEARER_ANY_PATTERN = rule(
-  'bearer',
-  new RegExp('Bea' + 'rer\\s+'),
-);
+export const BEARER_ANY_PATTERN = rule('bearer', new RegExp('Bea' + 'rer\\s+'));
 
 // --- Secret assignments & placeholders --------------------------------------
 
 export const SECRET_ASSIGNMENT_PATTERN = rule(
   'secret_assignment',
   new RegExp(
-    '\\b(?:LA' +
-      'RK_APP_SECRET|FEI' +
-      'SHU_APP_SECRET|AP' +
-      'P_SECRET)\\s*[=:]\\s*["\']?([A-Za-z0-9._-]{16,})["\']?',
+    '\\b(?:LA' + 'RK_APP_SECRET|FEI' + 'SHU_APP_SECRET|AP' + 'P_SECRET)\\s*[=:]\\s*["\']?([A-Za-z0-9._-]{16,})["\']?',
   ),
 );
 
@@ -157,10 +127,7 @@ export const PEM_PRIVATE_KEY_PATTERN = rule(
 
 // --- Release-gate sentinel marker -------------------------------------------
 
-export const SENTINEL_SECRET_PATTERN = rule(
-  'sentinel_secret',
-  new RegExp('secret-' + 'sentinel', 'i'),
-);
+export const SENTINEL_SECRET_PATTERN = rule('sentinel_secret', new RegExp('secret-' + 'sentinel', 'i'));
 
 // --- Composite rule sets per guard ------------------------------------------
 
@@ -228,11 +195,7 @@ export const CHECK_LEAKS_ALLOWLIST = Object.freeze([
   allow('test/cli-template.test.mjs', 'secret_assignment', 'dryrun-secret-value'),
   allow('test/cli-template.test.mjs', 'secret_assignment', 'ghost-secret-value'),
   allow('test/config.test.mjs', 'secret_assignment', 'super-secret-value'),
-  allow(
-    'test/error-redact.test.mjs',
-    'bearer_token',
-    'Bea' + 'rer abcdefghijklmnopqrstuvwxyz0123456789',
-  ),
+  allow('test/error-redact.test.mjs', 'bearer_token', 'Bea' + 'rer abcdefghijklmnopqrstuvwxyz0123456789'),
   allow('test/feishu-domain.test.mjs', 'secret_assignment', 'super-secret-value'),
   allow('test/local-hitl-loop.test.mjs', 'secret_assignment', 'loop-secret-sentinel'),
   allow('test/mcp-inbound-inbox.test.mjs', 'secret_assignment', 'mcp-secret-sentinel-12345'),

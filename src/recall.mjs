@@ -9,19 +9,14 @@
  * never edits messages and never touches the HITL request store.
  */
 
-import {
-  collectConfigSecrets,
-  loadCliConfig,
-  oneLine,
-  parseValueToken,
-  splitFlag,
-} from './cli-helpers.mjs';
+import { collectConfigSecrets, loadCliConfig, oneLine, parseValueToken, splitFlag } from './cli-helpers.mjs';
 import { sanitizeError } from './error-redact.mjs';
 import { normalizeSecrets, scrubConfiguredSecrets } from './secret-scrub.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
 
 const MAX_MESSAGE_ID_LENGTH = 256;
 const MAX_MESSAGE_LENGTH = 300;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const FEISHU_API_ERROR_CODE = 'FEISHU_API_ERROR';
 const INVALID_MESSAGE_ID_CODE = 'INVALID_MESSAGE_ID';
@@ -97,13 +92,13 @@ function safeResponseCode(response) {
  * thrown errors all return a flat sanitized result without any nested `error`
  * object or secret echo.
  *
- * @param {object} options
- * @param {object} options.client Feishu SDK client (or compatible mock)
- * @param {string} options.messageId message id to recall
+ * @param {object} [options]
+ * @param {object} [options.client] Feishu SDK client (or compatible mock)
+ * @param {string} [options.messageId] message id to recall
  * @param {string[]} [options.secrets] configured secret values to scrub
  * @returns {Promise<{ok: true, message_id: string} | {ok: false, code: string, message: string}>}
  */
-export async function recallOutboundMessage({ client, messageId, secrets = [] } = {}) {
+export async function recallOutboundMessage({ client = undefined, messageId = undefined, secrets = [] } = {}) {
   if (!validateOutboundMessageId(messageId)) {
     return { ok: false, code: INVALID_MESSAGE_ID_CODE, message: INVALID_MESSAGE_ID_MESSAGE };
   }
@@ -134,30 +129,18 @@ export async function recallOutboundMessage({ client, messageId, secrets = [] } 
 
   const code = safeResponseCode(response);
   if (code !== undefined && code !== 0) {
-    const rawMessage =
-      response && typeof response === 'object' && typeof response.msg === 'string'
-        ? response.msg
-        : '';
+    const rawMessage = response && typeof response === 'object' && typeof response.msg === 'string' ? response.msg : '';
     // Scrub configured secrets and Authorization/Bearer before any
     // truncation so a credential crossing the length boundary cannot leak as
     // a prefix, matching the thrown-error path and repo redaction rules.
-    const sanitized = sanitizeError(
-      { name: 'Error', message: rawMessage },
-      { secrets: secretList },
-    ).message ?? '';
-    const detail = oneLine(
-      scrubConfiguredSecrets(sanitized, secretList),
-      200,
-      { collapseWhitespace: true },
-    );
+    const sanitized = sanitizeError({ name: 'Error', message: rawMessage }, { secrets: secretList }).message ?? '';
+    const detail = oneLine(scrubConfiguredSecrets(sanitized, secretList), 200, { collapseWhitespace: true });
     return {
       ok: false,
       code: FEISHU_API_ERROR_CODE,
-      message: oneLine(
-        `Feishu API rejected the recall: code=${code} msg=${detail}`,
-        MAX_MESSAGE_LENGTH,
-        { collapseWhitespace: true },
-      ),
+      message: oneLine(`Feishu API rejected the recall: code=${code} msg=${detail}`, MAX_MESSAGE_LENGTH, {
+        collapseWhitespace: true,
+      }),
     };
   }
 
@@ -167,8 +150,8 @@ export async function recallOutboundMessage({ client, messageId, secrets = [] } 
 /**
  * Parse `agent-lark-ui recall` arguments.
  *
- * @param {string[]} argv
- * @returns {{options: object} | {error: string}}
+ * @param {string[]} [argv]
+ * @returns {{ options?: any, error?: string }}
  */
 export function parseRecallArgs(argv = []) {
   const options = {
@@ -191,7 +174,7 @@ export function parseRecallArgs(argv = []) {
     const { flag, inlineValue, hasInline } = splitFlag(arg);
     if (flag === '--message-id' || flag === '--env-file') {
       const parsed = parseValueToken(flag, hasInline ? inlineValue : undefined, tokens, index);
-      if (parsed.error) return { error: parsed.error };
+      if ('error' in parsed) return { error: parsed.error };
       const value = parsed.value;
       index = parsed.nextIndex;
       if (flag === '--message-id') {
@@ -217,12 +200,9 @@ export function parseRecallArgs(argv = []) {
 
 function envSecrets(env) {
   if (!env || typeof env !== 'object') return [];
-  return [
-    env.LARK_APP_SECRET,
-    env.FEISHU_APP_SECRET,
-    env.LARK_APP_ID,
-    env.FEISHU_APP_ID,
-  ].filter((value) => typeof value === 'string' && value.length > 0);
+  return [env.LARK_APP_SECRET, env.FEISHU_APP_SECRET, env.LARK_APP_ID, env.FEISHU_APP_ID].filter(
+    (value) => typeof value === 'string' && value.length > 0,
+  );
 }
 
 /**
@@ -246,10 +226,8 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     );
     return 2;
   }
-  if (parsed.error) {
-    stderrWrite(
-      `agent-lark-ui recall: ${oneLine(parsed.error, MAX_MESSAGE_LENGTH, { collapseWhitespace: true })}`,
-    );
+  if ('error' in parsed) {
+    stderrWrite(`agent-lark-ui recall: ${oneLine(parsed.error, MAX_MESSAGE_LENGTH, { collapseWhitespace: true })}`);
     return 2;
   }
   const opts = parsed.options;
@@ -279,6 +257,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
 
   const secrets = collectConfigSecrets(config);
 
+  /** @type {{ok: true, message_id: string} | {ok: false, code: string, message: string}} */
   let result;
   try {
     let client = io.client;
@@ -309,10 +288,11 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     return 0;
   }
 
-  if (result.code === INVALID_MESSAGE_ID_CODE) {
+  const failedResult = /** @type {{ ok: false, code: string, message: string }} */ (result);
+  if (failedResult.code === INVALID_MESSAGE_ID_CODE) {
     stderrWrite(
       `agent-lark-ui recall: ${INVALID_MESSAGE_ID_CODE}: ${scrubConfiguredSecrets(
-        oneLine(result.message, MAX_MESSAGE_LENGTH, { collapseWhitespace: true }),
+        oneLine(failedResult.message, MAX_MESSAGE_LENGTH, { collapseWhitespace: true }),
         secrets,
       )}`,
     );
@@ -320,7 +300,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   }
 
   const message = scrubConfiguredSecrets(
-    oneLine(result.message ?? 'Feishu recall failed.', MAX_MESSAGE_LENGTH, {
+    oneLine(failedResult.message ?? 'Feishu recall failed.', MAX_MESSAGE_LENGTH, {
       collapseWhitespace: true,
     }),
     secrets,

@@ -40,13 +40,7 @@ const LONG_OPTIONS = [
   { id: 'opt_4', label: LONG_LABEL_D, style: 'danger' },
 ];
 
-const INTERACTIVE_TAGS = new Set([
-  'button',
-  'form',
-  'input',
-  'select_static',
-  'select_person',
-]);
+const INTERACTIVE_TAGS = new Set(['button', 'form', 'input', 'select_static', 'select_person']);
 
 function collectTags(node, out = []) {
   if (Array.isArray(node)) {
@@ -110,10 +104,7 @@ test('renderDecisionCard emits valid Feishu Card 2.0 JSON with orange approval h
     width_mode: 'fill',
     update_multi: true,
   });
-  assert.equal(
-    parsed.header.title.content,
-    '[待决策 · router] 是否合并 feat/hitl-card-protocol',
-  );
+  assert.equal(parsed.header.title.content, '[待决策 · router] 是否合并 feat/hitl-card-protocol');
   assert.equal(parsed.header.template, 'orange');
   assert.ok(Array.isArray(parsed.body.elements));
 
@@ -163,9 +154,7 @@ test('approval defaults to allow_input=false: plain callback buttons, no form', 
   assert.equal(collectByTag(card, 'input').length, 0);
   const buttons = collectByTag(card, 'button');
   assert.equal(buttons.length, 2);
-  assert.deepEqual(buttons[0].behaviors, [
-    { type: 'callback', value: buttons[0].value },
-  ]);
+  assert.deepEqual(buttons[0].behaviors, [{ type: 'callback', value: buttons[0].value }]);
   assert.equal(buttons[1].behaviors[0].value.choice_id, 'reject');
 });
 
@@ -174,9 +163,7 @@ test('approval with allow_input=false renders plain callback buttons', () => {
   assert.equal(collectByTag(card, 'form').length, 0);
   const buttons = collectByTag(card, 'button');
   assert.equal(buttons.length, 2);
-  assert.deepEqual(buttons[0].behaviors, [
-    { type: 'callback', value: buttons[0].value },
-  ]);
+  assert.deepEqual(buttons[0].behaviors, [{ type: 'callback', value: buttons[0].value }]);
   assert.equal(buttons[1].behaviors[0].value.choice_id, 'reject');
 });
 
@@ -188,9 +175,7 @@ test('approval with explicit allow_input=true renders the remark form with behav
   assert.equal(buttons.length, 2);
   for (const button of buttons) {
     assert.equal(button.form_action_type, 'submit');
-    assert.deepEqual(button.behaviors, [
-      { type: 'callback', value: button.value },
-    ]);
+    assert.deepEqual(button.behaviors, [{ type: 'callback', value: button.value }]);
   }
 });
 
@@ -276,9 +261,7 @@ test('single_choice with > 4 options uses a select_static form and submit button
     kind: 'single_choice',
     select_field: 'selected_choice',
   });
-  assert.deepEqual(buttons[0].behaviors, [
-    { type: 'callback', value: buttons[0].value },
-  ]);
+  assert.deepEqual(buttons[0].behaviors, [{ type: 'callback', value: buttons[0].value }]);
 });
 
 test('every interactive button carries a Card 2.0 callback behavior value', () => {
@@ -376,24 +359,13 @@ test('every interactive button carries a Card 2.0 callback behavior value', () =
     const buttons = collectByTag(card, 'button');
     assert.ok(buttons.length > 0, name);
     for (const button of buttons) {
-      assert.deepEqual(
-        button.behaviors,
-        [{ type: 'callback', value: button.value }],
-        name,
-      );
+      assert.deepEqual(button.behaviors, [{ type: 'callback', value: button.value }], name);
       assert.equal(button.behaviors[0].value.request_id, 'req_card_1', name);
       assert.equal(button.behaviors[0].value.protocol, 'agent_hitl_v1', name);
-      assert.ok(
-        button.behaviors[0].value.choice_id ||
-          button.behaviors[0].value.kind === 'single_choice',
-        name,
-      );
+      assert.ok(button.behaviors[0].value.choice_id || button.behaviors[0].value.kind === 'single_choice', name);
       if (inForm) {
         assert.equal(button.form_action_type, 'submit', name);
-        assert.ok(
-          typeof button.name === 'string' && button.name.length > 0,
-          name,
-        );
+        assert.ok(typeof button.name === 'string' && button.name.length > 0, name);
       }
     }
   }
@@ -513,10 +485,7 @@ test('all card variants are pure JSON with no interactive elements after locking
     ).length,
     0,
   );
-  assert.equal(
-    interactiveNodes(renderExpiredDecisionCard(request, { reason: 'expired' })).length,
-    0,
-  );
+  assert.equal(interactiveNodes(renderExpiredDecisionCard(request, { reason: 'expired' })).length, 0);
 });
 
 test('renderProcessingDecisionCard shows a locked in-flight banner', () => {
@@ -640,8 +609,7 @@ test('measureVisualWidth counts ASCII as 1 and CJK/fullwidth/emoji as 2 visual u
   for (const label of [MEDIUM_LABEL_A, MEDIUM_LABEL_B, MEDIUM_LABEL_C]) {
     const width = measureVisualWidth(label);
     assert.ok(
-      width > HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH &&
-        width <= MOBILE_BUTTON_MAX_VISUAL_WIDTH,
+      width > HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH && width <= MOBILE_BUTTON_MAX_VISUAL_WIDTH,
       `${label} should be ${width} visual units in the 21..28 vertical band`,
     );
   }
@@ -653,65 +621,22 @@ test('resolveButtonLayoutMode applies the three-tier Desktop + Mobile thresholds
   // Horizontal: <= 2 options and every label <= 20 visual units.
   assert.equal(resolveButtonLayoutMode([]), 'horizontal');
   assert.equal(resolveButtonLayoutMode([opt('✅ 批准')]), 'horizontal');
-  assert.equal(
-    resolveButtonLayoutMode([opt('✅ 批准'), opt('❌ 拒绝')]),
-    'horizontal',
-  );
-  assert.equal(
-    resolveButtonLayoutMode([opt('a'.repeat(20)), opt('方'.repeat(10))]),
-    'horizontal',
-  );
+  assert.equal(resolveButtonLayoutMode([opt('✅ 批准'), opt('❌ 拒绝')]), 'horizontal');
+  assert.equal(resolveButtonLayoutMode([opt('a'.repeat(20)), opt('方'.repeat(10))]), 'horizontal');
 
   // Vertical: not row_split, but 3+ options OR a label in 21..28 visual units.
-  assert.equal(
-    resolveButtonLayoutMode([opt('✅ 批准'), opt('方'.repeat(11))]),
-    'vertical',
-  );
-  assert.equal(
-    resolveButtonLayoutMode([opt('a'.repeat(21)), opt('a'.repeat(28))]),
-    'vertical',
-  );
+  assert.equal(resolveButtonLayoutMode([opt('✅ 批准'), opt('方'.repeat(11))]), 'vertical');
+  assert.equal(resolveButtonLayoutMode([opt('a'.repeat(21)), opt('a'.repeat(28))]), 'vertical');
   assert.equal(resolveButtonLayoutMode([opt('甲'), opt('乙'), opt('丙')]), 'vertical');
-  assert.equal(
-    resolveButtonLayoutMode([opt('A'), opt('B'), opt('C'), opt('D')]),
-    'vertical',
-  );
-  assert.equal(
-    resolveButtonLayoutMode([
-      opt(MEDIUM_LABEL_A),
-      opt(MEDIUM_LABEL_B),
-      opt(MEDIUM_LABEL_C),
-    ]),
-    'vertical',
-  );
+  assert.equal(resolveButtonLayoutMode([opt('A'), opt('B'), opt('C'), opt('D')]), 'vertical');
+  assert.equal(resolveButtonLayoutMode([opt(MEDIUM_LABEL_A), opt(MEDIUM_LABEL_B), opt(MEDIUM_LABEL_C)]), 'vertical');
 
   // Row split (A1): any non-empty description OR any label > 28 visual units.
-  assert.equal(
-    resolveButtonLayoutMode([opt('✅ 批准'), opt('a'.repeat(29))]),
-    'row_split',
-  );
-  assert.equal(
-    resolveButtonLayoutMode([opt('方'.repeat(15))]),
-    'row_split',
-  );
-  assert.equal(
-    resolveButtonLayoutMode([opt(LONG_LABEL_A), opt(LONG_LABEL_B)]),
-    'row_split',
-  );
-  assert.equal(
-    resolveButtonLayoutMode([
-      opt('✅ 批准', { description: '含详细说明' }),
-      opt('❌ 拒绝'),
-    ]),
-    'row_split',
-  );
-  assert.equal(
-    resolveButtonLayoutMode([
-      opt('✅ 批准', { description: '' }),
-      opt('❌ 拒绝'),
-    ]),
-    'horizontal',
-  );
+  assert.equal(resolveButtonLayoutMode([opt('✅ 批准'), opt('a'.repeat(29))]), 'row_split');
+  assert.equal(resolveButtonLayoutMode([opt('方'.repeat(15))]), 'row_split');
+  assert.equal(resolveButtonLayoutMode([opt(LONG_LABEL_A), opt(LONG_LABEL_B)]), 'row_split');
+  assert.equal(resolveButtonLayoutMode([opt('✅ 批准', { description: '含详细说明' }), opt('❌ 拒绝')]), 'row_split');
+  assert.equal(resolveButtonLayoutMode([opt('✅ 批准', { description: '' }), opt('❌ 拒绝')]), 'horizontal');
 });
 
 test('shouldStackButtonsVertically is true exactly for the vertical tier', () => {
@@ -719,41 +644,20 @@ test('shouldStackButtonsVertically is true exactly for the vertical tier', () =>
 
   assert.equal(shouldStackButtonsVertically([]), false);
   assert.equal(shouldStackButtonsVertically([opt('✅ 批准')]), false);
-  assert.equal(
-    shouldStackButtonsVertically([opt('✅ 批准', 'a'), opt('❌ 拒绝', 'b')]),
-    false,
-  );
+  assert.equal(shouldStackButtonsVertically([opt('✅ 批准', 'a'), opt('❌ 拒绝', 'b')]), false);
   // Exactly 20 visual units stays horizontal (10 CJK or 20 ASCII).
-  assert.equal(
-    shouldStackButtonsVertically([opt('a'.repeat(20)), opt('方'.repeat(10))]),
-    false,
-  );
+  assert.equal(shouldStackButtonsVertically([opt('a'.repeat(20)), opt('方'.repeat(10))]), false);
   // 21..28 visual units stacks vertically as full-width rows.
-  assert.equal(
-    shouldStackButtonsVertically([opt('✅ 批准'), opt('a'.repeat(21))]),
-    true,
-  );
-  assert.equal(
-    shouldStackButtonsVertically([opt('✅ 批准'), opt('方'.repeat(11))]),
-    true,
-  );
+  assert.equal(shouldStackButtonsVertically([opt('✅ 批准'), opt('a'.repeat(21))]), true);
+  assert.equal(shouldStackButtonsVertically([opt('✅ 批准'), opt('方'.repeat(11))]), true);
   // 3+ options with labels <= 28 stack vertically.
-  assert.equal(
-    shouldStackButtonsVertically([opt('甲'), opt('乙'), opt('丙')]),
-    true,
-  );
-  assert.equal(
-    shouldStackButtonsVertically([opt('A'), opt('B'), opt('C'), opt('D')]),
-    true,
-  );
+  assert.equal(shouldStackButtonsVertically([opt('甲'), opt('乙'), opt('丙')]), true);
+  assert.equal(shouldStackButtonsVertically([opt('A'), opt('B'), opt('C'), opt('D')]), true);
   // Long labels (> 28) and descriptions belong to row_split, not vertical.
-  assert.equal(
-    shouldStackButtonsVertically([opt('✅ 批准'), opt('a'.repeat(29))]),
-    false,
-  );
+  assert.equal(shouldStackButtonsVertically([opt('✅ 批准'), opt('a'.repeat(29))]), false);
   assert.equal(
     shouldStackButtonsVertically([
-      opt('✅ 批准', 'a', { description: '说明' }),
+      /** @type {any} */ (opt)('✅ 批准', 'a', { description: '说明' }),
       opt('❌ 拒绝', 'b'),
     ]),
     false,
@@ -765,20 +669,17 @@ test('public package surface exports the adaptive layout helpers and constants',
   assert.equal(publicApi.resolveButtonLayoutMode, resolveButtonLayoutMode);
   assert.equal(publicApi.shouldStackButtonsVertically, shouldStackButtonsVertically);
   assert.equal(publicApi.HORIZONTAL_BUTTON_MAX_COUNT, HORIZONTAL_BUTTON_MAX_COUNT);
-  assert.equal(
-    publicApi.HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH,
-    HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH,
-  );
-  assert.equal(
-    publicApi.MOBILE_BUTTON_MAX_VISUAL_WIDTH,
-    MOBILE_BUTTON_MAX_VISUAL_WIDTH,
-  );
+  assert.equal(publicApi.HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH, HORIZONTAL_BUTTON_MAX_VISUAL_WIDTH);
+  assert.equal(publicApi.MOBILE_BUTTON_MAX_VISUAL_WIDTH, MOBILE_BUTTON_MAX_VISUAL_WIDTH);
 });
 
 test('<= 2 short buttons keep one horizontal flow column_set inside or outside a form', () => {
   const outside = renderDecisionCard(makeRequest({ allow_input: false }));
   assert.equal(collectByTag(outside, 'column_set').length, 1);
-  assert.equal(outside.body.elements.some((el) => el.tag === 'button'), false);
+  assert.equal(
+    outside.body.elements.some((el) => el.tag === 'button'),
+    false,
+  );
   const outsideRow = collectByTag(outside, 'column_set')[0];
   assert.equal(outsideRow.flex_mode, 'flow');
   assert.equal(outsideRow.horizontal_align, 'left');
@@ -801,7 +702,10 @@ test('<= 2 short buttons keep one horizontal flow column_set inside or outside a
   assert.equal(row.horizontal_align, 'left');
   assert.equal(row.horizontal_spacing, '8px');
   assert.equal(row.columns.length, 2);
-  assert.equal(form.elements.some((el) => el.tag === 'button'), false);
+  assert.equal(
+    form.elements.some((el) => el.tag === 'button'),
+    false,
+  );
   for (const column of row.columns) {
     const button = column.elements[0];
     assert.equal(column.width, 'auto');
@@ -853,9 +757,7 @@ test('2 medium-label buttons (21..28 visual units) stack vertically as direct fi
       item_id: 12,
       goal_id: 'goal_release',
     });
-    assert.deepEqual(button.behaviors, [
-      { type: 'callback', value: button.value },
-    ]);
+    assert.deepEqual(button.behaviors, [{ type: 'callback', value: button.value }]);
   }
 });
 
@@ -889,9 +791,7 @@ test('3 short buttons stack vertically as direct fill-width buttons with zero co
     assert.equal(button.value.protocol, 'agent_hitl_v1');
     assert.equal(button.value.request_id, 'req_card_1');
     assert.equal(button.value.source_bot, 'router');
-    assert.deepEqual(button.behaviors, [
-      { type: 'callback', value: button.value },
-    ]);
+    assert.deepEqual(button.behaviors, [{ type: 'callback', value: button.value }]);
   }
 });
 
@@ -907,7 +807,10 @@ test('4 real-world long Chinese options auto-split into A1 row_split rows with h
   );
 
   assert.equal(resolveButtonLayoutMode(LONG_OPTIONS), 'row_split');
-  assert.equal(card.body.elements.some((el) => el.tag === 'button'), false);
+  assert.equal(
+    card.body.elements.some((el) => el.tag === 'button'),
+    false,
+  );
   assert.equal(collectByTag(card, 'form').length, 0);
 
   const rows = collectByTag(card, 'column_set');
@@ -939,10 +842,7 @@ test('4 real-world long Chinese options auto-split into A1 row_split rows with h
     assert.equal(left.vertical_align, 'center');
     assert.equal(left.elements.length, 1);
     assert.equal(left.elements[0].tag, 'markdown');
-    assert.equal(
-      left.elements[0].content,
-      `**${numbers[index]}** ${LONG_LABELS[index].replace(/#/g, '\\#')}`,
-    );
+    assert.equal(left.elements[0].content, `**${numbers[index]}** ${LONG_LABELS[index].replace(/#/g, '\\#')}`);
 
     assert.equal(right.tag, 'column');
     assert.equal(right.width, 'auto');
@@ -964,9 +864,7 @@ test('4 real-world long Chinese options auto-split into A1 row_split rows with h
       item_id: 223,
       goal_id: 'goal_release_122',
     });
-    assert.deepEqual(button.behaviors, [
-      { type: 'callback', value: button.value },
-    ]);
+    assert.deepEqual(button.behaviors, [{ type: 'callback', value: button.value }]);
     assert.deepEqual(button, buttons[index]);
   });
 });
@@ -1010,9 +908,7 @@ test('row_split renders multiline description markdown and custom button_label o
   assert.equal(rows.length, 4);
   assert.equal(collectByTag(card, 'hr').length, 4);
 
-  const leftMarkdown = rows.map(
-    (row) => row.columns[0].elements[0].content,
-  );
+  const leftMarkdown = rows.map((row) => row.columns[0].elements[0].content);
   assert.deepEqual(leftMarkdown, [
     '**① 方案一：合入并停在 Gate**\n第一行：合并但先不发布。\n第二行：等待中期验证。',
     '**② 方案二：继续发布**\n完整发布说明',
@@ -1056,7 +952,10 @@ test('row_split triggers from a single description even for <= 2 short options',
   );
 
   assert.equal(resolveButtonLayoutMode(options), 'row_split');
-  assert.equal(card.body.elements.some((el) => el.tag === 'button'), false);
+  assert.equal(
+    card.body.elements.some((el) => el.tag === 'button'),
+    false,
+  );
   const rows = collectByTag(card, 'column_set');
   assert.equal(rows.length, 2);
   assert.equal(collectByTag(card, 'hr').length, 2);
@@ -1066,15 +965,10 @@ test('row_split triggers from a single description even for <= 2 short options',
     buttons.map((button) => button.text.content),
     ['⭐ 选 ①', '选 ②'],
   );
-  assert.equal(
-    rows[1].columns[0].elements[0].content,
-    '**② ❌ 拒绝**\n拒绝后任务会回滚并通知作者。',
-  );
+  assert.equal(rows[1].columns[0].elements[0].content, '**② ❌ 拒绝**\n拒绝后任务会回滚并通知作者。');
   for (const button of buttons) {
     assert.equal(button.width, 'default');
-    assert.deepEqual(button.behaviors, [
-      { type: 'callback', value: button.value },
-    ]);
+    assert.deepEqual(button.behaviors, [{ type: 'callback', value: button.value }]);
   }
 });
 
@@ -1102,18 +996,11 @@ test('4 medium options (<= 28 visual units) stay in the vertical fill-width tier
   );
   assert.deepEqual(
     buttons.map((button) => button.text.content),
-    [
-      MEDIUM_LABEL_A,
-      MEDIUM_LABEL_B,
-      MEDIUM_LABEL_C,
-      '方案 D：灰度 5% 观察 24 小时',
-    ],
+    [MEDIUM_LABEL_A, MEDIUM_LABEL_B, MEDIUM_LABEL_C, '方案 D：灰度 5% 观察 24 小时'],
   );
   for (const button of buttons) {
     assert.equal(button.width, 'fill');
-    assert.deepEqual(button.behaviors, [
-      { type: 'callback', value: button.value },
-    ]);
+    assert.deepEqual(button.behaviors, [{ type: 'callback', value: button.value }]);
   }
 });
 
@@ -1121,7 +1008,10 @@ test('approval form keeps 2 short buttons horizontal but stacks >= 3 or long lab
   const shortCard = renderDecisionCard(makeRequest({ allow_input: true }));
   const shortForm = collectByTag(shortCard, 'form')[0];
   assert.equal(shortForm.elements.filter((el) => el.tag === 'input').length, 1);
-  assert.equal(shortForm.elements.some((el) => el.tag === 'button'), false);
+  assert.equal(
+    shortForm.elements.some((el) => el.tag === 'button'),
+    false,
+  );
   const shortRow = shortForm.elements.find((el) => el.tag === 'column_set');
   assert.ok(shortRow);
   assert.equal(shortRow.columns.length, 2);
@@ -1157,9 +1047,7 @@ test('approval form keeps 2 short buttons horizontal but stacks >= 3 or long lab
     assert.equal(button.width, 'fill');
     assert.equal(button.form_action_type, 'submit');
     assert.ok(button.name.startsWith('choice_'));
-    assert.deepEqual(button.behaviors, [
-      { type: 'callback', value: button.value },
-    ]);
+    assert.deepEqual(button.behaviors, [{ type: 'callback', value: button.value }]);
     assert.equal(button.value.protocol, 'agent_hitl_v1');
     assert.equal(button.value.request_id, 'req_card_1');
     assert.equal(button.value.source_bot, 'router');
@@ -1180,7 +1068,10 @@ test('approval form keeps 2 short buttons horizontal but stacks >= 3 or long lab
     longForm.elements.slice(1).map((el) => el.tag),
     ['hr', 'column_set', 'hr', 'column_set'],
   );
-  assert.equal(longForm.elements.some((el) => el.tag === 'button'), false);
+  assert.equal(
+    longForm.elements.some((el) => el.tag === 'button'),
+    false,
+  );
   const longRows = collectByTag(longCard, 'column_set');
   assert.equal(longRows.length, 2);
   const longButtons = longRows.map((row) => row.columns[1].elements[0]);
@@ -1196,9 +1087,7 @@ test('approval form keeps 2 short buttons horizontal but stacks >= 3 or long lab
     assert.equal(button.width, 'default');
     assert.equal(button.form_action_type, 'submit');
     assert.ok(button.name.startsWith('choice_'));
-    assert.deepEqual(button.behaviors, [
-      { type: 'callback', value: button.value },
-    ]);
+    assert.deepEqual(button.behaviors, [{ type: 'callback', value: button.value }]);
     assert.equal(button.value.protocol, 'agent_hitl_v1');
     assert.equal(button.value.request_id, 'req_card_1');
     assert.equal(button.value.source_bot, 'router');
@@ -1234,17 +1123,14 @@ test('approval form row_split keeps submit payloads for description-driven A1 ro
     form.elements.map((el) => el.tag),
     ['input', 'hr', 'column_set', 'hr', 'column_set'],
   );
-  assert.equal(form.elements.some((el) => el.tag === 'button'), false);
+  assert.equal(
+    form.elements.some((el) => el.tag === 'button'),
+    false,
+  );
   const rows = collectByTag(card, 'column_set');
   assert.equal(rows.length, 2);
-  assert.equal(
-    rows[0].columns[0].elements[0].content,
-    '**① ✅ 批准**\n按当前方案执行。',
-  );
-  assert.equal(
-    rows[1].columns[0].elements[0].content,
-    '**② ❌ 拒绝**\n回滚并通知作者。',
-  );
+  assert.equal(rows[0].columns[0].elements[0].content, '**① ✅ 批准**\n按当前方案执行。');
+  assert.equal(rows[1].columns[0].elements[0].content, '**② ❌ 拒绝**\n回滚并通知作者。');
 
   const buttons = rows.map((row) => row.columns[1].elements[0]);
   assert.deepEqual(
@@ -1272,9 +1158,7 @@ test('approval form row_split keeps submit payloads for description-driven A1 ro
     assert.equal(button.width, 'default');
     assert.equal(button.form_action_type, 'submit');
     assert.ok(button.name.startsWith('choice_'));
-    assert.deepEqual(button.behaviors, [
-      { type: 'callback', value: button.value },
-    ]);
+    assert.deepEqual(button.behaviors, [{ type: 'callback', value: button.value }]);
   }
 });
 
@@ -1305,7 +1189,10 @@ test('> 4 options keep the select_static dropdown + fill submit button regardles
   assert.equal(buttons[0].name, 'submit_choice');
   assert.equal(buttons[0].width, 'fill');
   assert.equal(buttons[0].form_action_type, 'submit');
-  assert.equal(forms[0].elements.some((el) => el.tag === 'button'), true);
+  assert.equal(
+    forms[0].elements.some((el) => el.tag === 'button'),
+    true,
+  );
 });
 
 test('locked cards stay free of interactive controls for 4 long row_split options', () => {
@@ -1409,7 +1296,7 @@ test('buildImageElement rejects invalid img_key values', () => {
 test('buildImageElement rejects invalid scale_type values', () => {
   for (const scaleType of ['', 'fit horizontal', 'fit/vertical', '../x', null, 42]) {
     assert.throws(
-      () => buildImageElement({ img_key: 'img_ok', scale_type: scaleType }),
+      () => buildImageElement({ img_key: 'img_ok', scale_type: /** @type {any} */ (scaleType) }),
       RangeError,
     );
   }
@@ -1422,18 +1309,13 @@ test('renderDecisionCard embeds request images above the decision controls', () 
     kind: 'approval',
     title: 'Approve deploy',
     summary: 'Screenshot attached.',
-    images: [
-      { img_key: 'img_v2_shot_1', alt: 'Dashboard' },
-      { img_key: 'img_v2_shot_2' },
-    ],
+    images: [{ img_key: 'img_v2_shot_1', alt: 'Dashboard' }, { img_key: 'img_v2_shot_2' }],
   });
 
   const card = renderDecisionCard(request);
   const tags = card.body.elements.map((element) => element.tag);
   const firstImg = tags.indexOf('img');
-  const firstControl = tags.findIndex((tag) =>
-    ['button', 'form', 'column_set', 'select_static'].includes(tag),
-  );
+  const firstControl = tags.findIndex((tag) => ['button', 'form', 'column_set', 'select_static'].includes(tag));
   assert.notEqual(firstImg, -1);
   assert.notEqual(firstControl, -1);
   assert.ok(firstImg < firstControl, 'img elements must appear above controls');
@@ -1527,13 +1409,9 @@ test('renderDecisionCard embeds tables[] after summary/images and above controls
     (element) => element.tag === 'markdown' && element.content.includes('工程轨道已完成'),
   );
   const imageIndex = elements.findIndex((element) => element.tag === 'img');
-  const titleIndex = elements.findIndex(
-    (element) => element.tag === 'markdown' && element.content === '**发布指标**',
-  );
+  const titleIndex = elements.findIndex((element) => element.tag === 'markdown' && element.content === '**发布指标**');
   const tableIndex = elements.findIndex((element) => element.tag === 'table');
-  const buttonIndex = elements.findIndex((element) =>
-    ['button', 'form', 'column_set'].includes(element.tag),
-  );
+  const buttonIndex = elements.findIndex((element) => ['button', 'form', 'column_set'].includes(element.tag));
 
   assert.ok(summaryIndex >= 0);
   assert.ok(imageIndex > summaryIndex);
@@ -1590,7 +1468,10 @@ test('locked decision cards with tables stay free of interactive elements', () =
   ];
   for (const card of views) {
     assert.equal(collectByTag(card, 'table').length, 1);
-    assert.equal(collectByTag(card, 'markdown').some((entry) => entry.content === '**发布指标**'), true);
+    assert.equal(
+      collectByTag(card, 'markdown').some((entry) => entry.content === '**发布指标**'),
+      true,
+    );
     assert.equal(interactiveNodes(card).length, 0);
   }
 });
@@ -1627,10 +1508,7 @@ test('S2-T2.1 renderAppliedDecisionCard renders a locked green receipt card', ()
   assert.match(markdown, /exec-1/);
   assert.match(markdown, /deploy-bot/);
   assert.equal(interactiveNodes(card).length, 0);
-  assert.deepEqual(
-    card,
-    renderAppliedDecisionCard(request, appliedInfo, { timeZone: 'UTC' }),
-  );
+  assert.deepEqual(card, renderAppliedDecisionCard(request, appliedInfo, { timeZone: 'UTC' }));
   assert.equal(JSON.stringify(card), JSON.stringify(card));
   const later = renderAppliedDecisionCard(
     request,
@@ -1670,10 +1548,7 @@ test('S2-T2.1 renderFailedDecisionCard renders red header, reason and fallback t
     },
     { timeZone: 'UTC' },
   );
-  assert.equal(
-    withReason.header.title.content,
-    '[执行失败 · router] 是否合并 feat/hitl-card-protocol',
-  );
+  assert.equal(withReason.header.title.content, '[执行失败 · router] 是否合并 feat/hitl-card-protocol');
   assert.equal(withReason.header.template, 'red');
   const markdown = markdownOf(withReason);
   assert.match(markdown, /\*\*⚠️ 执行失败\*\*/);
@@ -1690,10 +1565,7 @@ test('S2-T2.1 renderFailedDecisionCard renders red header, reason and fallback t
     },
     { timeZone: 'UTC' },
   );
-  assert.match(
-    markdownOf(fallback),
-    /原因：执行未成功完成，请联系发起方确认。/,
-  );
+  assert.match(markdownOf(fallback), /原因：执行未成功完成，请联系发起方确认。/);
   const blank = renderFailedDecisionCard(
     request,
     {
@@ -1702,16 +1574,12 @@ test('S2-T2.1 renderFailedDecisionCard renders red header, reason and fallback t
     },
     { timeZone: 'UTC' },
   );
-  assert.match(
-    markdownOf(blank),
-    /原因：执行未成功完成，请联系发起方确认。/,
-  );
+  assert.match(markdownOf(blank), /原因：执行未成功完成，请联系发起方确认。/);
 });
 
 test('S2-T2.1 receipt renderers escape markdown/HTML injection and strip controls', () => {
   const request = makeRequest();
-  const injection =
-    '*bold* <at user_id="all">@all</at> [link](https://evil.example) **x** `code` #tag';
+  const injection = '*bold* <at user_id="all">@all</at> [link](https://evil.example) **x** `code` #tag';
   const applied = renderAppliedDecisionCard(request, {
     choice_label: '**批准** <at id="all">',
     summary: injection,
@@ -1805,25 +1673,13 @@ function hostLocalExpected(iso) {
 }
 
 test('UX-002 formatClock formats Asia/Shanghai time without a UTC suffix', () => {
-  assert.equal(
-    formatClock('2026-12-17T15:18:00.000Z', { timeZone: 'Asia/Shanghai' }),
-    '23:18',
-  );
+  assert.equal(formatClock('2026-12-17T15:18:00.000Z', { timeZone: 'Asia/Shanghai' }), '23:18');
 });
 
 test('UX-002 formatClock handles America/New_York across day and DST boundaries', () => {
-  assert.equal(
-    formatClock('2026-12-18T02:30:00.000Z', { timeZone: 'America/New_York' }),
-    '21:30',
-  );
-  assert.equal(
-    formatClock('2026-07-04T02:30:00.000Z', { timeZone: 'America/New_York' }),
-    '22:30',
-  );
-  assert.equal(
-    formatClock('2026-12-18T02:30:00.000Z', { timeZone: 'Asia/Shanghai' }),
-    '10:30',
-  );
+  assert.equal(formatClock('2026-12-18T02:30:00.000Z', { timeZone: 'America/New_York' }), '21:30');
+  assert.equal(formatClock('2026-07-04T02:30:00.000Z', { timeZone: 'America/New_York' }), '22:30');
+  assert.equal(formatClock('2026-12-18T02:30:00.000Z', { timeZone: 'Asia/Shanghai' }), '10:30');
 });
 
 test('UX-002 midnight renders as 00:xx and never 24:xx', () => {
@@ -1932,15 +1788,9 @@ test('UX-002 explicit UTC appends the UTC label and options override env', (t) =
   });
   assert.match(markdownOf(cancelled), /2026-12-17 15:18 UTC/);
 
-  assert.equal(
-    formatClock('2026-12-17T15:18:00.000Z', { timeZone: 'Asia/Shanghai' }),
-    '23:18',
-  );
+  assert.equal(formatClock('2026-12-17T15:18:00.000Z', { timeZone: 'Asia/Shanghai' }), '23:18');
   for (const utcName of ['Etc/UTC', 'GMT']) {
-    assert.equal(
-      formatClock('2026-12-17T15:18:00.000Z', { timeZone: utcName }),
-      '15:18 UTC',
-    );
+    assert.equal(formatClock('2026-12-17T15:18:00.000Z', { timeZone: utcName }), '15:18 UTC');
   }
 });
 
@@ -1958,30 +1808,20 @@ test('UX-002 invalid AGENT_LARK_TIMEZONE falls back to host local timezone witho
   const invalidOption = hostLocalExpected(iso);
   assert.equal(formatClock(iso, { timeZone: 'Invalid/Zone' }), invalidOption.clock);
   assert.doesNotThrow(() =>
-    renderResolvedDecisionCard(
-      makeRequest(),
-      { choice_id: 'approve', resolved_at: iso },
-      { timeZone: 'Not/A_Zone' },
-    ),
+    renderResolvedDecisionCard(makeRequest(), { choice_id: 'approve', resolved_at: iso }, { timeZone: 'Not/A_Zone' }),
   );
 });
 
 test('UX-002 non-parseable timestamps fall back safely and remain escaped', () => {
-  assert.equal(
-    formatClock('not-a-timestamp', { timeZone: 'Asia/Shanghai' }),
-    '--:--',
-  );
+  assert.equal(formatClock('not-a-timestamp', { timeZone: 'Asia/Shanghai' }), '--:--');
   assert.equal(formatClock('not-a-timestamp', { timeZone: 'UTC' }), '--:--');
 
   const bad = 'bad\u0001stamp\u0007 [click](https://evil.example) <b>';
-  const card = renderExpiredDecisionCard(
-    makeRequest(),
-    { reason: '过期', at: bad },
-    { timeZone: 'Asia/Shanghai' },
-  );
+  const card = renderExpiredDecisionCard(makeRequest(), { reason: '过期', at: bad }, { timeZone: 'Asia/Shanghai' });
   const text = markdownOf(card);
   assert.equal(text.includes('](https://evil.example)'), false);
   assert.equal(text.includes('<b>'), false);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   assert.equal(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(text), false);
   assert.ok(text.includes('\\[click\\]'));
 
@@ -1991,6 +1831,7 @@ test('UX-002 non-parseable timestamps fall back safely and remain escaped', () =
     { timeZone: 'Asia/Shanghai' },
   );
   const cancelledText = markdownOf(cancelled);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   assert.equal(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(cancelledText), false);
   assert.ok(cancelledText.includes('\\[click\\]'));
 });
@@ -2011,12 +1852,9 @@ test('UX-002 rendering never mutates persisted UTC ISO timestamps', () => {
 // ---------------------------------------------------------------------------
 
 test('renderDecisionCard escapes goal_id, item_id, and row_split option.label while preserving intentional markdown', () => {
-  const maliciousGoal =
-    'goal-1` [Meta Link](https://example.invalid) <at id=all></at>';
-  const maliciousItemId =
-    '17 [Item Link](https://example.invalid) <at id=all></at>';
-  const maliciousLabel =
-    'Option [Click](https://example.invalid) <at id=all></at> `code`';
+  const maliciousGoal = 'goal-1` [Meta Link](https://example.invalid) <at id=all></at>';
+  const maliciousItemId = '17 [Item Link](https://example.invalid) <at id=all></at>';
+  const maliciousLabel = 'Option [Click](https://example.invalid) <at id=all></at> `code`';
   const card = renderDecisionCard(
     makeRequest({
       kind: 'single_choice',
@@ -2046,15 +1884,8 @@ test('renderDecisionCard escapes goal_id, item_id, and row_split option.label wh
   assert.ok(metadataContent.includes('\\<at id=all\\>'));
 
   // Intentional markdown fields remain unescaped.
-  assert.equal(
-    mdElements[1],
-    'Formatted **summary** with [valid link](https://docs.example.invalid)',
-  );
-  assert.ok(
-    mdElements.some((content) =>
-      content.includes('### Detail\n- [diff link](https://diff.example.invalid)'),
-    ),
-  );
+  assert.equal(mdElements[1], 'Formatted **summary** with [valid link](https://docs.example.invalid)');
+  assert.ok(mdElements.some((content) => content.includes('### Detail\n- [diff link](https://diff.example.invalid)')));
 
   // row_split option.label is escaped, while option.description stays markdown.
   const rows = collectByTag(card, 'column_set');
@@ -2064,11 +1895,7 @@ test('renderDecisionCard escapes goal_id, item_id, and row_split option.label wh
   assert.ok(leftContent.includes('\\[Click\\]'));
   assert.ok(leftContent.includes('\\<at id=all\\>'));
   assert.ok(leftContent.includes('\\`code\\`'));
-  assert.ok(
-    leftContent.includes(
-      'Intentional **bold** and [doc](https://opt.example.invalid)',
-    ),
-  );
+  assert.ok(leftContent.includes('Intentional **bold** and [doc](https://opt.example.invalid)'));
 
   // Numeric item_id continues to render identically as **Item #17**.
   const numericCard = renderDecisionCard(makeRequest({ item_id: 17 }));
@@ -2078,8 +1905,7 @@ test('renderDecisionCard escapes goal_id, item_id, and row_split option.label wh
 
 test('renderProcessingDecisionCard escapes choice_label and targetLabel/target_label', () => {
   const request = makeRequest();
-  const payload =
-    '[Review Audit](https://example.invalid)\n<at id=all></at>\n**Spoofed** `tick`\u0007';
+  const payload = '[Review Audit](https://example.invalid)\n<at id=all></at>\n**Spoofed** `tick`\u0007';
   const card = renderProcessingDecisionCard(
     request,
     {
@@ -2144,6 +1970,7 @@ test('renderResolvedDecisionCard escapes remark and choice_label, strips control
   assert.equal(receiptContent.includes('<at id=all></at>'), false);
   assert.equal(receiptContent.includes('\n**Spoofed Receipt Line**'), false);
   assert.equal(receiptContent.includes('\n**Line2**'), false);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
   assert.equal(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(receiptContent), false);
   assert.ok(receiptContent.includes('\\[Review Audit\\]'));
   assert.ok(receiptContent.includes('\\<at id=all\\>'));

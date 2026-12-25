@@ -38,10 +38,7 @@ test('tech-decision exports, defaults, schema and minimal example', () => {
     { id: 'reject_decision', label: '❌ 否决重选', style: 'danger' },
   ]);
   assert.equal(Object.isFrozen(TECH_DECISION_JSON_SCHEMA), true);
-  assert.equal(
-    TECH_DECISION_JSON_SCHEMA.$schema,
-    'https://json-schema.org/draft/2020-12/schema',
-  );
+  assert.equal(TECH_DECISION_JSON_SCHEMA.$schema, 'https://json-schema.org/draft/2020-12/schema');
   assert.equal(TECH_DECISION_JSON_SCHEMA.type, 'object');
   assert.equal(TECH_DECISION_JSON_SCHEMA.additionalProperties, false);
   assert.deepEqual(TECH_DECISION_JSON_SCHEMA.required, [
@@ -53,28 +50,13 @@ test('tech-decision exports, defaults, schema and minimal example', () => {
     'recommendation_rationale',
     'reversibility',
   ]);
-  assert.deepEqual(TECH_DECISION_JSON_SCHEMA.anyOf, [
-    { required: ['source_bot'] },
-    { required: ['source_agent'] },
-  ]);
+  assert.deepEqual(TECH_DECISION_JSON_SCHEMA.anyOf, [{ required: ['source_bot'] }, { required: ['source_agent'] }]);
   assert.equal(TECH_DECISION_JSON_SCHEMA.properties.alternatives.minItems, 2);
   assert.equal(TECH_DECISION_JSON_SCHEMA.properties.alternatives.maxItems, 8);
-  assert.equal(
-    TECH_DECISION_JSON_SCHEMA.properties.alternatives.items.properties.pros.minItems,
-    1,
-  );
-  assert.equal(
-    TECH_DECISION_JSON_SCHEMA.properties.alternatives.items.properties.cons.maxItems,
-    10,
-  );
-  assert.equal(
-    TECH_DECISION_JSON_SCHEMA.properties.alternatives.items.additionalProperties,
-    false,
-  );
-  assert.equal(
-    TECH_DECISION_JSON_SCHEMA.properties.decision.additionalProperties,
-    false,
-  );
+  assert.equal(TECH_DECISION_JSON_SCHEMA.properties.alternatives.items.properties.pros.minItems, 1);
+  assert.equal(TECH_DECISION_JSON_SCHEMA.properties.alternatives.items.properties.cons.maxItems, 10);
+  assert.equal(TECH_DECISION_JSON_SCHEMA.properties.alternatives.items.additionalProperties, false);
+  assert.equal(TECH_DECISION_JSON_SCHEMA.properties.decision.additionalProperties, false);
 
   const schema = getTechDecisionSchema();
   assert.equal(schema.template, 'tech-decision');
@@ -90,10 +72,7 @@ test('tech-decision exports, defaults, schema and minimal example', () => {
   schema.json_schema.title = 'hacked';
   schema.minimal_example.decision.title = 'hacked';
   assert.notEqual(getTechDecisionSchema().json_schema.title, 'hacked');
-  assert.notEqual(
-    getTechDecisionSchema().minimal_example.decision.title,
-    'hacked',
-  );
+  assert.notEqual(getTechDecisionSchema().minimal_example.decision.title, 'hacked');
 });
 
 test('tech-decision required evidence self-heals', () => {
@@ -137,9 +116,7 @@ test('tech-decision required evidence self-heals', () => {
   assert.ok(blank.missing.some((e) => e.field === 'reversibility'));
   assert.ok(blank.missing.some((e) => e.field === 'decision.id'));
 
-  const tooFew = validateTechDecisionInput(
-    example({ alternatives: [TECH_DECISION_MINIMAL_EXAMPLE.alternatives[0]] }),
-  );
+  const tooFew = validateTechDecisionInput(example({ alternatives: [TECH_DECISION_MINIMAL_EXAMPLE.alternatives[0]] }));
   assert.equal(tooFew.code, 'MISSING_REQUIRED_EVIDENCE');
   assert.ok(tooFew.missing.some((e) => e.field === 'alternatives'));
 
@@ -163,11 +140,7 @@ test('tech-decision required evidence self-heals', () => {
   emptyCons.alternatives[1].cons = [];
   const noCons = validateTechDecisionInput(emptyCons);
   assert.equal(noCons.code, 'MISSING_REQUIRED_EVIDENCE');
-  assert.ok(
-    noCons.missing.some(
-      (e) => e.field === 'alternatives[1].cons' && /at least one/.test(e.why),
-    ),
-  );
+  assert.ok(noCons.missing.some((e) => e.field === 'alternatives[1].cons' && /at least one/.test(e.why)));
 });
 
 test('tech-decision locked duplicate alternative error and recommendation hints', () => {
@@ -186,9 +159,7 @@ test('tech-decision locked duplicate alternative error and recommendation hints'
     },
   );
 
-  const mismatch = validateTechDecisionInput(
-    example({ recommended_option: 'Nonexistent option' }),
-  );
+  const mismatch = validateTechDecisionInput(example({ recommended_option: 'Nonexistent option' }));
   assert.equal(mismatch.ok, false);
   assert.equal(mismatch.code, 'MISSING_REQUIRED_EVIDENCE');
   const entry = mismatch.missing.find((e) => e.field === 'recommended_option');
@@ -209,12 +180,7 @@ test('tech-decision locked duplicate alternative error and recommendation hints'
     example({ recommended_option: `  ${TECH_DECISION_MINIMAL_EXAMPLE.recommended_option}  ` }),
   );
   assert.equal(trimmed.ok, true);
-  assert.equal(
-    trimmed.blocks[1].markdown.startsWith(
-      `**${TECH_DECISION_MINIMAL_EXAMPLE.recommended_option}**`,
-    ),
-    true,
-  );
+  assert.equal(trimmed.blocks[1].markdown.startsWith(`**${TECH_DECISION_MINIMAL_EXAMPLE.recommended_option}**`), true);
 });
 
 test('tech-decision structural, unknown, forbidden and sparse errors', () => {
@@ -254,11 +220,7 @@ test('tech-decision structural, unknown, forbidden and sparse errors', () => {
     }),
   );
   assert.equal(nestedDecision.code, 'INVALID_TEMPLATE_INPUT');
-  assert.ok(
-    nestedDecision.errors.some(
-      (e) => e.field === 'decision' && e.code === 'UNKNOWN_FIELD',
-    ),
-  );
+  assert.ok(nestedDecision.errors.some((e) => e.field === 'decision' && e.code === 'UNKNOWN_FIELD'));
   assert.equal(JSON.stringify(nestedDecision).includes('nestedSecretKey'), false);
 
   const nestedAlt = compileTechDecisionInput(
@@ -270,18 +232,11 @@ test('tech-decision structural, unknown, forbidden and sparse errors', () => {
     }),
   );
   assert.equal(nestedAlt.code, 'INVALID_TEMPLATE_INPUT');
-  assert.ok(
-    nestedAlt.errors.some(
-      (e) => e.field === 'alternatives[0]' && e.code === 'UNKNOWN_FIELD',
-    ),
-  );
+  assert.ok(nestedAlt.errors.some((e) => e.field === 'alternatives[0]' && e.code === 'UNKNOWN_FIELD'));
   assert.equal(JSON.stringify(nestedAlt).includes('altSecretKey'), false);
 
   const forbidden = JSON.parse(
-    JSON.stringify(example()).replace(
-      '"source_bot"',
-      '"__proto__":{"polluted":true},"source_bot"',
-    ),
+    JSON.stringify(example()).replace('"source_bot"', '"__proto__":{"polluted":true},"source_bot"'),
   );
   const forbiddenResult = validateTechDecisionInput(forbidden);
   assert.equal(forbiddenResult.code, 'INVALID_TEMPLATE_INPUT');
@@ -305,7 +260,10 @@ test('tech-decision structural, unknown, forbidden and sparse errors', () => {
     'decision.url',
     'evidence_markdown',
   ]) {
-    assert.ok(badTypesResult.errors.some((e) => e.field === field), field);
+    assert.ok(
+      badTypesResult.errors.some((e) => e.field === field),
+      field,
+    );
   }
 });
 
@@ -317,9 +275,7 @@ test('tech-decision source alias precedence and compile/card mapping', () => {
   assert.equal(aliasResult.ok, true);
   assert.equal(aliasResult.request.source_bot, 'architecture-bot');
 
-  const both = compileTechDecisionInput(
-    example({ source_bot: 'primary-bot', source_agent: 'alias-bot' }),
-  );
+  const both = compileTechDecisionInput(example({ source_bot: 'primary-bot', source_agent: 'alias-bot' }));
   assert.equal(both.request.source_bot, 'primary-bot');
 
   const blankOwn = rawExample();
@@ -328,7 +284,10 @@ test('tech-decision source alias precedence and compile/card mapping', () => {
   const blankOwnResult = validateTechDecisionInput(blankOwn);
   assert.equal(blankOwnResult.ok, false);
   assert.ok(blankOwnResult.missing.some((e) => e.field === 'source_bot'));
-  assert.equal(blankOwnResult.missing.some((e) => e.field === 'source_agent'), false);
+  assert.equal(
+    blankOwnResult.missing.some((e) => e.field === 'source_agent'),
+    false,
+  );
 
   const undefinedOwn = rawExample();
   undefinedOwn.source_bot = undefined;
@@ -365,10 +324,7 @@ test('tech-decision source alias precedence and compile/card mapping', () => {
 
   assert.equal(compiled.request.kind, 'approval');
   assert.equal(compiled.request.subject_id, `tech-decision:${TECH_DECISION_MINIMAL_EXAMPLE.decision.id}`);
-  assert.equal(
-    compiled.request.subject_revision,
-    TECH_DECISION_MINIMAL_EXAMPLE.decision.revision,
-  );
+  assert.equal(compiled.request.subject_revision, TECH_DECISION_MINIMAL_EXAMPLE.decision.revision);
   assert.equal(
     compiled.request.title,
     `${TECH_DECISION_MINIMAL_EXAMPLE.decision.id}: ${TECH_DECISION_MINIMAL_EXAMPLE.decision.title}`,
@@ -386,10 +342,7 @@ test('tech-decision source alias precedence and compile/card mapping', () => {
 
   assert.equal(compiled.card.schema, '2.0');
   assert.equal(compiled.card.header.template, 'red');
-  assert.equal(
-    compiled.card.header.title.content,
-    `[Tech Decision · tech-lead] ${compiled.request.title}`,
-  );
+  assert.equal(compiled.card.header.title.content, `[Tech Decision · tech-lead] ${compiled.request.title}`);
   assert.equal(compiled.card.header.title.content.length <= 200, true);
 
   const blocks = compiled.blocks;
@@ -416,7 +369,8 @@ test('tech-decision source alias precedence and compile/card mapping', () => {
     summary: 'Separate free-text, URL, schema-literal and diagnostic domains.',
     pros: '- Preserves clean URLs and $schema literals byte-identical\n- Scrubs configured secrets before built-in patterns',
     cons: '- Requires every template and external boundary to pass active secrets',
-    risk_cost: '风险：A missed call site could emit an unsanitized payload\n成本：One shared module plus wiring across templates, CLI and MCP',
+    risk_cost:
+      '风险：A missed call site could emit an unsanitized payload\n成本：One shared module plus wiring across templates, CLI and MCP',
   });
   assert.equal(blocks[3].type, 'callout');
   assert.equal(blocks[3].tone, 'info');
@@ -453,7 +407,10 @@ test('tech-decision source alias precedence and compile/card mapping', () => {
     { option: 'A', pros: '- pa', cons: '- ca' },
     { option: 'B', pros: '- pb', cons: '- cb' },
   ]);
-  assert.equal(simple.blocks.some((b) => b.type === 'collapsible'), false);
+  assert.equal(
+    simple.blocks.some((b) => b.type === 'collapsible'),
+    false,
+  );
 
   const costRiskOnly = compileTechDecisionInput(
     example({
@@ -484,12 +441,7 @@ test('tech-decision table overflow and long markdown fail closed safely', () => 
   assert.equal(overflowing.ok, false);
   assert.equal(overflowing.code, 'INVALID_TEMPLATE_INPUT');
   assert.ok(
-    overflowing.errors.some(
-      (e) =>
-        e.field === 'alternatives' &&
-        /table/i.test(e.why) &&
-        /Shorten/.test(e.hint),
-    ),
+    overflowing.errors.some((e) => e.field === 'alternatives' && /table/i.test(e.why) && /Shorten/.test(e.hint)),
   );
 
   const evidence = `${'x'.repeat(19798)}😀${'y'.repeat(200)}`;
@@ -508,13 +460,9 @@ test('tech-decision table overflow and long markdown fail closed safely', () => 
   }
   assert.equal(validateBlocks(chunked.blocks).ok, true);
 
-  const manyRisks = compileTechDecisionInput(
-    example({ risks: Array.from({ length: 20 }, () => 'r'.repeat(1000)) }),
-  );
+  const manyRisks = compileTechDecisionInput(example({ risks: Array.from({ length: 20 }, () => 'r'.repeat(1000)) }));
   assert.equal(manyRisks.ok, true);
-  assert.ok(
-    manyRisks.blocks.filter((b) => String(b.title).startsWith('风险提示')).length > 1,
-  );
+  assert.ok(manyRisks.blocks.filter((b) => String(b.title).startsWith('风险提示')).length > 1);
 });
 
 test('tech-decision assert, determinism, controls and CRLF normalization', () => {
@@ -525,18 +473,17 @@ test('tech-decision assert, determinism, controls and CRLF normalization', () =>
   });
   assert.throws(
     () => assertValidTechDecisionInput({}),
-    (error) => {
-      assert.ok(error instanceof TemplateValidationError);
-      assert.equal(error.template, 'tech-decision');
-      assert.equal(error.code, 'MISSING_REQUIRED_EVIDENCE');
-      assert.ok(error.result && error.result.ok === false);
-      return true;
-    },
+    /** @type {(error: any) => any} */ (
+      (error) => {
+        assert.ok(error instanceof TemplateValidationError);
+        assert.equal(error.template, 'tech-decision');
+        assert.equal(error.code, 'MISSING_REQUIRED_EVIDENCE');
+        assert.ok(error.result && error.result.ok === false);
+        return true;
+      }
+    ),
   );
-  assert.deepEqual(
-    compileTechDecisionInput(example()),
-    compileTechDecisionInput(example()),
-  );
+  assert.deepEqual(compileTechDecisionInput(example()), compileTechDecisionInput(example()));
 
   const normalized = compileTechDecisionInput(
     example({
@@ -563,7 +510,10 @@ test('tech-decision assert, determinism, controls and CRLF normalization', () =>
     const result = validateTechDecisionInput(bad);
     assert.equal(result.ok, false, field);
     const entries = [...(result.missing ?? []), ...(result.errors ?? [])];
-    assert.ok(entries.some((e) => e.field === field), field);
+    assert.ok(
+      entries.some((e) => e.field === field),
+      field,
+    );
     assert.equal(JSON.stringify(result).includes('\u0007'), false);
   }
 
@@ -627,11 +577,7 @@ test('tech-decision sanitizes outputs, diagnostics and preserves clean URLs', ()
     }),
   );
   assert.equal(clean.ok, true);
-  assert.ok(
-    clean.blocks[0].markdown.includes(
-      'https://github.com/acme/repo/pull/9?view=full#section',
-    ),
-  );
+  assert.ok(clean.blocks[0].markdown.includes('https://github.com/acme/repo/pull/9?view=full#section'));
 
   const secretDiag = 'prefixSecret token=abc suffixSecret';
   const invalid = validateTechDecisionInput(

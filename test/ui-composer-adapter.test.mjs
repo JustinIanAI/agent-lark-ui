@@ -3,14 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import {
-  validateBlocks,
-} from '../src/blocks.mjs';
-import {
-  composeDecisionSurface,
-  composeDecisionSurfaceSync,
-  registerComposerAdapter,
-} from '../src/ui-composer.mjs';
+import { composeDecisionSurface, composeDecisionSurfaceSync, registerComposerAdapter } from '../src/ui-composer.mjs';
 
 const modulePath = fileURLToPath(new URL('../src/ui-composer.mjs', import.meta.url));
 
@@ -198,13 +191,17 @@ test('S2-T2: invalid adapter output fails closed with reason invalid_output', as
     });
     assert.equal(result.source, 'core', entry.name);
     assert.deepEqual(result.blocks, core, entry.name);
-    assert.deepEqual(result.warnings, [
-      {
-        code: 'COMPOSER_ADAPTER_FALLBACK',
-        reason: 'invalid_output',
-        adapter: entry.name,
-      },
-    ], entry.name);
+    assert.deepEqual(
+      result.warnings,
+      [
+        {
+          code: 'COMPOSER_ADAPTER_FALLBACK',
+          reason: 'invalid_output',
+          adapter: entry.name,
+        },
+      ],
+      entry.name,
+    );
   }
 });
 
@@ -218,7 +215,10 @@ test('S2-T2: disallowed block type (not in profile allowlist) falls back', async
     },
     adapter: {
       name: 'disallowed-type',
-      compose: () => [{ type: 'summary', markdown: 'ok' }, { type: 'actions', request: input.request }],
+      compose: () => [
+        { type: 'summary', markdown: 'ok' },
+        { type: 'actions', request: input.request },
+      ],
     },
   });
   assert.equal(result.source, 'core');
@@ -259,13 +259,17 @@ test('S2-T2: async adapter with timeoutMs 0 / negative / NaN uses the default 25
     });
     assert.equal(result.source, 'core', `timeoutMs=${timeoutMs}`);
     assert.deepEqual(result.blocks, core, `timeoutMs=${timeoutMs}`);
-    assert.deepEqual(result.warnings, [
-      {
-        code: 'COMPOSER_ADAPTER_FALLBACK',
-        reason: 'timeout',
-        adapter: 'async-wedged',
-      },
-    ], `timeoutMs=${timeoutMs}`);
+    assert.deepEqual(
+      result.warnings,
+      [
+        {
+          code: 'COMPOSER_ADAPTER_FALLBACK',
+          reason: 'timeout',
+          adapter: 'async-wedged',
+        },
+      ],
+      `timeoutMs=${timeoutMs}`,
+    );
   }
 });
 
@@ -311,10 +315,7 @@ test('S2-T2: timeoutMs above the 10000ms hard cap clamps to the cap', async () =
       adapter: 'async-over-cap',
     },
   ]);
-  assert.ok(
-    elapsed >= 9900 && elapsed < 15_000,
-    `elapsed=${elapsed} must reflect the 10000ms clamped cap`,
-  );
+  assert.ok(elapsed >= 9900 && elapsed < 15_000, `elapsed=${elapsed} must reflect the 10000ms clamped cap`);
 });
 
 test('S2-T2: fallback output is byte-identical to the no-adapter output', async () => {
@@ -322,7 +323,12 @@ test('S2-T2: fallback output is byte-identical to the no-adapter output', async 
   const noAdapter = await composeDecisionSurface(input, { layoutHint: 'compact' });
   const fallback = await composeDecisionSurface(input, {
     layoutHint: 'compact',
-    adapter: { name: 'boom', compose: () => { throw new Error('x'); } },
+    adapter: {
+      name: 'boom',
+      compose: () => {
+        throw new Error('x');
+      },
+    },
   });
   assert.deepEqual(fallback.blocks, noAdapter.blocks);
   assert.deepEqual(noAdapter.warnings, []);
@@ -350,7 +356,7 @@ test('S2-T2: registerComposerAdapter resolves names and duplicate names fail clo
   assert.deepEqual(result.warnings, []);
   assert.throws(
     () => registerComposerAdapter({ name: 'registered-ok', compose: () => adapterBlocks }),
-    (error) => error.code === 'DUPLICATE_COMPOSER_ADAPTER',
+    /** @type {(error: any) => any} */ ((error) => error.code === 'DUPLICATE_COMPOSER_ADAPTER'),
   );
   // An unknown registered name is NOT an adapter — it is the absent-adapter
   // normal path (core, zero warnings), never a fallback warning.
@@ -363,9 +369,7 @@ test('S2-T2: registerComposerAdapter resolves names and duplicate names fail clo
 
 test('S2-T2: composer module source keeps zero LLM/network/random/wall-clock', async () => {
   const source = readFileSync(modulePath, 'utf8');
-  const code = source
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/\/\/[^\n]*/g, '');
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
   assert.equal(/fetch\s*\(/.test(code), false);
   assert.equal(/Math\.random/.test(code), false);
   assert.equal(/new Date|Date\.now|performance\.now/.test(code), false);
@@ -386,8 +390,17 @@ function requireProfile() {
     max_blocks: 64,
     max_block_depth: 2,
     allowed_block_types: [
-      'summary', 'table', 'callout', 'collapsible', 'image', 'divider',
-      'actions', 'metric_row', 'checklist', 'diff_summary', 'review_bug_matrix',
+      'summary',
+      'table',
+      'callout',
+      'collapsible',
+      'image',
+      'divider',
+      'actions',
+      'metric_row',
+      'checklist',
+      'diff_summary',
+      'review_bug_matrix',
     ],
   };
 }
@@ -412,7 +425,9 @@ test('P1-1: a throwing adapter falls back to core with exactly one COMPOSER_ADAP
   const { registerComposerAdapter, composeDecisionSurface } = await import('../src/ui-composer.mjs');
   registerComposerAdapter({
     name: 'probe-throwing-seam',
-    compose: () => { throw new Error('adapter exploded'); },
+    compose: () => {
+      throw new Error('adapter exploded');
+    },
   });
   const expected = composeDecisionSurfaceSync(representativeInput(), {
     layoutHint: 'detailed',
@@ -431,9 +446,7 @@ test('P1-2: timeoutMs 0 / negative / NaN fall back to the default 250 ms guard (
   const { registerComposerAdapter, composeDecisionSurface } = await import('../src/ui-composer.mjs');
   registerComposerAdapter({
     name: 'probe-slow-seam',
-    compose: () => new Promise((resolve) =>
-      setTimeout(() => resolve([{ type: 'summary', markdown: 'LATE' }]), 330),
-    ),
+    compose: () => new Promise((resolve) => setTimeout(() => resolve([{ type: 'summary', markdown: 'LATE' }]), 330)),
   });
   for (const bad of [0, -5, NaN]) {
     const result = await composeDecisionSurface(representativeInput(), {

@@ -44,6 +44,12 @@ import { createFeedDedup } from './feed-dedup.mjs';
 import { assertValidDecisionRequest } from './hitl-protocol.mjs';
 import { HitlRequestStore } from './hitl-store.mjs';
 import { FEISHU_CARD_V2_PROFILE, headerTemplateForIntent } from './im-capability.mjs';
+import {
+  MAX_LEASE_ID_LENGTH,
+  MAX_MESSAGE_ID_LENGTH,
+  validateLeaseId,
+  validateMessageId,
+} from './internal/inbound-validation.mjs';
 import { createLogger } from './logger.mjs';
 import { createOutboxStore } from './outbox-store.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
@@ -284,42 +290,27 @@ function parseOutboxConcurrency(value) {
   return parsed;
 }
 
-const ACK_MESSAGE_ID_MAX_CHARS = 256;
-const ACK_LEASE_ID_MAX_CHARS = 128;
-
 function invalidAckMessageIdError() {
   return new UsageError(
-    `INVALID_MESSAGE_ID: --ack-message-id must be a non-empty string of at most ${ACK_MESSAGE_ID_MAX_CHARS} characters without control characters.`,
+    `INVALID_MESSAGE_ID: --ack-message-id must be a non-empty string of at most ${MAX_MESSAGE_ID_LENGTH} characters without control characters.`,
   );
 }
 
 function invalidAckLeaseIdError() {
   return new UsageError(
-    `INVALID_LEASE_ID: --ack-lease-id must be a non-empty string of at most ${ACK_LEASE_ID_MAX_CHARS} characters without control characters.`,
+    `INVALID_LEASE_ID: --ack-lease-id must be a non-empty string of at most ${MAX_LEASE_ID_LENGTH} characters without control characters.`,
   );
 }
 
 function validateAckMessageId(value) {
-  if (
-    typeof value !== 'string' ||
-    value.length < 1 ||
-    value.length > ACK_MESSAGE_ID_MAX_CHARS ||
-    value.trim() === '' ||
-    CONTROL_CHAR_RE.test(value)
-  ) {
+  if (!validateMessageId(value)) {
     throw invalidAckMessageIdError();
   }
   return value;
 }
 
 function validateAckLeaseId(value) {
-  if (
-    typeof value !== 'string' ||
-    value.length < 1 ||
-    value.length > ACK_LEASE_ID_MAX_CHARS ||
-    value.trim() === '' ||
-    CONTROL_CHAR_RE.test(value)
-  ) {
+  if (!validateLeaseId(value)) {
     throw invalidAckLeaseIdError();
   }
   return value;

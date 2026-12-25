@@ -7,6 +7,7 @@
  */
 
 import { collectConfigSecrets, loadCliConfig, oneLine, parseValueToken, splitFlag } from './cli-helpers.mjs';
+import { validateLeaseId, validateMessageId } from './internal/inbound-validation.mjs';
 import { scrubConfiguredSecrets } from './security/redact.mjs';
 import {
   createConfiguredInbox,
@@ -31,26 +32,10 @@ const USAGE = [
   '',
 ].join('\n');
 
-// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
-const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const SAFE_CHAT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 function invalid(message) {
   return { error: message };
-}
-
-function validateMessageId(id) {
-  if (typeof id !== 'string' || id.length < 1 || id.length > 256 || id.trim() === '' || CONTROL_RE.test(id)) {
-    return false;
-  }
-  return true;
-}
-
-function validateLeaseId(id) {
-  if (typeof id !== 'string' || id.length < 1 || id.length > 128 || id.trim() === '' || CONTROL_RE.test(id)) {
-    return false;
-  }
-  return true;
 }
 
 function validateChatId(id) {

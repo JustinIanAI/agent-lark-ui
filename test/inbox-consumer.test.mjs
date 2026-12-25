@@ -272,12 +272,12 @@ test('REQ-W3-022: input validation rejects bad limits, chat ids, message ids and
       code: 'INBOX_INVALID_ARGUMENT',
     });
   }
-  for (const messageIds of [[], ['om_1', ''], ['x'.repeat(257)], ['om\u0000']]) {
+  for (const messageIds of [[], ['om_1', ''], ['   '], ['x'.repeat(257)], ['om\u0000']]) {
     assert.throws(() => ackInboundQueue({ inbox: env.inbox, messageIds }), {
       code: 'INBOX_INVALID_ARGUMENT',
     });
   }
-  for (const leaseId of ['a\u0001b', 'x'.repeat(129)]) {
+  for (const leaseId of ['   ', 'a\u0001b', 'x'.repeat(129)]) {
     assert.throws(() => ackInboundQueue({ inbox: env.inbox, messageIds: ['om_unknown'], leaseId }), {
       code: 'INBOX_INVALID_ARGUMENT',
     });
@@ -517,16 +517,17 @@ test('REQ-W3-022: ackInboundQueue fences in_flight with matching unexpired lease
   assert.equal(noLease.mode, 'ack');
   assert.deepEqual(noLease.in_flight, ['om_claimed']);
   assert.deepEqual(noLease.errors, [{ message_id: 'om_claimed', code: 'INBOX_LEASE_REQUIRED' }]);
-  // blank lease -> refused (same missing-lease rule as missing)
-  const blankLease = ackInboundQueue({
-    inbox: env.inbox,
-    messageIds: ['om_claimed'],
-    leaseId: '   ',
-    at,
-  });
-  assert.equal(blankLease.ok, false);
-  assert.deepEqual(blankLease.in_flight, ['om_claimed']);
-  assert.deepEqual(blankLease.errors, [{ message_id: 'om_claimed', code: 'INBOX_LEASE_REQUIRED' }]);
+  // blank lease -> rejected upfront before any state lookup
+  assert.throws(
+    () =>
+      ackInboundQueue({
+        inbox: env.inbox,
+        messageIds: ['om_claimed'],
+        leaseId: '   ',
+        at,
+      }),
+    { code: 'INBOX_INVALID_ARGUMENT' },
+  );
   // mismatch -> refused
   const mismatch = ackInboundQueue({
     inbox: env.inbox,

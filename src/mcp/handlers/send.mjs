@@ -24,6 +24,7 @@ import {
   DEFAULT_COOLDOWN_MS,
 } from '../../feed-dedup.mjs';
 import { INTENT_KINDS } from '../../im-capability.mjs';
+import { CONTROL_CHAR_RE, validateLeaseId, validateMessageId } from '../../internal/inbound-validation.mjs';
 import { scrubConfiguredSecrets } from '../../secret-scrub.mjs';
 import { sanitizeTemplateDiagnostic } from '../../templates/sanitize.mjs';
 import { getRegisteredComposerAdapter } from '../../ui-composer.mjs';
@@ -32,8 +33,6 @@ import { sanitizeDeepValue, scrubFilesystemPaths } from '../sanitize.mjs';
 import { LAYOUT_HINTS } from '../schemas.mjs';
 import { invalidToolArguments, isPlainObject } from '../validator.mjs';
 
-// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const ALLOWED_APPROVER_RE = /^ou_[A-Za-z0-9_-]{6,64}$/;
 
 const FEED_DEDUP_KEYS = Object.freeze([
@@ -104,13 +103,7 @@ function validateAckArguments(args) {
       ]),
     };
   }
-  if (
-    typeof rawAckMessageId !== 'string' ||
-    rawAckMessageId.length < 1 ||
-    rawAckMessageId.length > 256 ||
-    rawAckMessageId.trim() === '' ||
-    CONTROL_CHAR_RE.test(rawAckMessageId)
-  ) {
+  if (!validateMessageId(rawAckMessageId)) {
     return {
       error: invalidToolArguments('send_decision_card', [
         {
@@ -120,14 +113,7 @@ function validateAckArguments(args) {
       ]),
     };
   }
-  if (
-    rawAckLeaseId !== undefined &&
-    (typeof rawAckLeaseId !== 'string' ||
-      rawAckLeaseId.length < 1 ||
-      rawAckLeaseId.length > 128 ||
-      rawAckLeaseId.trim() === '' ||
-      CONTROL_CHAR_RE.test(rawAckLeaseId))
-  ) {
+  if (rawAckLeaseId !== undefined && !validateLeaseId(rawAckLeaseId)) {
     return {
       error: invalidToolArguments('send_decision_card', [
         {

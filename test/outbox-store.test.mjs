@@ -267,18 +267,22 @@ test('S1-T1: compact publishes a tombstone revision first, then unlinks enumerat
   assert.ok(status.compacted >= 1);
 
   const storeDir = `${file}.d`;
-  const names = listStoreFiles(storeDir);
-  assert.ok(names.some((name) => /-r000004\.json$/.test(name)));
+  const archiveDir = path.join(storeDir, 'archive');
+  const hotNames = listStoreFiles(storeDir);
+  assert.deepEqual(hotNames, ['archive']);
   assert.ok(
-    !names.some(
+    !hotNames.some(
       (name) =>
         /-r000001\.json$/.test(name) ||
         /-r000002\.json$/.test(name) ||
-        /-r000003\.json$/.test(name),
+        /-r000003\.json$/.test(name) ||
+        /-r000004\.json$/.test(name),
     ),
   );
+  const archivedNames = listStoreFiles(archiveDir);
+  assert.ok(archivedNames.some((name) => /-r000004\.json$/.test(name)));
   const tombstone = JSON.parse(
-    fs.readFileSync(path.join(storeDir, names.find((n) => /-r000004\.json$/.test(n))), 'utf8'),
+    fs.readFileSync(path.join(archiveDir, archivedNames.find((n) => /-r000004\.json$/.test(n))), 'utf8'),
   );
   assert.equal(tombstone.state, 'compacted');
 });
@@ -762,20 +766,21 @@ test('compact preserves tombstone-first fencing and prunes tombstones older than
   const claimA = store.claimNext(NOW_ISO);
   store.markDelivered(entryA.outbox_id, claimA.lease_id);
 
-  // Compact at NOW_MS + OUTBOX_COMPACT_AFTER_MS + 1000: tombstone created, prior revisions unlinked, not yet pruned.
+  // Compact at NOW_MS + OUTBOX_COMPACT_AFTER_MS + 1000: tombstone archived, prior revisions and hot tombstone unlinked, not yet pruned.
+  const archiveDir = path.join(storeDir, 'archive');
   const tCompactA = NOW_MS + OUTBOX_COMPACT_AFTER_MS + 1_000;
   const res1 = store.compact(tCompactA);
   assert.equal(res1.compacted, 1);
   assert.equal(res1.pruned, 0);
-  const filesAfterCompactA = listStoreFiles(storeDir);
-  assert.deepEqual(filesAfterCompactA, [`${entryA.outbox_id}-r000004.json`]);
-  assert.equal(readEntry(storeDir, entryA.outbox_id, 4).state, 'compacted');
+  assert.deepEqual(listStoreFiles(storeDir), ['archive']);
+  assert.deepEqual(listStoreFiles(archiveDir), [`${entryA.outbox_id}-r000004.json`]);
+  assert.equal(readEntry(archiveDir, entryA.outbox_id, 4).state, 'compacted');
 
-  // Before retention window elapses, tombstone is preserved.
+  // Before retention window elapses, archived tombstone is preserved.
   const resBeforeRetention = store.compact(tCompactA + retentionMs - 1);
   assert.equal(resBeforeRetention.compacted, 0);
   assert.equal(resBeforeRetention.pruned, 0);
-  assert.equal(listStoreFiles(storeDir).length, 1);
+  assert.equal(listStoreFiles(archiveDir).length, 1);
 
   // Deliver entry B at tCompactA so its tombstone will be newer than entry A's.
   const storeB = createOutboxStore({
@@ -787,26 +792,128 @@ test('compact preserves tombstone-first fencing and prunes tombstones older than
   storeB.markDelivered(entryB.outbox_id, claimB.lease_id);
 
   // Compact at tCompactA + OUTBOX_COMPACT_AFTER_MS + 1000:
-  // - entry A's tombstone is past retentionMs -> pruned
-  // - entry B is compacted into a fresh tombstone -> preserved (tombstone-first fencing)
+  // - entry A's archived tombstone is past retentionMs -> pruned
+  // - entry B is compacted into a fresh archived tombstone -> preserved (tombstone-first fencing)
   const tCompactB = tCompactA + OUTBOX_COMPACT_AFTER_MS + 1_000;
   const res2 = store.compact(tCompactB);
   assert.equal(res2.compacted, 1);
   assert.equal(res2.pruned, 1);
-  const filesAfterPrune = listStoreFiles(storeDir);
-  assert.deepEqual(filesAfterPrune, [`${entryB.outbox_id}-r000004.json`]);
+  assert.deepEqual(listStoreFiles(storeDir), ['archive']);
+  assert.deepEqual(listStoreFiles(archiveDir), [`${entryB.outbox_id}-r000004.json`]);
   assert.equal(store.status().compacted, 1);
 
   // Per-call override with tombstoneRetentionMs: null disables pruning even when store has retention configured.
   const resDisabled = store.compact(tCompactB + retentionMs + 10_000, { tombstoneRetentionMs: null });
   assert.equal(resDisabled.pruned, 0);
-  assert.equal(listStoreFiles(storeDir).length, 1);
+  assert.equal(listStoreFiles(archiveDir).length, 1);
 
   // Per-call override with numeric retention prunes entry B's expired tombstone.
   const resFinal = store.compact(tCompactB + retentionMs + 10_000, { tombstoneRetentionMs: retentionMs });
   assert.equal(resFinal.pruned, 1);
-  assert.deepEqual(listStoreFiles(storeDir), []);
+  assert.deepEqual(listStoreFiles(archiveDir), []);
   assert.equal(store.status().compacted, 0);
+});
+
+test('archived tombstones preserve enqueueUnique idempotency across restarts and keep hot directory clean', (t) => {
+  const file = outboxFile(t);
+  const storeDir = `${file}.d`;
+  const archiveDir = path.join(storeDir, 'archive');
+  const store1 = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+
+  const first = store1.enqueueUnique('webhook', { request_id: 'archived-req-1', execution_id: null });
+  const claimed = store1.claimNext(NOW_ISO);
+  store1.markDelivered(first.outbox_id, claimed.lease_id);
+
+  const compacted = store1.compact(NOW_MS + OUTBOX_COMPACT_AFTER_MS + 1);
+  assert.equal(compacted.compacted, 1);
+  assert.deepEqual(listStoreFiles(storeDir), ['archive']);
+  assert.deepEqual(listStoreFiles(archiveDir), [`${first.outbox_id}-r000004.json`]);
+
+  // Same instance: enqueueUnique hits archive/ and returns already_enqueued: true without creating files in storeDir.
+  const dupSame = store1.enqueueUnique('webhook', { request_id: 'archived-req-1', execution_id: null });
+  assert.equal(dupSame.already_enqueued, true);
+  assert.equal(dupSame.outbox_id, first.outbox_id);
+  assert.equal(dupSame.state, 'compacted');
+  assert.deepEqual(listStoreFiles(storeDir), ['archive']);
+
+  // Fresh store instance (simulates process restart): enqueueUnique still sees archived tombstone.
+  const store2 = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+  const dupRestart = store2.enqueueUnique('webhook', { request_id: 'archived-req-1', execution_id: null });
+  assert.equal(dupRestart.already_enqueued, true);
+  assert.equal(dupRestart.outbox_id, first.outbox_id);
+  assert.equal(dupRestart.state, 'compacted');
+  assert.deepEqual(listStoreFiles(storeDir), ['archive']);
+
+  // status() and list() aggregate archived compacted entries as pure reads.
+  const st = store2.status();
+  assert.equal(st.compacted, 1);
+  assert.equal(st.pending, 0);
+  assert.equal(store2.list({ state: 'compacted' }).length, 1);
+  assert.equal(store2.list({ state: 'pending' }).length, 0);
+});
+
+test('backward compatibility with legacy flat storeDir without archive/ and deterministic corrupt status across storeDir and archive/', (t) => {
+  const file = outboxFile(t);
+  const storeDir = `${file}.d`;
+  const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+
+  // Create a pending entry and a legacy flat-directory compacted tombstone (no archive/ dir).
+  const active = store.enqueueUnique('webhook', { request_id: 'legacy-active', execution_id: null });
+  const legacyId = 'o-' + 'a'.repeat(64);
+  const legacyTombstone = {
+    store_version: 1,
+    revision: 4,
+    outbox_id: legacyId,
+    kind: 'webhook',
+    state: 'compacted',
+    attempts: 1,
+    max_attempts: 8,
+    lease_id: null,
+    generation: 1,
+    next_attempt_at: null,
+    lease_expires_at: null,
+    created_at: NOW_ISO,
+    updated_at: NOW_ISO,
+    identity: { request_id: 'legacy-req', execution_id: null },
+    payload: {},
+    error: null,
+  };
+  fs.writeFileSync(
+    path.join(storeDir, `${legacyId}-r000004.json`),
+    JSON.stringify(legacyTombstone),
+    'utf8',
+  );
+  assert.equal(fs.existsSync(path.join(storeDir, 'archive')), false);
+
+  // status() is a pure read and does not create archive/.
+  const st1 = store.status();
+  assert.equal(st1.pending, 1);
+  assert.equal(st1.compacted, 1);
+  assert.equal(st1.corrupt, 0);
+  assert.equal(fs.existsSync(path.join(storeDir, 'archive')), false);
+
+  // claimNext() claims the active entry and skips the legacy compacted tombstone.
+  const claimed = store.claimNext(NOW_ISO);
+  assert.equal(claimed.outbox_id, active.outbox_id);
+  store.markDelivered(claimed.outbox_id, claimed.lease_id);
+
+  // compact() migrates both the legacy tombstone and the newly delivered entry into archive/.
+  const res = store.compact(NOW_MS + OUTBOX_COMPACT_AFTER_MS + 1);
+  assert.equal(res.compacted, 1);
+  const archiveDir = path.join(storeDir, 'archive');
+  assert.equal(listStoreFiles(archiveDir).length, 2);
+  assert.deepEqual(listStoreFiles(storeDir), ['archive']);
+
+  // Inject a corrupt file in archive/ and verify status() is pure and deterministic.
+  const corruptArchiveId = 'o-' + 'b'.repeat(64);
+  fs.writeFileSync(path.join(archiveDir, `${corruptArchiveId}-r000001.json`), '{corrupt', 'utf8');
+  const beforeFiles = listStoreFiles(archiveDir);
+  const st2 = store.status();
+  const st3 = store.status();
+  assert.deepEqual(st2, st3);
+  assert.equal(st2.compacted, 2);
+  assert.equal(st2.corrupt, 1);
+  assert.deepEqual(listStoreFiles(archiveDir), beforeFiles, 'status() must remain a pure read');
 });
 
 

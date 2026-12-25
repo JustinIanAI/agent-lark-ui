@@ -40,6 +40,8 @@ export const DEFAULT_DONE_EMOJI = 'DONE';
 export const DEFAULT_OUTBOX_DRAIN_MS = 5_000;
 /** Default periodic outbox compaction interval (ms) when outboxPath is enabled. */
 export const DEFAULT_OUTBOX_COMPACT_MS = 3_600_000;
+/** Default max concurrent deliveries per outbox drain pass. */
+export const DEFAULT_OUTBOX_CONCURRENCY = 4;
 /** Default periodic inbound inbox GC interval (ms) when inboundInboxDir is enabled. */
 export const DEFAULT_INBOUND_GC_MS = 300_000;
 /** Default max concurrent chats polled during an inbound reconciliation sweep. */
@@ -760,6 +762,11 @@ export function loadConfig({
     DEFAULT_OUTBOX_COMPACT_MS,
     'AGENT_OUTBOX_COMPACT_MS (or FEISHU_OUTBOX_COMPACT_MS)',
   );
+  const outboxConcurrency = parsePositiveInt(
+    getAny(['AGENT_OUTBOX_CONCURRENCY', 'FEISHU_OUTBOX_CONCURRENCY']),
+    DEFAULT_OUTBOX_CONCURRENCY,
+    'AGENT_OUTBOX_CONCURRENCY (or FEISHU_OUTBOX_CONCURRENCY)',
+  );
 
   const auditRaw =
     getAny(['AGENT_LARK_AUDIT_PATH', 'FEISHU_AUDIT_PATH']).trim();
@@ -922,6 +929,7 @@ export function loadConfig({
     outboxPath,
     outboxDrainMs,
     outboxCompactMs,
+    outboxConcurrency,
     auditPath,
     feedDedupPath,
     inboundInboxDir,
@@ -972,6 +980,7 @@ export function describeConfig(config) {
     outbox_store: config.outboxPath ?? '(disabled)',
     outbox_drain_ms: config.outboxDrainMs ?? null,
     outbox_compact_ms: config.outboxCompactMs ?? null,
+    outbox_concurrency: config.outboxConcurrency ?? null,
     audit_log: config.auditPath ?? '(disabled)',
     feed_dedup: config.feedDedupPath ?? '(disabled)',
     merge_forward_depth: config.mergeForwardMaxDepth ?? null,

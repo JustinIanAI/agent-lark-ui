@@ -1694,3 +1694,124 @@ test('P2-3c: MCP live send response carries an explicit adapter fallback warning
   );
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('async-metrics: 10 MiB get_decision_metrics with reconcile=true reads each generation once and lets concurrent MCP requests progress', async (t) => {
+  const fsPromises = await import('node:fs/promises');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-10mib-metrics-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const auditPath = path.join(dir, 'audit.jsonl');
+  const storePath = path.join(dir, 'hitl-requests.json');
+
+  // Seed a 10 MiB audit log (~40k JSONL lines).
+  const line = `${JSON.stringify({
+    event: 'decision_resolved',
+    event_ts: '2026-12-18T00:00:00.000Z',
+    request_id: 'req_bulk_000001',
+    subject_id: null,
+    execution_id: null,
+    created_at: '2026-12-17T23:59:00.000Z',
+    resolved_at: '2026-12-18T00:00:00.000Z',
+    reported_at: null,
+    outcome: 'resolved',
+    actor_hash: 'a'.repeat(64),
+    actor_open_id_display: 'ou_a****1234',
+    kind: 'approval',
+    choice_id: 'approve',
+    data: { pad: 'x'.repeat(64) },
+  })}\n`;
+  const targetBytes = 10 * 1024 * 1024;
+  const repeats = Math.ceil(targetBytes / Buffer.byteLength(line, 'utf8'));
+  const chunk = line.repeat(500);
+  const fd = fs.openSync(auditPath, 'w');
+  try {
+    let remaining = repeats;
+    while (remaining > 0) {
+      const count = Math.min(500, remaining);
+      fs.writeSync(fd, count === 500 ? chunk : line.repeat(count), null, 'utf8');
+      remaining -= count;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  assert.ok(fs.statSync(auditPath).size >= targetBytes, 'seeded >= 10 MiB audit log');
+
+  // Seed a store record that needs reconciliation into the audit log.
+  const store = new HitlRequestStore({ filePath: storePath, now: () => '2026-12-18T00:00:00.000Z' });
+  store.register(
+    normalizeDecisionRequest({
+      request_id: 'req_reconcile_10mib',
+      source_bot: 'router',
+      kind: 'approval',
+      title: '10 MiB reconcile',
+      summary: 'Verify single-pass merge in memory',
+    }),
+    { message_id: 'om_10mib', chat_id: 'oc_10mib' },
+  );
+  store.resolve('req_reconcile_10mib', {
+    choice_id: 'approve',
+    operator_id: 'ou_owner11',
+    operator_name: 'Owner',
+    at: '2026-12-18T00:00:10.000Z',
+  });
+
+  // Count how many times the active audit file is opened for reading.
+  const origOpen = fsPromises.default.open;
+  let activeReadOpens = 0;
+  fsPromises.default.open = async (targetPath, flags, mode) => {
+    if (
+      String(targetPath) === auditPath &&
+      typeof flags === 'number' &&
+      (flags & fs.constants.O_WRONLY) === 0 &&
+      (flags & fs.constants.O_RDWR) === 0
+    ) {
+      activeReadOpens += 1;
+    }
+    return origOpen.call(fsPromises.default, targetPath, flags, mode);
+  };
+
+  try {
+    const server = createMcpServer({
+      env: { AGENT_LARK_AUDIT_PATH: auditPath, AGENT_LARK_AUDIT_SALT: 'salt-10mib' },
+      storePath,
+      now: () => '2026-12-18T00:10:00.000Z',
+    });
+
+    const completionOrder = [];
+    const metricsPromise = callTool(server, 101, 'get_decision_metrics', {
+      reconcile: true,
+    }).then((res) => {
+      completionOrder.push('metrics');
+      return res;
+    });
+
+    // Fire a concurrent MCP request on the same server while the 10 MiB scan runs.
+    const concurrentPromise = server
+      .handleMessage({ jsonrpc: '2.0', id: 102, method: 'tools/list', params: {} })
+      .then((res) => {
+        completionOrder.push('tools/list');
+        return res;
+      });
+
+    const [metricsRes, listRes] = await Promise.all([metricsPromise, concurrentPromise]);
+    assert.equal(metricsRes.result.isError, false);
+    assert.ok(listRes?.result?.tools?.length > 0, 'concurrent tools/list succeeded');
+    assert.equal(
+      completionOrder[0],
+      'tools/list',
+      `concurrent MCP request must progress before 10 MiB metrics scan completes (order: ${completionOrder.join(' -> ')})`,
+    );
+    assert.equal(
+      activeReadOpens,
+      1,
+      `active audit file must be opened for reading at most once with reconcile=true (got ${activeReadOpens})`,
+    );
+    assert.equal(
+      metricsRes.payload.counts_by_state.resolved,
+      2,
+      'both existing bulk request_id and reconciled request_id must be counted',
+    );
+  } finally {
+    fsPromises.default.open = origOpen;
+  }
+});
+

@@ -40,6 +40,7 @@ Run the release gate from a clean checkout of the approved commit:
 Useful invocations:
 
 ```sh
+npm run gate:release -- --stage all-offline --json
 node scripts/release-gate/run-gate.mjs --stage all-offline --json
 node scripts/release-gate/run-gate.mjs --stage all --final --json
 node scripts/release-gate/run-gate.mjs --help

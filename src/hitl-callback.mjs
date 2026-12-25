@@ -267,34 +267,6 @@ export function createCardActionHandler({
   const pending = new Set();
   let idleWaiters = [];
 
-  /**
-   * v0.8.0: best-effort audit append for terminal-state responses. Records
-   * the locked audit event shape when an audit log is configured; the raw
-   * open_id is passed as `actor_open_id` and hashed/masked inside the log.
-   */
-  const auditTerminal = (record, event, outcome) => {
-    if (!auditLog || typeof auditLog.record !== 'function') return;
-    try {
-      auditLog.record({
-        event,
-        event_ts: now(),
-        request_id: record?.request?.request_id ?? record?.request_id ?? null,
-        subject_id: record?.request?.subject_id ?? null,
-        execution_id: record?.execution?.execution_id ?? null,
-        created_at: record?.request?.created_at ?? record?.created_at ?? null,
-        resolved_at: record?.resolution?.resolved_at ?? null,
-        reported_at: record?.execution?.reported_at ?? null,
-        outcome,
-        actor_open_id: record?.resolution?.operator_id ?? null,
-        kind: record?.request?.kind ?? null,
-        choice_id: record?.resolution?.choice_id ?? null,
-        data: {},
-      });
-    } catch {
-      // audit is best-effort; never break the callback response
-    }
-  };
-
   const settle = (task) => {
     pending.delete(task);
     if (pending.size === 0) {
@@ -316,6 +288,43 @@ export function createCardActionHandler({
       },
     );
     return task;
+  };
+
+  const scheduleAudit = (payload, onError = null) => {
+    if (!auditLog) return;
+    const hasAsync = typeof auditLog.recordAsync === 'function';
+    const hasSync = typeof auditLog.record === 'function';
+    if (!hasAsync && !hasSync) return;
+    track(
+      Promise.resolve()
+        .then(() => (hasAsync ? auditLog.recordAsync(payload) : auditLog.record(payload)))
+        .catch((error) => {
+          if (typeof onError === 'function') onError(error);
+        }),
+    );
+  };
+
+  /**
+   * v0.8.0: best-effort audit append for terminal-state responses. Records
+   * the locked audit event shape when an audit log is configured; the raw
+   * open_id is passed as `actor_open_id` and hashed/masked inside the log.
+   */
+  const auditTerminal = (record, event, outcome) => {
+    scheduleAudit({
+      event,
+      event_ts: now(),
+      request_id: record?.request?.request_id ?? record?.request_id ?? null,
+      subject_id: record?.request?.subject_id ?? null,
+      execution_id: record?.execution?.execution_id ?? null,
+      created_at: record?.request?.created_at ?? record?.created_at ?? null,
+      resolved_at: record?.resolution?.resolved_at ?? null,
+      reported_at: record?.execution?.reported_at ?? null,
+      outcome,
+      actor_open_id: record?.resolution?.operator_id ?? null,
+      kind: record?.request?.kind ?? null,
+      choice_id: record?.resolution?.choice_id ?? null,
+      data: {},
+    });
   };
 
   /**
@@ -605,10 +614,21 @@ export function createCardActionHandler({
     // v0.8.0: audit `decision_resolved` when an audit log is configured.
     // B4: use the persisted store record's created_at (never null when the
     // store record carries one).
-    if (auditLog && typeof auditLog.record === 'function') {
+    if (
+      auditLog &&
+      (typeof auditLog.recordAsync === 'function' || typeof auditLog.record === 'function')
+    ) {
+      let persisted = null;
       try {
-        const persisted = hitlStore.get(request.request_id);
-        auditLog.record({
+        persisted = hitlStore.get(request.request_id);
+      } catch (error) {
+        logger?.warn?.('Failed to read persisted record for decision_resolved audit event', {
+          request_id: request.request_id,
+          error: error?.message ?? String(error),
+        });
+      }
+      scheduleAudit(
+        {
           event: 'decision_resolved',
           event_ts: now(),
           request_id: request.request_id,
@@ -622,13 +642,14 @@ export function createCardActionHandler({
           kind: request.kind ?? null,
           choice_id: resolution.choice_id ?? null,
           data: {},
-        });
-      } catch (error) {
-        logger?.warn?.('Failed to record decision_resolved audit event', {
-          request_id: request.request_id,
-          error: error?.message ?? String(error),
-        });
-      }
+        },
+        (error) => {
+          logger?.warn?.('Failed to record decision_resolved audit event', {
+            request_id: request.request_id,
+            error: error?.message ?? String(error),
+          });
+        },
+      );
     }
     await safePatch(
       messageId,
@@ -649,27 +670,21 @@ export function createCardActionHandler({
       request_id: recordId,
       operator_open_id: actorOpenId || '(unknown)',
     });
-    if (auditLog && typeof auditLog.record === 'function') {
-      try {
-        auditLog.record({
-          event: 'unauthorized_attempt',
-          event_ts: now(),
-          request_id: recordId,
-          subject_id: null,
-          execution_id: null,
-          created_at: null,
-          resolved_at: null,
-          reported_at: null,
-          outcome: null,
-          actor_open_id: actorOpenId ?? null,
-          kind: null,
-          choice_id: null,
-          data: {},
-        });
-      } catch {
-        // audit is best-effort; never break the callback response
-      }
-    }
+    scheduleAudit({
+      event: 'unauthorized_attempt',
+      event_ts: now(),
+      request_id: recordId,
+      subject_id: null,
+      execution_id: null,
+      created_at: null,
+      resolved_at: null,
+      reported_at: null,
+      outcome: null,
+      actor_open_id: actorOpenId ?? null,
+      kind: null,
+      choice_id: null,
+      data: {},
+    });
     return toast('warning', '仅指定审批人可操作此决策');
   };
 

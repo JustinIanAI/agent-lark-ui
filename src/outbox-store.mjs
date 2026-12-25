@@ -651,12 +651,60 @@ export function createOutboxStore({
     return value;
   }
 
-  function enqueueUnique(kind, identity) {
+  /**
+   * @param {string} kind
+   * @param {any} identity
+   * @param {{ replacePending?: boolean }} [opts]
+   */
+  function enqueueUnique(kind, identity, opts = {}) {
     const valid = validateIdentity(kind, identity);
     const tuple = canonicalTuple(kind, valid);
     const outboxId = `o-${sha256Hex(tuple)}`;
+    const replacePending = opts?.replacePending === true;
+    // Custom per-entry maxAttempts (from identity or payload) overrides store default.
+    const entryMaxAttempts =
+      Number.isInteger(identity?.maxAttempts) && identity.maxAttempts >= 1
+        ? identity.maxAttempts
+        : Number.isInteger(identity?.payload?.maxAttempts) && identity.payload.maxAttempts >= 1
+          ? identity.payload.maxAttempts
+          : undefined;
     const existing = highestRevision(outboxId);
     if (existing.entry) {
+      if (replacePending && kind === 'webhook' && existing.entry.state === 'pending') {
+        let current = existing;
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          if (attempt > 0) {
+            current = highestRevision(outboxId);
+          }
+          if (!current.entry || current.corrupt || current.entry.state !== 'pending') {
+            return { ...(current.entry ?? existing.entry), outbox_id: outboxId, already_enqueued: true };
+          }
+          const replacement = buildEnvelope(outboxId, kind, 'pending', {
+            attempts: 0,
+            maxAttempts: entryMaxAttempts ?? current.entry.max_attempts,
+            leaseId: null,
+            generation: current.entry.generation,
+            nextAttemptAt: isoNow(clock()),
+            leaseExpiresAt: null,
+            error: null,
+            identity: valid,
+            payload: identity?.payload ?? {},
+            createdAt: current.entry.created_at,
+          });
+          replacement.revision = current.entry.revision + 1;
+          const published = publish(replacement.revision, replacement);
+          if (published.ok) {
+            return {
+              ...(published.entry ?? replacement),
+              outbox_id: outboxId,
+              already_enqueued: true,
+              replaced: true,
+            };
+          }
+        }
+        const fresh = highestRevision(outboxId);
+        return { ...(fresh.entry ?? existing.entry), outbox_id: outboxId, already_enqueued: true };
+      }
       return { ...existing.entry, outbox_id: outboxId, already_enqueued: true };
     }
     if (!existing.corrupt) {
@@ -668,13 +716,6 @@ export function createOutboxStore({
         return { ...archived.entry, outbox_id: outboxId, already_enqueued: true };
       }
     }
-    // Custom per-entry maxAttempts (from identity or payload) overrides store default.
-    const entryMaxAttempts =
-      Number.isInteger(identity?.maxAttempts) && identity.maxAttempts >= 1
-        ? identity.maxAttempts
-        : Number.isInteger(identity?.payload?.maxAttempts) && identity.payload.maxAttempts >= 1
-          ? identity.payload.maxAttempts
-          : undefined;
     const envelope = buildEnvelope(outboxId, kind, 'pending', {
       attempts: 0,
       maxAttempts: entryMaxAttempts,
@@ -928,6 +969,43 @@ export function createOutboxStore({
         payload: entry.payload,
         identity: entry.identity,
         nowMs: failNowMs,
+        createdAt: entry.created_at,
+      });
+    });
+  }
+
+  /**
+   * Non-penalizing deferral transition: returns an `in_flight` entry to
+   * `pending`, restores `attempts` to its pre-claim count, and schedules a
+   * future `next_attempt_at` without ever dead-lettering.
+   * @param {string} outboxId
+   * @param {string} leaseId
+   * @param {{ generation?: number, now?: any, delayMs?: number, baseBackoffMs?: number, reason?: string | null }} [opts]
+   */
+  function defer(outboxId, leaseId, opts = {}) {
+    return fencedMark(outboxId, leaseId, opts, (entry) => {
+      const deferNowMs = isoMs(opts.now ?? clock(), Date.now());
+      const rawDelay =
+        opts.delayMs !== undefined
+          ? opts.delayMs
+          : opts.baseBackoffMs !== undefined
+            ? opts.baseBackoffMs
+            : baseBackoffResolved;
+      if (!Number.isFinite(rawDelay) || rawDelay < 0) {
+        throw new TypeError('delayMs must resolve to a non-negative number.');
+      }
+      const reasonText = opts.reason === undefined || opts.reason === null ? null : String(opts.reason);
+      return buildEnvelope(outboxId, entry.kind, 'pending', {
+        attempts: Math.max(0, entry.attempts - 1),
+        maxAttempts: entry.max_attempts,
+        leaseId: null,
+        generation: entry.generation,
+        nextAttemptAt: new Date(deferNowMs + rawDelay).toISOString(),
+        leaseExpiresAt: null,
+        error: reasonText,
+        payload: entry.payload,
+        identity: entry.identity,
+        nowMs: deferNowMs,
         createdAt: entry.created_at,
       });
     });
@@ -1274,6 +1352,7 @@ export function createOutboxStore({
     claimNext,
     markDelivered,
     markFailed,
+    defer,
     reclaimExpiredLease,
     compact,
     recover,

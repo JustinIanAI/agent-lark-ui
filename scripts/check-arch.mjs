@@ -72,6 +72,7 @@ export const SRC_TOP_LEVEL_LAYERS = Object.freeze({
   'src/bridge.mjs': 'delivery',
   'src/decision-delivery.mjs': 'delivery',
   'src/decision-pipeline.mjs': 'delivery',
+  'src/decision-send-service.mjs': 'delivery',
   'src/decision-send.mjs': 'delivery',
   'src/hitl-callback.mjs': 'delivery',
   'src/image-send.mjs': 'delivery',
@@ -92,9 +93,12 @@ export const SRC_TOP_LEVEL_LAYERS = Object.freeze({
   'src/cli-inbox.mjs': 'cli',
   'src/cli-init.mjs': 'cli',
   'src/cli-meta.mjs': 'cli',
+  'src/cli-setup-fs.mjs': 'cli',
   'src/cli-setup.mjs': 'cli',
   'src/cli.mjs': 'cli',
+  'src/decision-send-cli-args.mjs': 'cli',
   'src/decision-send-cli.mjs': 'cli',
+  'src/decision-send-modes.mjs': 'cli',
   'src/image-send-cli.mjs': 'cli',
   'src/index.mjs': 'cli',
   'src/mcp-cli.mjs': 'cli',
@@ -200,8 +204,8 @@ export const SDK_DIRECT_IMPORT_ALLOWLIST = Object.freeze(
   new Set([
     'src/bridge-cli.mjs',
     'src/bridge.mjs',
+    'src/channels/feishu-runtime.mjs',
     'src/cli-doctor.mjs',
-    'src/decision-send-cli.mjs',
     'src/image-send-cli.mjs',
     'src/index.mjs',
     'src/mcp-server.mjs',
@@ -287,6 +291,12 @@ const FINE_GRAINED_RULES = Object.freeze([
     to: (rel) => rel === 'src/sdk.mjs' || rel === 'src/channels/feishu.mjs',
     reason:
       'MCP handlers must resolve channels via ctx / createChannelRegistry, not import src/sdk.mjs or src/channels/feishu.mjs directly',
+  },
+  {
+    from: (rel) => rel === 'src/config.mjs',
+    to: (rel) => rel === 'src/adapters/webhook.mjs' || rel === 'src/media.mjs' || rel === 'src/sdk.mjs',
+    reason:
+      'src/config.mjs must import shared defaults from src/internal/defaults.mjs, not adapter, media, or SDK modules',
   },
   {
     from: (rel) =>
@@ -539,12 +549,17 @@ export function analyzeArchitecture({ rootDir = DEFAULT_ROOT, scanDirs = DEFAULT
     for (const to of tos) {
       const toLayer = layers.get(to) ?? classifyLayer(to);
 
-      // Ratcheted allowlist for direct src/sdk.mjs imports.
-      if (to === 'src/sdk.mjs' && !SDK_DIRECT_IMPORT_ALLOWLIST.has(from)) {
+      // Ratcheted allowlist for direct src/sdk.mjs imports. An allowlisted
+      // edge is the narrow exception to both the SDK boundary guard and the
+      // layer matrix (e.g. `src/channels/feishu-runtime.mjs` bootstraps the SDK
+      // client for channel adapters without pulling SDK construction into the
+      // pure adapter module).
+      const allowlistedSdkImport = to === 'src/sdk.mjs' && SDK_DIRECT_IMPORT_ALLOWLIST.has(from);
+      if (to === 'src/sdk.mjs' && !allowlistedSdkImport) {
         errors.push(
           `SDK_BOUNDARY_VIOLATION: ${from} [${fromLayer ?? 'unclassified'}] -> ${to} [sdk] (new direct src/sdk.mjs imports are forbidden; use src/channels/ adapters instead)`,
         );
-      } else if (fromLayer && toLayer && allowedTargets && !allowedTargets.includes(toLayer)) {
+      } else if (!allowlistedSdkImport && fromLayer && toLayer && allowedTargets && !allowedTargets.includes(toLayer)) {
         const alternative = LAYER_ALTERNATIVES[fromLayer] ?? 'respect one-way layer boundaries';
         errors.push(`LAYER_VIOLATION: ${from} [${fromLayer}] -> ${to} [${toLayer}] (permitted: ${alternative})`);
       }

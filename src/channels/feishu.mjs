@@ -184,6 +184,7 @@ export function createFeishuChannel({ client = undefined, secrets = [], config =
         'feedSubjectId',
         'feedEventType',
         'intent',
+        'auditStore',
       ],
       'sendDecisionCard',
     );
@@ -201,6 +202,7 @@ export function createFeishuChannel({ client = undefined, secrets = [], config =
       feedSubjectId,
       feedEventType,
       intent,
+      auditStore,
     } = options;
     if (!isPlainObject(request, { allowNullPrototype: true })) {
       fail('Feishu channel sendDecisionCard request must be a plain object.');
@@ -227,6 +229,7 @@ export function createFeishuChannel({ client = undefined, secrets = [], config =
         ...(feedSubjectId !== undefined ? { feedSubjectId } : {}),
         ...(feedEventType !== undefined ? { feedEventType } : {}),
         ...(intent !== undefined ? { intent } : {}),
+        ...(auditStore !== undefined ? { auditStore } : {}),
         secrets: secretList,
       });
     } catch (error) {

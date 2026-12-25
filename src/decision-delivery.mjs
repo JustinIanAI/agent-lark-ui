@@ -32,6 +32,7 @@ export const SUMMARY_MAX_CHARS = 500;
 export const REPORTED_BY_MAX_CHARS = 128;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 export const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
+export const DEFAULT_SUPERSEDED_PATCH_CONCURRENCY = 4;
 
 const SERVICE_SECRET_ENV_KEYS = [
   'LARK_APP_SECRET',
@@ -742,6 +743,7 @@ export function getDecisionStatus({
  * @param {(path: string, encoding?: any) => any} [params.readFileSync]
  * @param {any} [params.readbackStore]
  * @param {any} [params.storeFactory]
+ * @param {number} [params.supersededPatchConcurrency]
  */
 export async function sendDecisionRequest({
   client,
@@ -777,6 +779,7 @@ export async function sendDecisionRequest({
   // Programmatic test seams for Store persistence/readback.
   readbackStore = null,
   storeFactory = null,
+  supersededPatchConcurrency = DEFAULT_SUPERSEDED_PATCH_CONCURRENCY,
 }) {
   // S2-T5: orthogonal allowed_approvers attach — validate then attach onto
   // the request object before card rendering and persistence.
@@ -1066,21 +1069,62 @@ export async function sendDecisionRequest({
   const supersededRequestIds = [];
   const supersededPatchErrors = [];
   if (hasSubject) {
+    const patchTasks = [];
     for (const entry of registered.superseded ?? []) {
       supersededRequestIds.push(entry.request_id);
       if (!entry.message_id) continue;
-      const supersededCard = renderInvalidatedDecisionCard(entry.request, {
-        reason: entry.record.invalidated_reason,
-        superseded_by: entry.record.superseded_by,
-        at: entry.record.invalidated_at,
-      });
-      const patchOutcome = await patchDecisionCard(client, entry.message_id, supersededCard);
-      if (!patchOutcome.ok) {
-        supersededPatchErrors.push({
-          request_id: entry.request_id,
-          message_id: entry.message_id,
-          error: scrubSecrets(patchOutcome.error ?? 'patch failed', secrets),
-        });
+      patchTasks.push(entry);
+    }
+    if (patchTasks.length > 0) {
+      const parsedLimit = Number(supersededPatchConcurrency);
+      const limit = Math.max(
+        1,
+        Math.min(
+          patchTasks.length,
+          Number.isFinite(parsedLimit) && parsedLimit >= 1
+            ? Math.trunc(parsedLimit)
+            : DEFAULT_SUPERSEDED_PATCH_CONCURRENCY,
+        ),
+      );
+      /** @type {Array<{ request_id: string, message_id: string, error: string } | null>} */
+      const patchErrorSlots = new Array(patchTasks.length).fill(null);
+      let nextIndex = 0;
+
+      async function runPatchWorker() {
+        while (true) {
+          const taskIndex = nextIndex;
+          if (taskIndex >= patchTasks.length) return;
+          nextIndex += 1;
+          const entry = patchTasks[taskIndex];
+          let patchOutcome;
+          try {
+            const supersededCard = renderInvalidatedDecisionCard(entry.request, {
+              reason: entry.record.invalidated_reason,
+              superseded_by: entry.record.superseded_by,
+              at: entry.record.invalidated_at,
+            });
+            patchOutcome = await patchDecisionCard(client, entry.message_id, supersededCard);
+          } catch (error) {
+            patchOutcome = {
+              ok: false,
+              error: error?.message ?? String(error),
+            };
+          }
+          if (!patchOutcome.ok) {
+            patchErrorSlots[taskIndex] = {
+              request_id: entry.request_id,
+              message_id: entry.message_id,
+              error: scrubSecrets(patchOutcome.error ?? 'patch failed', secrets),
+            };
+          }
+        }
+      }
+
+      await Promise.all(Array.from({ length: limit }, () => runPatchWorker()));
+      for (const slot of patchErrorSlots) {
+        if (slot !== null) {
+          supersededPatchErrors.push(slot);
+        }
       }
     }
   }

@@ -10,8 +10,8 @@
  * token-like path segments and query values are scrubbed from echoed bodies.
  */
 
-import { DEFAULT_WEBHOOK_MAX_RETRIES, WEBHOOK_FORMATS } from '../internal/defaults.mjs';
 import { formatOrcaInboundPayload } from './orca-inbound.mjs';
+import { DEFAULT_WEBHOOK_MAX_RETRIES, WEBHOOK_FORMATS } from '../internal/defaults.mjs';
 import { readPackageVersion } from '../pkg-meta.mjs';
 import { sanitizeError } from '../error-redact.mjs';
 import { normalizeContextHint } from '../context-hint.mjs';

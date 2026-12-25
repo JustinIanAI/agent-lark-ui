@@ -11,7 +11,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const ENV_EXAMPLE_PATH = path.join(REPO_ROOT, '.env.example');
 const CONFIG_SRC_PATH = path.join(REPO_ROOT, 'src', 'config.mjs');
 const REPLY_DELIVERY_SRC_PATH = path.join(REPO_ROOT, 'src', 'reply-delivery.mjs');
-const DECISION_SEND_CLI_SRC_PATH = path.join(REPO_ROOT, 'src', 'decision-send-cli.mjs');
+const DECISION_SEND_CLI_ARGS_SRC_PATH = path.join(REPO_ROOT, 'src', 'decision-send-cli-args.mjs');
 const PROTOCOL_DOC_PATH = path.join(REPO_ROOT, 'docs', 'protocol.md');
 
 /**
@@ -77,8 +77,8 @@ test('parity: .env.example covers every active env variable parsed by src/config
   assert.deepEqual(missing, [], `.env.example is missing active env variable(s): ${missing.join(', ')}`);
 });
 
-test('parity: DECISION_SEND_USAGE documents every DECISION_VALUE_FLAGS and DECISION_BOOLEAN_FLAGS entry in src/decision-send-cli.mjs', () => {
-  const cliSrc = fs.readFileSync(DECISION_SEND_CLI_SRC_PATH, 'utf8');
+test('parity: DECISION_SEND_USAGE documents every DECISION_VALUE_FLAGS and DECISION_BOOLEAN_FLAGS entry in src/decision-send-cli-args.mjs', () => {
+  const cliSrc = fs.readFileSync(DECISION_SEND_CLI_ARGS_SRC_PATH, 'utf8');
   const valueFlags = extractFlagTableKeys(cliSrc, 'DECISION_VALUE_FLAGS');
   const booleanFlags = extractFlagTableKeys(cliSrc, 'DECISION_BOOLEAN_FLAGS');
 

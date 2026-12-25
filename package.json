@@ -29,6 +29,10 @@
   "engines": {
     "node": ">=22.0.0"
   },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "exports": {
     ".": "./src/index.mjs",
     "./adapters/orca-inbound": "./src/adapters/orca-inbound.mjs"

@@ -359,6 +359,48 @@ test('pack manifest rules fail closed with stable PACK_*/TARBALL_* codes', () =>
   assert.ok(codesFor(runGuard({ root: fixtureRoot, packJson: duplicated })).includes('PACK_MANIFEST_INVALID'));
 });
 
+test('publishConfig requires exact { access: "public", provenance: true } and rejects drift', () => {
+  withPackage((pkg) => {
+    pkg.publishConfig = { access: 'public', provenance: true };
+  }, () => {
+    const result = runGuard({ root: fixtureRoot, packJson: clonePack() });
+    assert.equal(result.ok, true, JSON.stringify(result.findings));
+  });
+
+  const invalidConfigs = [
+    (pkg) => { delete pkg.publishConfig; },
+    (pkg) => { pkg.publishConfig = null; },
+    (pkg) => { pkg.publishConfig = []; },
+    (pkg) => { pkg.publishConfig = { access: 'public' }; },
+    (pkg) => { pkg.publishConfig = { provenance: true }; },
+    (pkg) => { pkg.publishConfig = { access: 'restricted', provenance: true }; },
+    (pkg) => { pkg.publishConfig = { access: 'public', provenance: false }; },
+    (pkg) => { pkg.publishConfig = { access: 'public', provenance: 'true' }; },
+    (pkg) => { pkg.publishConfig = { access: 'public', provenance: true, tag: 'next' }; },
+    (pkg) => { pkg.publishConfig = { access: 'public', provenance: true, registry: 'https://example.invalid/' }; },
+  ];
+
+  for (const mutate of invalidConfigs) {
+    withPackage(mutate, () => {
+      const result = runGuard({ root: fixtureRoot, packJson: clonePack() });
+      assert.ok(
+        codesFor(result).includes('MF_FIELD_INVALID'),
+        `invalid publishConfig was not rejected: ${JSON.stringify(result.findings)}`,
+      );
+      assert.ok(
+        result.findings.some((finding) => finding.code === 'MF_FIELD_INVALID' && finding.path === 'publishConfig'),
+        `expected MF_FIELD_INVALID on publishConfig: ${JSON.stringify(result.findings)}`,
+      );
+    });
+  }
+
+  const withWorkflow = clonePack();
+  withWorkflow[0].files.push({ path: '.github/workflows/release.yml', size: 1, mode: 420 });
+  withWorkflow[0].entryCount = withWorkflow[0].files.length;
+  const workflowResult = runGuard({ root: fixtureRoot, packJson: withWorkflow });
+  assert.ok(codesFor(workflowResult).includes('PACK_FORBIDDEN_ENTRY'));
+});
+
 test('content rules detect secrets, env placeholders, and packed package drift', () => {
   withFile('README.md', `${fs.readFileSync(path.join(fixtureRoot, 'README.md'), 'utf8')}\ntoken ${'cli_' + '0123456789abcdef'}\n`, () => {
     const result = runGuard({ root: fixtureRoot, packJson: clonePack() });

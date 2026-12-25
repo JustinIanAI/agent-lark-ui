@@ -1,0 +1,251 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional semver tag (e.g. v1.1.0) for dry-run verification; defaults to v<package.json version>'
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-and-pack:
+    name: Verify and pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      tarball: ${{ steps.meta.outputs.tarball }}
+      artifact_name: ${{ steps.meta.outputs.artifact_name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Validate release tag and package version
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          PKG_VERSION="$(node -p "JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version")"
+          if [ "${EVENT_NAME}" = "push" ]; then
+            TAG="${REF_NAME}"
+          elif [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="v${PKG_VERSION}"
+          fi
+
+          if ! [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Release tag '${TAG}' is not a valid semver tag (expected vX.Y.Z)."
+            exit 1
+          fi
+
+          EXPECTED_TAG="v${PKG_VERSION}"
+          if [ "${TAG}" != "${EXPECTED_TAG}" ]; then
+            echo "::error::Tag '${TAG}' does not match package.json version '${PKG_VERSION}' (expected '${EXPECTED_TAG}')."
+            exit 1
+          fi
+
+          NOTES_FILE="docs/releases/${TAG}.md"
+          if [ ! -f "${NOTES_FILE}" ]; then
+            echo "::error::Release notes file '${NOTES_FILE}' does not exist."
+            exit 1
+          fi
+
+          TARBALL="agent-lark-ui-${PKG_VERSION}.tgz"
+          ARTIFACT_NAME="release-${TAG}-${RUN_ID}"
+
+          {
+            echo "tag=${TAG}"
+            echo "version=${PKG_VERSION}"
+            echo "tarball=${TARBALL}"
+            echo "artifact_name=${ARTIFACT_NAME}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Run typecheck
+        run: npm run typecheck
+
+      - name: Run lint
+        run: npm run lint
+
+      - name: Run build
+        run: npm run build
+
+      - name: Run test suite
+        run: npm test
+
+      - name: Pack tarball and generate SHA256SUMS.txt
+        env:
+          TARBALL: ${{ steps.meta.outputs.tarball }}
+        run: |
+          set -euo pipefail
+          rm -rf dist-release
+          mkdir -p dist-release
+          npm pack --pack-destination dist-release
+
+          if [ ! -f "dist-release/${TARBALL}" ]; then
+            echo "::error::Expected packed tarball dist-release/${TARBALL} was not created."
+            exit 1
+          fi
+
+          if tar -tzf "dist-release/${TARBALL}" | grep -Eq '^package/(\.github/|test/|scripts/|docs/releases/v1\.0\.0\.md$|docs/releases/v1\.1\.0\.md$)'; then
+            echo "::error::Forbidden files detected inside packed tarball dist-release/${TARBALL}."
+            tar -tzf "dist-release/${TARBALL}" | grep -E '^package/(\.github/|test/|scripts/|docs/releases/v1\.0\.0\.md$|docs/releases/v1\.1\.0\.md$)'
+            exit 1
+          fi
+
+          (
+            cd dist-release
+            sha256sum "${TARBALL}" > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.artifact_name }}
+          path: |
+            dist-release/${{ steps.meta.outputs.tarball }}
+            dist-release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  attest:
+    name: Attest build provenance
+    needs: verify-and-pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.verify-and-pack.outputs.artifact_name }}
+          path: dist-release
+
+      - name: Verify tarball checksum
+        run: |
+          set -euo pipefail
+          cd dist-release
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Generate build provenance attestation
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist-release/${{ needs.verify-and-pack.outputs.tarball }}
+
+  publish-npm:
+    name: Publish to npm
+    needs:
+      - verify-and-pack
+      - attest
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.verify-and-pack.outputs.artifact_name }}
+          path: dist-release
+
+      - name: Verify tarball checksum
+        run: |
+          set -euo pipefail
+          cd dist-release
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Publish tarball to npm with provenance
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TARBALL: ${{ needs.verify-and-pack.outputs.tarball }}
+        run: |
+          set -euo pipefail
+          npm publish "dist-release/${TARBALL}" --provenance --access public
+
+  github-release:
+    name: Publish GitHub Release
+    needs:
+      - verify-and-pack
+      - publish-npm
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.verify-and-pack.outputs.artifact_name }}
+          path: dist-release
+
+      - name: Verify tarball checksum
+        run: |
+          set -euo pipefail
+          cd dist-release
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Create or update GitHub Release with assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.verify-and-pack.outputs.tag }}
+          TARBALL: ${{ needs.verify-and-pack.outputs.tarball }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE="docs/releases/${TAG}.md"
+          if [ ! -f "${NOTES_FILE}" ]; then
+            echo "::error::Release notes file '${NOTES_FILE}' not found."
+            exit 1
+          fi
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" --title "${TAG}" --notes-file "${NOTES_FILE}"
+            gh release upload "${TAG}" "dist-release/${TARBALL}" "dist-release/SHA256SUMS.txt" --clobber
+          else
+            gh release create "${TAG}" "dist-release/${TARBALL}" "dist-release/SHA256SUMS.txt" \
+              --title "${TAG}" \
+              --notes-file "${NOTES_FILE}" \
+              --verify-tag
+          fi

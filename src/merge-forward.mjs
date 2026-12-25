@@ -168,7 +168,9 @@ function fallbackText(reason) {
 function withDeadline(promise, ms) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      reject(new Error(`im.message.get timed out after ${ms}ms`));
+      const error = new Error(`im.message.get timed out after ${ms}ms`);
+      error.code = 'MERGE_FORWARD_TIMEOUT';
+      reject(error);
     }, ms);
     promise.then(
       (value) => {
@@ -277,7 +279,8 @@ export async function expandMergeForward({
   const concurrencyLimit = Number.isFinite(maxConcurrency)
     ? Math.max(1, Math.floor(maxConcurrency))
     : DEFAULT_MERGE_FORWARD_MAX_CONCURRENCY;
-  const isExpired = () => Date.now() - startedAt >= timeoutMs;
+  let budgetExpired = false;
+  const isExpired = () => budgetExpired || Date.now() - startedAt >= timeoutMs;
 
   const mergeChildResponse = (nodeId, childResponse) => {
     if (!isApiSuccess(childResponse)) return;
@@ -336,7 +339,11 @@ export async function expandMergeForward({
               Promise.resolve(getMessage(nodeId)),
               remainingMs(),
             );
-          } catch {
+          } catch (error) {
+            if (error?.code === 'MERGE_FORWARD_TIMEOUT') {
+              budgetExpired = true;
+              break;
+            }
             continue; // a failing nested container is skipped, never fatal
           }
           mergeChildResponse(nodeId, childResponse);

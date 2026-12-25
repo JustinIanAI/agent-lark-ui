@@ -1327,8 +1327,7 @@ test('C10 harness skips absent optional fs APIs without synthetic GATE_HOST_ACCE
   assert.match(c10Source, /typeof fs\.lchmod === 'function'/);
   assert.match(c10Source, /typeof fs\.lchown === 'function'/);
   assert.match(c10Source, /typeof fs\.lutimes === 'function'/);
-  assert.match(c10Source, /typeof fsp\.lchmod !== 'function'/);
-  assert.match(c10Source, /typeof fsp\.lchown !== 'function'/);
+  assert.match(c10Source, /typeof fsp\[name\] !== 'function'/);
   assert.equal(
     /Object\.assign\(\s*new Error\([^)]*\)\s*,\s*\{\s*code:\s*'GATE_HOST_ACCESS_BLOCKED'/.test(c10Source),
     false,
@@ -1399,3 +1398,4 @@ test('installTarball writes a private sandbox manifest and passes strict npm ls 
     sandbox.cleanup();
   }
 });
+

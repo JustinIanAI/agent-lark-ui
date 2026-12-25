@@ -7,6 +7,7 @@ import {
   DEFAULT_ORPHAN_TMP_MAX_AGE_MS,
   ensurePrivateDir,
   groupRevisionFiles,
+  mapBoundedAsync,
   publishCasFile,
   readDirSafe,
   readDirSafeAsync,
@@ -714,4 +715,33 @@ test('readHardenedTextAsync reads multi-chunk UTF-8, returns null on ENOENT, and
     }),
     { text: null, quarantined: true },
   );
+});
+
+test('mapBoundedAsync bounds concurrency and yields between batches', async () => {
+  const items = Array.from({ length: 20 }, (_, i) => i);
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let immediateRan = false;
+  const results = await mapBoundedAsync(
+    items,
+    async (value) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      if (value === 0) {
+        setImmediate(() => {
+          immediateRan = true;
+        });
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+      inFlight -= 1;
+      return value * 2;
+    },
+    { concurrency: 4 },
+  );
+  assert.deepEqual(
+    results,
+    items.map((x) => x * 2),
+  );
+  assert.ok(maxInFlight <= 4, `expected maxInFlight <= 4, got ${maxInFlight}`);
+  assert.equal(immediateRan, true);
 });

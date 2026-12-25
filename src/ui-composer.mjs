@@ -14,10 +14,8 @@
 
 import { MAX_BLOCKS, MAX_BLOCK_MARKDOWN, validateBlocks } from './blocks.mjs';
 import { FEISHU_CARD_V2_PROFILE } from './im-capability.mjs';
-import { MIN_CHUNK_LIMIT } from './templates/markdown-chunk.mjs';
-import { composeCoreBlocks } from './templates/pr-review-composer.mjs';
 
-export { MIN_CHUNK_LIMIT };
+export const MIN_CHUNK_LIMIT = 16;
 export const LAYOUT_HINTS = Object.freeze(['compact', 'executive', 'detailed']);
 export const COMPOSER_ADAPTER_MAX_NAME_LENGTH = 64;
 export const COMPOSER_DEFAULT_TIMEOUT_MS = 250;
@@ -235,21 +233,28 @@ function adapterOutputIsValid(blocks, profile) {
 }
 
 /**
- * Synchronous core-only entry: deterministic rule-table composition with ZERO
- * warnings. Used by the synchronous template registry (pr-review compile).
+ * Synchronous deterministic surface composition using an injected core block
+ * builder. Validates `layoutHint`, caps blocks at `MAX_BLOCKS`, filters by
+ * `profile.allowed_block_types`, and returns zero warnings.
  *
- * @param {object} input template-prepared evidence (the `prepared` shape)
- * @param {{profile?: object, layoutHint?: string}} [options]
+ * @param {object} input template-prepared evidence
+ * @param {{profile?: object, layoutHint?: string, buildCoreBlocks: (input: object, layoutHint: string, profile: object) => object[]}} options
  * @returns {{blocks: object[], warnings: object[], source: 'core'}}
- * @throws {ComposerError} INVALID_LAYOUT_HINT
+ * @throws {ComposerError} INVALID_LAYOUT_HINT / INVALID_CORE_BUILDER
  */
-export function composeDecisionSurfaceSync(input, { profile = undefined, layoutHint = 'detailed' } = {}) {
+export function composeSurfaceSync(
+  input,
+  { profile = undefined, layoutHint = 'detailed', buildCoreBlocks } = /** @type {any} */ ({}),
+) {
   const hint = validateLayoutHint(layoutHint);
+  if (typeof buildCoreBlocks !== 'function') {
+    throw new ComposerError('INVALID_CORE_BUILDER', 'buildCoreBlocks must be a function');
+  }
   const resolvedProfile = profile === undefined ? FEISHU_CARD_V2_PROFILE : profile;
   return {
     blocks: filterBlocksByAllowlist(
       capBlocksAtSchemaLimit(
-        composeCoreBlocks(input, hint, resolvedProfile),
+        buildCoreBlocks(input, hint, resolvedProfile),
         Math.min(resolvedProfile.max_block_markdown, MAX_BLOCK_MARKDOWN),
       ),
       resolvedProfile,
@@ -384,32 +389,41 @@ export async function composeBlockSurface(
 }
 
 /**
- * Compose a decision surface. Thin compatibility facade delegating `pr-review`
- * core block building to `src/templates/pr-review-composer.mjs`.
+ * Async deterministic surface composition with an injected core block builder
+ * and optional ComposerAdapter (timeout race + allowlist validation + lossless
+ * fallback to deterministic core).
  *
- * @param {object} input template-prepared evidence (the `prepared` shape)
- * @param {{profile?: object, layoutHint?: string, adapter?: object|string|null, timeoutMs?: number|null}} [options]
+ * @param {object} input template-prepared evidence
+ * @param {{
+ *   profile?: object,
+ *   layoutHint?: string,
+ *   adapter?: object|string|null,
+ *   timeoutMs?: number|null,
+ *   buildCoreBlocks: (input: object, layoutHint: string, profile: object) => object[],
+ * }} options
  * @returns {Promise<{blocks: object[], warnings: object[], source: 'core'|'adapter', adapter_name?: string}>}
- * @throws {ComposerError} INVALID_LAYOUT_HINT / INVALID_COMPOSER_ADAPTER
+ * @throws {ComposerError} INVALID_LAYOUT_HINT / INVALID_CORE_BUILDER
  */
-export async function composeDecisionSurface(
+export async function composeSurface(
   input,
   {
     profile = FEISHU_CARD_V2_PROFILE,
     layoutHint = 'detailed',
     adapter = null,
     timeoutMs = COMPOSER_DEFAULT_TIMEOUT_MS,
-  } = {},
+    buildCoreBlocks,
+  } = /** @type {any} */ ({}),
 ) {
   const hint = validateLayoutHint(layoutHint);
   const resolvedProfile = profile === undefined ? FEISHU_CARD_V2_PROFILE : profile;
   const resolvedAdapter = resolveAdapter(adapter);
   if (resolvedAdapter === null) {
-    return composeDecisionSurfaceSync(input, { profile: resolvedProfile, layoutHint: hint });
+    return composeSurfaceSync(input, { profile: resolvedProfile, layoutHint: hint, buildCoreBlocks });
   }
-  const core = composeDecisionSurfaceSync(input, {
+  const core = composeSurfaceSync(input, {
     profile: resolvedProfile,
     layoutHint: hint,
+    buildCoreBlocks,
   }).blocks;
   return runComposerAdapter(resolvedAdapter, input, core, resolvedProfile, timeoutMs);
 }

@@ -91,9 +91,32 @@ const FORBIDDEN_EDGES = [
       'src/config.mjs must import shared defaults from src/internal/defaults.mjs, not adapter, media, or SDK modules',
   },
   {
+    from: (rel) =>
+      rel === 'src/ui-composer.mjs' ||
+      rel === 'src/blocks.mjs' ||
+      rel === 'src/review-blocks.mjs' ||
+      rel === 'src/blocks-guarded.mjs',
+    to: (rel) => rel.startsWith('src/templates/'),
+    reason: 'Card rendering primitives (src/ui-composer.mjs, src/blocks.mjs) must not import from src/templates/*',
+  },
+  {
     from: (rel) => rel.startsWith('src/internal/'),
     to: (rel) => rel.startsWith('src/'),
     reason: 'src/internal/* modules must remain zero-dependency leaves with no internal src/ imports',
+  },
+  {
+    from: (rel) => rel === 'src/audit/metrics.mjs',
+    to: () => true,
+    reason: 'src/audit/metrics.mjs must remain a zero-dependency pure module',
+  },
+  {
+    from: (rel) => rel === 'src/audit/policy.mjs',
+    to: (rel) =>
+      rel === 'src/audit-metrics.mjs' ||
+      rel === 'src/audit/reconcile.mjs' ||
+      rel === 'src/audit/rotation.mjs' ||
+      rel === 'src/audit/storage.mjs',
+    reason: 'src/audit/policy.mjs must remain a one-way leaf within the audit domain',
   },
 ];
 

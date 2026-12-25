@@ -2,20 +2,50 @@
  * Safe semantic block IR for `agent-lark-ui`.
  *
  * A small, fail-closed set of UI blocks that templates (built-in or external)
- * compile into Card 2.0 elements. Only seven block types are accepted; every
- * other type, unknown field, invalid nested block, control character or
- * over-deep nesting is rejected. Rendering never emits raw HTML or scripts —
- * output consists solely of allowlisted Card 2.0 elements.
+ * compile into Card 2.0 elements. Only the twelve allowlisted block types in
+ * `BLOCK_TYPES` are accepted; every other type, unknown field, invalid nested
+ * block, control character or over-deep nesting is rejected. Rendering never
+ * emits raw HTML or scripts — output consists solely of allowlisted Card 2.0
+ * elements.
  */
 
+import { applyGuardedCardPipeline } from './blocks-guarded.mjs';
 import { buildImageElement, measureVisualWidth, renderDecisionControls } from './hitl-card.mjs';
-import { measureCardBudget } from './card-budget.mjs';
 import { validateDecisionRequest } from './hitl-protocol.mjs';
-import { renderTableElements, resolveTableLayoutMode, validateTableSpec } from './table-card.mjs';
-import { normalizeMarkdownForCard, substituteFoldedMarkdown } from './markdown-normalize.mjs';
 import { FEISHU_CARD_V2_PROFILE } from './im-capability.mjs';
-import { degradeCardBudget } from './card-budget.mjs';
-import { checkString, deepFreeze, isHttpUrl, isPlainObject, issue } from './internal/utils.mjs';
+import { BlocksValidationError } from './internal/blocks-error.mjs';
+import { checkString, deepFreeze, isPlainObject, issue } from './internal/utils.mjs';
+import {
+  MATRIX_CATEGORY_MAX,
+  REVIEW_BUG_MATRIX_MAX_CATEGORIES,
+  REVIEW_LINK_LABEL_MAX,
+  REVIEW_LINK_URL_MAX,
+  REVIEW_ROUNDS_MAX,
+  REVIEW_ROUND_COUNT_MAX,
+  REVIEW_ROUND_MAX,
+  REVIEW_ROUND_VERDICTS,
+  aggregateReviewRounds,
+  renderReviewBugMatrix,
+  renderReviewRoundMatrix,
+  validateReviewBugMatrixBlock,
+  validateReviewLinksInto,
+  validateReviewRoundRecords,
+} from './review-blocks.mjs';
+import { renderTableElements, validateTableSpec } from './table-card.mjs';
+
+export {
+  BlocksValidationError,
+  MATRIX_CATEGORY_MAX,
+  REVIEW_BUG_MATRIX_MAX_CATEGORIES,
+  REVIEW_LINK_LABEL_MAX,
+  REVIEW_LINK_URL_MAX,
+  REVIEW_ROUNDS_MAX,
+  REVIEW_ROUND_COUNT_MAX,
+  REVIEW_ROUND_MAX,
+  REVIEW_ROUND_VERDICTS,
+  aggregateReviewRounds,
+  renderReviewRoundMatrix,
+};
 
 export const BLOCK_TYPES = Object.freeze([
   'summary',
@@ -46,15 +76,6 @@ export const CHECKLIST_STATES = Object.freeze(['pass', 'fail', 'warn', 'pending'
 
 export const DIFF_SUMMARY_MAX_KEY_FILES = 20;
 export const DIFF_SUMMARY_KEY_FILE_MAX = 200;
-
-export const REVIEW_BUG_MATRIX_MAX_CATEGORIES = 12;
-export const MATRIX_CATEGORY_MAX = 200;
-export const REVIEW_LINK_LABEL_MAX = 200;
-export const REVIEW_LINK_URL_MAX = 2000;
-export const REVIEW_ROUNDS_MAX = 4;
-export const REVIEW_ROUND_MAX = 999;
-export const REVIEW_ROUND_COUNT_MAX = 1_000_000;
-export const REVIEW_ROUND_VERDICTS = Object.freeze(['approved', 'changes_requested', 'commented', 'pending']);
 
 export const CALLOUT_TONES = Object.freeze(['info', 'warning', 'danger', 'success']);
 
@@ -89,33 +110,6 @@ const CALLOUT_ICONS = Object.freeze({
   success: '✅',
 });
 
-export class BlocksValidationError extends Error {
-  /**
-   * @param {{code: string, path: string, message: string}[]} errors
-   */
-  constructor(errors) {
-    super(`blocks validation failed: ${errors.map((entry) => `${entry.code}@${entry.path}`).join(', ')}`);
-    this.name = 'BlocksValidationError';
-    this.errors = errors;
-  }
-}
-
-/**
- * R3 P1-3: a safe default header/config envelope reserved for callers that
- * add a real header AFTER the guarded render (external-template.mjs). It is
- * deliberately non-trivial (~150–250 bytes) so the degrade ladder reserves
- * the same envelope bytes a real header would cost.
- */
-function defaultHeaderEnvelope() {
-  return {
-    title: {
-      tag: 'plain_text',
-      content: 'Template card',
-    },
-    template: 'blue',
-  };
-}
-
 function validateUnknownFields(errors, object, allowed, path) {
   for (const key of Object.keys(object)) {
     if (!allowed.includes(key)) {
@@ -129,295 +123,6 @@ function validateImageKey(errors, value, path) {
   if (valid && (!IMAGE_KEY_RE.test(value) || value.includes('..'))) {
     errors.push(issue('INVALID_IMAGE_KEY', path, 'must start with "img_" and contain only [A-Za-z0-9._-] (no "..")'));
   }
-}
-
-/**
- * Strict shared validation for `review_rounds[]` records (REQ-W35-001).
- * Returns true when the array is structurally valid and satisfies the
- * cumulative resolved <= cumulative discovered prefix invariant.
- */
-function validateReviewRoundRecords(value, path, errors) {
-  if (!Array.isArray(value)) {
-    errors.push(issue('INVALID_TYPE', path, 'must be an array of review round records'));
-    return false;
-  }
-  if (value.length < 1 || value.length > REVIEW_ROUNDS_MAX) {
-    errors.push(issue('INVALID_LENGTH', path, `must contain between 1 and ${REVIEW_ROUNDS_MAX} review round records`));
-    return false;
-  }
-  const before = errors.length;
-  const requiredKeys = ['round', 'verdict', 'p0', 'p1', 'p2', 'resolved', 'url'];
-  const seenRounds = new Set();
-  const structurallyValid = [];
-  for (let index = 0; index < value.length; index += 1) {
-    const recordPath = `${path}[${index}]`;
-    if (!Object.hasOwn(value, index)) {
-      errors.push(issue('INVALID_TYPE', recordPath, 'sparse array holes are not allowed'));
-      continue;
-    }
-    const record = value[index];
-    if (!isPlainObject(record, { allowNullPrototype: false })) {
-      errors.push(issue('INVALID_TYPE', recordPath, 'must be a plain object'));
-      continue;
-    }
-    for (const key of Object.keys(record)) {
-      if (!requiredKeys.includes(key)) {
-        errors.push(issue('UNKNOWN_FIELD', `${recordPath}.${key}`, 'is not part of a review round record'));
-      }
-    }
-    let recordOk = true;
-    for (const key of requiredKeys) {
-      if (!Object.hasOwn(record, key)) {
-        errors.push(issue('INVALID_LENGTH', `${recordPath}.${key}`, 'is required'));
-        recordOk = false;
-      }
-    }
-    let roundValue = null;
-    if (Object.hasOwn(record, 'round')) {
-      if (typeof record.round !== 'number' || !Number.isInteger(record.round)) {
-        errors.push(issue('INVALID_TYPE', `${recordPath}.round`, 'must be an integer'));
-        recordOk = false;
-      } else if (record.round < 1 || record.round > REVIEW_ROUND_MAX) {
-        errors.push(issue('INVALID_COUNT', `${recordPath}.round`, `must be between 1 and ${REVIEW_ROUND_MAX}`));
-        recordOk = false;
-      } else if (seenRounds.has(record.round)) {
-        errors.push(issue('DUPLICATE_ROUND', `${recordPath}.round`, `duplicate round ${record.round}`));
-        recordOk = false;
-      } else {
-        seenRounds.add(record.round);
-        roundValue = record.round;
-      }
-    }
-    if (Object.hasOwn(record, 'verdict')) {
-      if (typeof record.verdict !== 'string') {
-        errors.push(issue('INVALID_TYPE', `${recordPath}.verdict`, 'must be a string'));
-        recordOk = false;
-      } else if (!REVIEW_ROUND_VERDICTS.includes(record.verdict)) {
-        errors.push(
-          issue('INVALID_VERDICT', `${recordPath}.verdict`, `must be one of ${REVIEW_ROUND_VERDICTS.join(', ')}`),
-        );
-        recordOk = false;
-      }
-    }
-    for (const key of ['p0', 'p1', 'p2']) {
-      if (!Object.hasOwn(record, key)) continue;
-      const count = record[key];
-      if (typeof count !== 'number' || !Number.isInteger(count)) {
-        errors.push(issue('INVALID_TYPE', `${recordPath}.${key}`, 'must be an integer'));
-        recordOk = false;
-      } else if (count < 0 || count > REVIEW_ROUND_COUNT_MAX) {
-        errors.push(issue('INVALID_COUNT', `${recordPath}.${key}`, `must be between 0 and ${REVIEW_ROUND_COUNT_MAX}`));
-        recordOk = false;
-      }
-    }
-    if (Object.hasOwn(record, 'resolved')) {
-      const resolved = record.resolved;
-      if (!isPlainObject(resolved, { allowNullPrototype: false })) {
-        errors.push(issue('INVALID_TYPE', `${recordPath}.resolved`, 'must be an object { p0, p1, p2 }'));
-        recordOk = false;
-      } else {
-        for (const key of Object.keys(resolved)) {
-          if (!['p0', 'p1', 'p2'].includes(key)) {
-            errors.push(issue('UNKNOWN_FIELD', `${recordPath}.resolved.${key}`, 'is not part of resolved counts'));
-          }
-        }
-        for (const key of ['p0', 'p1', 'p2']) {
-          if (!Object.hasOwn(resolved, key)) {
-            errors.push(issue('INVALID_LENGTH', `${recordPath}.resolved.${key}`, 'is required'));
-            recordOk = false;
-            continue;
-          }
-          const count = resolved[key];
-          if (typeof count !== 'number' || !Number.isInteger(count)) {
-            errors.push(issue('INVALID_TYPE', `${recordPath}.resolved.${key}`, 'must be an integer'));
-            recordOk = false;
-          } else if (count < 0 || count > REVIEW_ROUND_COUNT_MAX) {
-            errors.push(
-              issue(
-                'INVALID_COUNT',
-                `${recordPath}.resolved.${key}`,
-                `must be between 0 and ${REVIEW_ROUND_COUNT_MAX}`,
-              ),
-            );
-            recordOk = false;
-          }
-        }
-      }
-    }
-    if (Object.hasOwn(record, 'url')) {
-      if (typeof record.url !== 'string') {
-        errors.push(issue('INVALID_TYPE', `${recordPath}.url`, 'must be a string'));
-        recordOk = false;
-      } else if (!isHttpUrl(record.url)) {
-        errors.push(issue('INVALID_URL', `${recordPath}.url`, 'must be an http(s) URL <= 2000 chars'));
-        recordOk = false;
-      }
-    }
-    if (recordOk && roundValue !== null) {
-      structurallyValid.push({ ...record, __path: recordPath });
-    }
-  }
-  if (errors.length !== before || structurallyValid.length !== value.length) return false;
-  /** @type {any[]} */
-  const sorted = [...structurallyValid].sort((a, b) => /** @type {any} */ (a).round - /** @type {any} */ (b).round);
-  const discovered = { p0: 0, p1: 0, p2: 0 };
-  const resolved = { p0: 0, p1: 0, p2: 0 };
-  for (const record of sorted) {
-    for (const severity of ['p0', 'p1', 'p2']) {
-      discovered[severity] += record[severity];
-      resolved[severity] += record.resolved[severity];
-      if (resolved[severity] > discovered[severity]) {
-        errors.push(
-          issue(
-            'RESOLVED_EXCEEDS_DISCOVERED',
-            record.__path,
-            `cumulative resolved ${severity} exceeds cumulative discovered at round ${record.round}`,
-          ),
-        );
-        return false;
-      }
-    }
-  }
-  return true;
-}
-
-function validateReviewLinksInto(errors, links, path) {
-  if (links === undefined) return;
-  if (!Array.isArray(links)) {
-    errors.push(issue('INVALID_TYPE', path, 'must be an array'));
-    return;
-  }
-  links.forEach((link, index) => {
-    const linkPath = `${path}[${index}]`;
-    if (!Object.hasOwn(links, index)) {
-      errors.push(issue('INVALID_TYPE', linkPath, 'sparse array holes are not allowed'));
-      return;
-    }
-    if (!isPlainObject(link, { allowNullPrototype: false })) {
-      errors.push(issue('INVALID_TYPE', linkPath, 'must be a plain object'));
-      return;
-    }
-    for (const key of Object.keys(link)) {
-      if (!['label', 'url'].includes(key)) {
-        errors.push(issue('UNKNOWN_FIELD', `${linkPath}.${key}`, 'is not part of a review link'));
-      }
-    }
-    checkString(errors, link.label, `${linkPath}.label`, { max: REVIEW_LINK_LABEL_MAX });
-    checkString(errors, link.url, `${linkPath}.url`, { max: REVIEW_LINK_URL_MAX });
-  });
-}
-
-/**
- * Deterministic `review_rounds[]` aggregator (REQ-W35-002). Sorts rounds
- * ascending by `round`, computes per-round discovered/resolved rows, cumulative
- * totals, and the terminal remaining row. Throws BlocksValidationError with
- * code RESOLVED_EXCEEDS_DISCOVERED when any ascending prefix resolves more
- * defects than cumulative discovered for a severity.
- *
- * @param {object[]} rounds validated review round records
- * @returns {object} aggregation result with summaryText
- */
-export function aggregateReviewRounds(rounds) {
-  const sorted = [...rounds].sort((a, b) => a.round - b.round);
-  const cumulativeD = { p0: 0, p1: 0, p2: 0 };
-  const cumulativeR = { p0: 0, p1: 0, p2: 0 };
-  const rows = [];
-  const normalizedRounds = [];
-  for (const record of sorted) {
-    const nextD = {
-      p0: cumulativeD.p0 + record.p0,
-      p1: cumulativeD.p1 + record.p1,
-      p2: cumulativeD.p2 + record.p2,
-    };
-    const nextR = {
-      p0: cumulativeR.p0 + record.resolved.p0,
-      p1: cumulativeR.p1 + record.resolved.p1,
-      p2: cumulativeR.p2 + record.resolved.p2,
-    };
-    for (const severity of ['p0', 'p1', 'p2']) {
-      if (nextR[severity] > nextD[severity]) {
-        const error = new BlocksValidationError([
-          issue(
-            'RESOLVED_EXCEEDS_DISCOVERED',
-            `$.rounds[round=${record.round}]`,
-            `cumulative resolved ${severity} exceeds cumulative discovered at round ${record.round}`,
-          ),
-        ]);
-        /** @type {any} */ (error).code = 'RESOLVED_EXCEEDS_DISCOVERED';
-        throw error;
-      }
-    }
-    const discoveredRow = {
-      category: `第 ${record.round} 轮发现`,
-      p0: record.p0,
-      p1: record.p1,
-      p2: record.p2,
-      total: record.p0 + record.p1 + record.p2,
-    };
-    const resolvedRow = {
-      category: `第 ${record.round} 轮已解决`,
-      p0: record.resolved.p0,
-      p1: record.resolved.p1,
-      p2: record.resolved.p2,
-      total: record.resolved.p0 + record.resolved.p1 + record.resolved.p2,
-    };
-    rows.push(discoveredRow, resolvedRow);
-    normalizedRounds.push({
-      round: record.round,
-      verdict: record.verdict,
-      url: record.url,
-      discovered: {
-        p0: record.p0,
-        p1: record.p1,
-        p2: record.p2,
-        total: discoveredRow.total,
-      },
-      resolved: {
-        p0: record.resolved.p0,
-        p1: record.resolved.p1,
-        p2: record.resolved.p2,
-        total: resolvedRow.total,
-      },
-    });
-    Object.assign(cumulativeD, nextD);
-    Object.assign(cumulativeR, nextR);
-  }
-  const remaining = {
-    p0: cumulativeD.p0 - cumulativeR.p0,
-    p1: cumulativeD.p1 - cumulativeR.p1,
-    p2: cumulativeD.p2 - cumulativeR.p2,
-  };
-  remaining.total = remaining.p0 + remaining.p1 + remaining.p2;
-  rows.push({
-    category: '最终剩余',
-    p0: remaining.p0,
-    p1: remaining.p1,
-    p2: remaining.p2,
-    total: remaining.total,
-  });
-  const cumulativeDiscovered = {
-    ...cumulativeD,
-    total: cumulativeD.p0 + cumulativeD.p1 + cumulativeD.p2,
-  };
-  const cumulativeResolved = {
-    ...cumulativeR,
-    total: cumulativeR.p0 + cumulativeR.p1 + cumulativeR.p2,
-  };
-  const roundCount = normalizedRounds.length;
-  const summaryText =
-    `**评审轮次汇总**：共 ${roundCount} 轮；` +
-    `累计发现 P0 ${cumulativeDiscovered.p0} / P1 ${cumulativeDiscovered.p1} / P2 ${cumulativeDiscovered.p2}（合计 ${cumulativeDiscovered.total}）；` +
-    `累计已解决 P0 ${cumulativeResolved.p0} / P1 ${cumulativeResolved.p1} / P2 ${cumulativeResolved.p2}（合计 ${cumulativeResolved.total}）；` +
-    `最终剩余 P0 ${remaining.p0} / P1 ${remaining.p1} / P2 ${remaining.p2}（合计 ${remaining.total}）。`;
-  return {
-    roundCount,
-    rounds: normalizedRounds,
-    cumulativeDiscovered,
-    cumulativeResolved,
-    remaining,
-    rows,
-    summaryText,
-  };
 }
 
 function validateBlock(errors, block, path, depth) {
@@ -653,64 +358,7 @@ function validateBlock(errors, block, path, depth) {
     }
 
     case 'review_bug_matrix': {
-      if (!Array.isArray(block.categories)) {
-        errors.push(issue('INVALID_TYPE', `${path}.categories`, 'must be an array'));
-        break;
-      }
-      if (block.categories.length > REVIEW_BUG_MATRIX_MAX_CATEGORIES) {
-        errors.push(
-          issue(
-            'INVALID_LENGTH',
-            `${path}.categories`,
-            `must contain at most ${REVIEW_BUG_MATRIX_MAX_CATEGORIES} categories`,
-          ),
-        );
-      }
-      block.categories.forEach((category, index) => {
-        const categoryPath = `${path}.categories[${index}]`;
-        if (!isPlainObject(category, { allowNullPrototype: false })) {
-          errors.push(issue('INVALID_TYPE', categoryPath, 'must be a plain object'));
-          return;
-        }
-        for (const key of Object.keys(category)) {
-          if (!['category', 'p0', 'p1', 'p2'].includes(key)) {
-            errors.push(issue('UNKNOWN_FIELD', `${categoryPath}.${key}`, 'is not part of a matrix category'));
-          }
-        }
-        checkString(errors, category.category, `${categoryPath}.category`, {
-          max: MATRIX_CATEGORY_MAX,
-        });
-        for (const key of ['p0', 'p1', 'p2']) {
-          const value = category[key];
-          if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
-            errors.push(issue('INVALID_CONTENT', `${categoryPath}.${key}`, 'must be a non-negative integer'));
-          }
-        }
-      });
-      if (block.review_links !== undefined) {
-        if (!Array.isArray(block.review_links)) {
-          errors.push(issue('INVALID_TYPE', `${path}.review_links`, 'must be an array'));
-        } else {
-          block.review_links.forEach((link, index) => {
-            const linkPath = `${path}.review_links[${index}]`;
-            if (!isPlainObject(link, { allowNullPrototype: false })) {
-              errors.push(issue('INVALID_TYPE', linkPath, 'must be a plain object'));
-              return;
-            }
-            for (const key of Object.keys(link)) {
-              if (!['label', 'url'].includes(key)) {
-                errors.push(issue('UNKNOWN_FIELD', `${linkPath}.${key}`, 'is not part of a review link'));
-              }
-            }
-            checkString(errors, link.label, `${linkPath}.label`, {
-              max: REVIEW_LINK_LABEL_MAX,
-            });
-            checkString(errors, link.url, `${linkPath}.url`, {
-              max: REVIEW_LINK_URL_MAX,
-            });
-          });
-        }
-      }
+      validateReviewBugMatrixBlock(block, path, errors);
       break;
     }
 
@@ -953,188 +601,6 @@ function renderBlock(block, depth, options = {}) {
   }
 }
 
-/**
- * R2 P2-4: fully escape a rejected link label so Feishu renders it as plain
- * text — bold/italic/underline markers and HTML angle brackets are neutralized.
- */
-function escapeRejectedLabel(text) {
-  return String(text ?? '')
-    .replace(/\*\*/g, '')
-    .replace(/(?<!\*)\*(?!\*)/g, '')
-    .replace(/(?<!_)_(?!_)/g, '')
-    .replace(/~~/g, '')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
-function renderReviewBugMatrix(
-  block,
-  profile = FEISHU_CARD_V2_PROFILE,
-  warnings = null,
-  tableCounter = null,
-  forceKvCards = false,
-) {
-  const categories = block.categories ?? [];
-  const totalColumn = {
-    name: 'total',
-    display_name: '合计',
-    data_type: 'number',
-  };
-  const columns = [
-    { name: 'category', display_name: '类别', data_type: 'text' },
-    { name: 'p0', display_name: 'P0', data_type: 'number' },
-    { name: 'p1', display_name: 'P1', data_type: 'number' },
-    { name: 'p2', display_name: 'P2', data_type: 'number' },
-    totalColumn,
-  ];
-  const rows = categories.map((category) => ({
-    category: category.category,
-    p0: category.p0,
-    p1: category.p1,
-    p2: category.p2,
-    total: category.p0 + category.p1 + category.p2,
-  }));
-  const totalRow = {
-    category: '合计',
-    p0: rows.reduce((sum, row) => sum + row.p0, 0),
-    p1: rows.reduce((sum, row) => sum + row.p1, 0),
-    p2: rows.reduce((sum, row) => sum + row.p2, 0),
-    total: rows.reduce((sum, row) => sum + row.total, 0),
-  };
-  rows.push(totalRow);
-
-  const tableSpec = {
-    columns,
-    rows,
-    page_size: 5,
-    row_height: 'low',
-  };
-  const tableIndex = tableCounter ? tableCounter.count++ : 0;
-  const elements = renderTableElements(tableSpec, {
-    profile,
-    warnings: warnings ?? undefined,
-    table_index: tableIndex,
-    force_kv_cards: forceKvCards,
-  });
-  if (block.review_links !== undefined && Array.isArray(block.review_links)) {
-    // P2-5: never silently drop a link label — unsafe URLs render label-only
-    // and push a structured warning instead of vanishing. R2 P2-4: rejected
-    // labels are fully escaped (bold/italic/underline markers + HTML).
-    const links = block.review_links
-      .map((link) => {
-        if (isHttpUrl(link.url)) return `- [${link.label}](${link.url})`;
-        if (Array.isArray(warnings)) {
-          warnings.push({
-            code: 'UNSAFE_REVIEW_LINK_REJECTED',
-            message: `Rejected unsafe review link URL "${String(link.url).slice(0, 64)}"`,
-            suggestion: 'Use an http:// or https:// URL in review_links.',
-          });
-        }
-        return `- ${escapeRejectedLabel(link.label)}`;
-      })
-      .join('\n');
-    if (links !== '') {
-      elements.push({
-        tag: 'markdown',
-        content: `**评审链接**\n${links}`,
-      });
-    }
-  }
-  return elements;
-}
-
-/**
- * Render the `review_round_matrix` safe semantic block (REQ-W35-003):
- * summary markdown + a five-column Card 2.0 table delegated to the existing
- * table renderer/layout resolver (never forcing `mode`) + review links.
- *
- * @param {object} block
- * @param {object} [profile]
- * @param {object[]|null} [warnings]
- * @returns {object[]} Card 2.0 elements
- */
-export function renderReviewRoundMatrix(
-  block,
-  profile = FEISHU_CARD_V2_PROFILE,
-  warnings = null,
-  tableCounter = null,
-  forceKvCards = false,
-) {
-  const aggregation = aggregateReviewRounds(block.rounds ?? []);
-  const activeProfile = profile === undefined || profile === null ? FEISHU_CARD_V2_PROFILE : profile;
-  const elements = [{ tag: 'markdown', content: aggregation.summaryText }];
-  const tableSpec = {
-    columns: [
-      { name: 'category', display_name: '缺陷类别', data_type: 'text' },
-      { name: 'p0', display_name: 'P0', data_type: 'number' },
-      { name: 'p1', display_name: 'P1', data_type: 'number' },
-      { name: 'p2', display_name: 'P2', data_type: 'number' },
-      { name: 'total', display_name: '合计', data_type: 'number' },
-    ],
-    rows: aggregation.rows,
-    page_size: aggregation.rows.length,
-    row_height: 'low',
-  };
-  const tableIndex = tableCounter ? tableCounter.count++ : 0;
-  const resolvedMode = resolveTableLayoutMode(tableSpec, activeProfile, {
-    table_index: tableIndex,
-  });
-  if (resolvedMode !== 'native_table' && Array.isArray(warnings)) {
-    warnings.push({
-      code: 'REVIEW_MATRIX_CELL_WIDTH_EXCEEDED',
-      message:
-        'Review round matrix cells exceed the active capability profile limits; rendered with the resolved fallback layout.',
-      suggestion: 'Enable native tables or raise table.hard_limits in the capability profile to keep the native table.',
-    });
-  }
-  elements.push(
-    ...renderTableElements(tableSpec, {
-      profile: activeProfile,
-      warnings: warnings ?? undefined,
-      table_index: tableIndex,
-      force_kv_cards: forceKvCards,
-    }),
-  );
-  const lines = [];
-  for (const round of aggregation.rounds) {
-    if (isHttpUrl(round.url)) {
-      lines.push(`- [R${round.round} · ${round.verdict}](${round.url})`);
-    } else {
-      if (Array.isArray(warnings)) {
-        warnings.push({
-          code: 'UNSAFE_REVIEW_LINK_REJECTED',
-          message: `Rejected unsafe review link URL "${String(round.url).slice(0, 64)}"`,
-          suggestion: 'Use an http:// or https:// URL in review_rounds[].url.',
-        });
-      }
-      lines.push(`- ${escapeRejectedLabel(`R${round.round} · ${round.verdict}`)}`);
-    }
-  }
-  if (Array.isArray(block.review_links)) {
-    for (const link of block.review_links) {
-      if (isHttpUrl(link.url)) {
-        lines.push(`- [${link.label}](${link.url})`);
-      } else {
-        if (Array.isArray(warnings)) {
-          warnings.push({
-            code: 'UNSAFE_REVIEW_LINK_REJECTED',
-            message: `Rejected unsafe review link URL "${String(link.url).slice(0, 64)}"`,
-            suggestion: 'Use an http:// or https:// URL in review_links.',
-          });
-        }
-        lines.push(`- ${escapeRejectedLabel(link.label)}`);
-      }
-    }
-  }
-  if (lines.length > 0) {
-    elements.push({
-      tag: 'markdown',
-      content: `**评审链接**\n${lines.join('\n')}`,
-    });
-  }
-  return elements;
-}
-
 function renderBlocks(blocks, depth, options = {}) {
   if (depth > MAX_BLOCK_DEPTH) {
     throw new BlocksValidationError([issue('MAX_DEPTH', '$', `block nesting exceeds max depth ${MAX_BLOCK_DEPTH}`)]);
@@ -1165,115 +631,6 @@ export function renderBlocksToElements(blocks, options = {}) {
 }
 
 /**
- * Interpolate declared {{field}} placeholders inside a structured external
- * block's string leaves (P2-7). Unknown placeholder names are left literal so
- * pre-existing templates keep compiling; declared names resolve to the
- * compiled input value (string_list values join with ", ").
- *
- * @param {object} raw raw structured block declaration
- * @param {Record<string, string|string[]>} values compiled field values
- * @param {Set<string>} fieldNames declared field names
- * @returns {object} deep-cloned block with placeholders interpolated
- */
-export function interpolateRawBlock(raw, values, fieldNames) {
-  const interpolateString = (text) =>
-    text.replace(/\{\{([a-z][a-z0-9_]{0,39})\}\}/g, (match, name) => {
-      if (!fieldNames.has(name)) return match;
-      const value = values[name];
-      if (typeof value === 'string') return value;
-      if (Array.isArray(value)) return value.join(', ');
-      return match;
-    });
-  const visit = (value) => {
-    if (typeof value === 'string') return interpolateString(value);
-    if (Array.isArray(value)) return value.map(visit);
-    if (value !== null && typeof value === 'object') {
-      const clone = {};
-      for (const key of Object.keys(value)) clone[key] = visit(value[key]);
-      return clone;
-    }
-    return value;
-  };
-  return visit(raw);
-}
-
-/**
- * Normalize one markdown content leaf, collecting fold entries into
- * `foldedSink`. R2 P2-5: descends into nested passive markdown inside
- * collapsible_panel.elements and column_set columns.
- *
- * @param {object} element a card element (markdown or container)
- * @param {object} profile
- * @param {object[]} warnings
- * @param {object[]} foldedSink
- * @returns {object} element with normalized markdown
- */
-function normalizeMarkdownElement(element, profile, warnings, foldedSink) {
-  if (element === null || typeof element !== 'object') return element;
-  if (element.tag === 'markdown') {
-    const normalized = normalizeMarkdownForCard(element.content, {
-      profile,
-      warnings,
-      folded: foldedSink,
-    });
-    return { tag: 'markdown', content: normalized.text };
-  }
-  if (Array.isArray(element.elements) && element.tag === 'collapsible_panel') {
-    return {
-      ...element,
-      elements: element.elements.map((child) => normalizeMarkdownElement(child, profile, warnings, foldedSink)),
-    };
-  }
-  if (Array.isArray(element.columns)) {
-    return {
-      ...element,
-      columns: element.columns.map((column) =>
-        Array.isArray(column?.elements)
-          ? {
-              ...column,
-              elements: column.elements.map((child) => normalizeMarkdownElement(child, profile, warnings, foldedSink)),
-            }
-          : column,
-      ),
-    };
-  }
-  return element;
-}
-
-/**
- * Substitute folded placeholders inside a container element's nested
- * markdown children (collapsible_panel.elements, column_set columns).
- * Returns the element unchanged when nothing matches.
- *
- * @param {object} element a card element (container or leaf)
- * @param {Array<{placeholder: string, content: string, chars: number}>} folded
- * @returns {object} element with nested placeholders substituted
- */
-function substituteFoldedNested(element, folded) {
-  if (element === null || typeof element !== 'object' || folded.length === 0) {
-    return element;
-  }
-  const substituteInArray = (items) =>
-    items.flatMap((item) => {
-      if (item === null || typeof item !== 'object') return [item];
-      if (item.tag === 'markdown') return substituteFoldedMarkdown(item.content, folded);
-      return [substituteFoldedNested(item, folded)];
-    });
-  if (Array.isArray(element.elements)) {
-    return { ...element, elements: substituteInArray(element.elements) };
-  }
-  if (Array.isArray(element.columns)) {
-    return {
-      ...element,
-      columns: element.columns.map((column) =>
-        Array.isArray(column?.elements) ? { ...column, elements: substituteInArray(column.elements) } : column,
-      ),
-    };
-  }
-  return element;
-}
-
-/**
  * Guarded compile path (02 3.2, frozen return shape): render blocks,
  * optionally normalize markdown first, then run the budget guard.
  * Returns { elements: object[], warnings: object[] } — the frozen
@@ -1284,119 +641,9 @@ function substituteFoldedNested(element, folded) {
  * @returns {{elements: object[], warnings: object[]}}
  */
 export function renderBlocksToElementsGuarded(blocks, options = {}) {
-  const {
-    profile = FEISHU_CARD_V2_PROFILE,
-    applyBudgetGuard = true,
-    warnings = [],
-    folded = [],
-    header = null,
-    config = null,
-  } = options;
-
-  // R2 P2-7: self-validate input blocks fail-closed before rendering.
-  const validation = validateBlocks(blocks);
-  if (!validation.ok) throw new BlocksValidationError(validation.errors);
-
-  // When the caller pre-normalized block markdown and collected folded[]
-  // (e.g. external-template.mjs), use those entries directly — do NOT
-  // re-normalize (which would create duplicate folds).
-  const preFolded = Array.isArray(folded) && folded.length > 0 ? folded : null;
-
-  // Render blocks into elements
-  const elements = renderBlocks(blocks, 0, {
-    profile,
-    warnings,
-    tableCounter: { count: 0 },
-  });
-
-  // Build card wrapper (budget guard measures the real card shape). R3 P1-3:
-  // when the caller supplies the real header/config (external-template does),
-  // guard against that envelope; otherwise reserve a safe default header/config
-  // envelope so a caller-added header never silently overflows the budget.
-  const card = {
-    schema: '2.0',
-    config: isPlainObject(config, { allowNullPrototype: false })
-      ? structuredClone(config)
-      : { width_mode: 'fill', update_multi: true },
-    header: isPlainObject(header, { allowNullPrototype: false }) ? structuredClone(header) : defaultHeaderEnvelope(),
-    body: { elements },
-  };
-
-  // Normalize + fold oversized markdown blocks (only when not pre-folded).
-  // R2 P2-5: descends into nested passive markdown inside collapsible_panel
-  // and column_set columns.
-  let normalizedFolded = [];
-  let newElements = elements;
-  if (!preFolded) {
-    normalizedFolded = [];
-    newElements = elements.map((element) => normalizeMarkdownElement(element, profile, warnings, normalizedFolded));
-  } else {
-    normalizedFolded = preFolded;
-  }
-
-  // Substitute folded placeholders with collapsible_panel elements
-  // (exact placeholder match — never a sequential cursor). R2 P2-5: the
-  // substitution descends into nested containers (collapsible_panel.elements,
-  // column_set columns) so pre-folded content nested inside a block is also
-  // substituted, not left as a literal placeholder.
-  const finalElements = [];
-  for (const element of newElements) {
-    if (element.tag === 'markdown' && normalizedFolded.length > 0) {
-      finalElements.push(...substituteFoldedMarkdown(element.content, normalizedFolded));
-    } else {
-      finalElements.push(substituteFoldedNested(element, normalizedFolded));
-    }
-  }
-
-  card.body.elements = finalElements;
-
-  // Run budget guard. R2 P2-6: panels produced by the normalizer are the
-  // primary content, not an appendix — never fold them into "附录已折叠".
-  // Rung 4 shrinks their inner markdown instead (they stay in place).
-  const primaryPanels = finalElements.filter((el) => el.tag === 'collapsible_panel');
-  if (applyBudgetGuard) {
-    if (primaryPanels.length > 0) {
-      // Lift normalizer panels out of rung 1's fold candidates only; rung 4
-      // still measures and shrinks the full card including them.
-      const candidate = {
-        ...card,
-        body: {
-          elements: finalElements.map((el) => (el.tag === 'collapsible_panel' ? { ...el, __primaryPanel: true } : el)),
-        },
-      };
-      const degraded = degradeCardBudget(candidate, profile);
-      card.body.elements = degraded.card.body.elements.map((el) => {
-        if (el && typeof el === 'object' && el.__primaryPanel) {
-          const { __primaryPanel, ...panel } = el;
-          return panel;
-        }
-        return el;
-      });
-      for (const w of degraded.warnings) warnings.push(w);
-    } else {
-      const degraded = degradeCardBudget(card, profile);
-      card.body.elements = degraded.card.body.elements;
-      for (const w of degraded.warnings) warnings.push(w);
-    }
-    // R3 P2-1: exactly ONE CARD_BUDGET_UNFIT — degradeCardBudget already
-    // emits it when its own re-measure says unfittable; only backfill when
-    // the degrade ladder stayed silent (e.g. interactive-only overflow).
-    const measure = measureCardBudget(card, profile);
-    const alreadyUnfit = warnings.some((w) => w.code === 'CARD_BUDGET_UNFIT');
-    if (measure.over_budget && !alreadyUnfit) {
-      warnings.push({
-        code: 'CARD_BUDGET_UNFIT',
-        message: `card still exceeds the profile budget after degradation (${measure.byte_length} bytes / ${measure.element_count} elements)`,
-        suggestion:
-          'Reduce passive card content (appendices, tables, code blocks) — interactive decision controls cannot be folded.',
-        bytes_over: measure.bytes_over,
-        elements_over: measure.elements_over,
-      });
-    }
-  }
-
-  // Frozen 02 3.2 return shape: { elements, warnings } — no invented keys.
-  return { elements: card.body.elements, warnings };
+  const { profile = FEISHU_CARD_V2_PROFILE, warnings = [] } = options;
+  const elements = renderBlocksToElements(blocks, { profile, warnings });
+  return applyGuardedCardPipeline(elements, { ...options, profile, warnings });
 }
 
 const stringSchema = (maxLength) => ({

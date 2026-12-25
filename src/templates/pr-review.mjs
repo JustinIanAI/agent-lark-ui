@@ -16,6 +16,7 @@
 import { validateBlocks } from '../blocks.mjs';
 import { BaseDecisionTemplate, REQUEST_ID_RE, buildEnvelopeJsonSchema } from './base-template.mjs';
 import { generateCandidate, isSafeHttpUrlValue, pickCandidate, pickSafeUrl, safeText } from './example-safe.mjs';
+import { buildPrReviewBlocks } from './pr-review-composer.mjs';
 import { sanitizeTemplateUrl } from './sanitize.mjs';
 import {
   TemplateValidationError,
@@ -1583,7 +1584,6 @@ class PrReviewTemplate extends BaseDecisionTemplate {
       sanitizeInputKeys: true,
       sourceBotCheckOwnProperty: false,
       optionsErrorsAsMissing: true,
-      useDecisionSurfaceComposer: true,
       jsonSchema: PR_REVIEW_JSON_SCHEMA,
       minimalExample: PR_REVIEW_MINIMAL_EXAMPLE,
     });
@@ -1744,6 +1744,10 @@ class PrReviewTemplate extends BaseDecisionTemplate {
       subjectId: pr ? `pr:${pr.repo}#${pr.number}` : undefined,
       subjectRevision: pr?.headSha,
     };
+  }
+
+  buildContentBlocks(prepared, options = {}) {
+    return buildPrReviewBlocks(prepared, options);
   }
 
   resolveHeaderTemplate(prepared) {

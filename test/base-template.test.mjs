@@ -491,16 +491,17 @@ test('validateInfoRequestInput fails closed on throwing getters/Proxies on decis
   assert.equal(res3.code, 'INVALID_TEMPLATE_INPUT');
 });
 
-test('BaseDecisionTemplate supports useDecisionSurfaceComposer: true (sync, async, adapter fallback, and MAX_BLOCKS)', async () => {
+test('BaseDecisionTemplate runs all templates through unified buildContentBlocks(prepared, { profile, layoutHint })', async () => {
+  const { buildPrReviewBlocks } = await import('../src/templates/pr-review-composer.mjs');
+
   class DecisionSurfacePilot extends BaseDecisionTemplate {
     constructor() {
       super({
         name: 'decision-surface-pilot',
         version: '1.0',
-        description: 'Test template exercising useDecisionSurfaceComposer.',
+        description: 'Test template exercising unified buildContentBlocks with profile and layoutHint.',
         titlePrefix: 'PR Review',
         defaultOptions: PILOT_OPTIONS,
-        useDecisionSurfaceComposer: true,
         jsonSchema: PILOT_SCHEMA,
         minimalExample: PILOT_EXAMPLE,
       });
@@ -542,9 +543,14 @@ test('BaseDecisionTemplate supports useDecisionSurfaceComposer: true (sync, asyn
         subjectId: 'pr:org/repo#63',
       };
     }
+
+    buildContentBlocks(prepared, options = {}) {
+      return buildPrReviewBlocks(prepared, options);
+    }
   }
 
   const tpl = new DecisionSurfacePilot();
+  assert.equal('useDecisionSurfaceComposer' in tpl, false);
 
   // Sync compile (detailed + compact)
   const detailedSync = tpl.compile(PILOT_EXAMPLE, { layoutHint: 'detailed' });
@@ -560,11 +566,9 @@ test('BaseDecisionTemplate supports useDecisionSurfaceComposer: true (sync, asyn
   // Sync compile with explicit adapter emits COMPOSER_ADAPTER_FALLBACK
   const validAdapter = {
     name: 'ds-adapter',
-    async compose(prepared) {
-      return [
-        { type: 'summary', markdown: '**Custom Decision Surface**' },
-        { type: 'actions', request: prepared.request },
-      ];
+    async compose(blocks) {
+      const actionsBlock = blocks.find((b) => b.type === 'actions');
+      return [{ type: 'summary', markdown: '**Custom Decision Surface**' }, actionsBlock];
     },
   };
   const syncAdapterRes = tpl.compile(PILOT_EXAMPLE, { adapter: validAdapter });
@@ -606,13 +610,14 @@ test('BaseDecisionTemplate supports useDecisionSurfaceComposer: true (sync, asyn
   // Async compile with adapter exceeding MAX_BLOCKS falls back with invalid_output
   const overflowAdapter = {
     name: 'ds-overflow',
-    async compose(prepared) {
+    async compose(blocks) {
+      const actionsBlock = blocks.find((b) => b.type === 'actions');
       return [
         ...Array.from({ length: MAX_BLOCKS + 2 }, (_, i) => ({
           type: 'summary',
           markdown: `overflow ${i}`,
         })),
-        { type: 'actions', request: prepared.request },
+        actionsBlock,
       ];
     },
   };
@@ -983,4 +988,76 @@ test('external-template.mjs imports shared helpers and buildEnvelopeJsonSchema w
   assert.equal(source.includes('./pr-review.mjs'), false);
   assert.equal(source.includes('./shared.mjs'), true);
   assert.equal(source.includes('buildEnvelopeJsonSchema'), true);
+});
+
+test('BaseDecisionTemplate.formatRenderError supports optional table-error mapping with backward-compatible fallback', () => {
+  // Without tableErrorField, custom subclasses keep default '$' mapping even for TableSpecError
+  const defaultTpl = new PilotTemplate();
+  const tableErr = Object.assign(new Error('table cell too long'), {
+    name: 'TableSpecError',
+    code: 'TABLE_CELL_TOO_LONG',
+  });
+  assert.deepEqual(defaultTpl.formatRenderError(tableErr), {
+    message: 'table cell too long',
+    code: 'TABLE_CELL_TOO_LONG',
+    field: '$',
+  });
+  assert.deepEqual(defaultTpl.formatRenderError('non-error'), {
+    message: 'card rendering failed',
+    code: 'COMPILE_ERROR',
+    field: '$',
+  });
+
+  // With tableErrorField + tableErrorValueLabel, table errors map to the configured field and label
+  const tableTpl = new PilotTemplate({
+    tableErrorField: 'allocation_options',
+    tableErrorValueLabel: 'allocation option',
+    customRenderCard: () => {
+      throw tableErr;
+    },
+  });
+  assert.deepEqual(tableTpl.formatRenderError(tableErr), {
+    message: 'comparison table exceeds safe TableSpec limits; shorten allocation option values',
+    code: 'TABLE_CELL_TOO_LONG',
+    field: 'allocation_options',
+  });
+
+  // BlocksValidationError and /table/i messages also map to tableErrorField
+  const blocksErr = Object.assign(new Error('blocks invalid'), { name: 'BlocksValidationError' });
+  assert.equal(tableTpl.formatRenderError(blocksErr).field, 'allocation_options');
+  assert.equal(tableTpl.formatRenderError(blocksErr).code, 'COMPILE_ERROR');
+
+  const msgTableErr = new Error('oversized table payload');
+  assert.equal(tableTpl.formatRenderError(msgTableErr).field, 'allocation_options');
+
+  // Non-table errors delegate to the default fallback
+  const otherErr = Object.assign(new Error('unexpected render failure'), { code: 'RENDER_BOOM' });
+  assert.deepEqual(tableTpl.formatRenderError(otherErr), {
+    message: 'unexpected render failure',
+    code: 'RENDER_BOOM',
+    field: '$',
+  });
+  assert.deepEqual(tableTpl.formatRenderError(null), {
+    message: 'card rendering failed',
+    code: 'COMPILE_ERROR',
+    field: '$',
+  });
+
+  // End-to-end compile() surfaces the mapped field and message
+  const compiled = tableTpl.compile(PILOT_EXAMPLE);
+  assert.equal(compiled.ok, false);
+  assert.equal(compiled.code, 'TEMPLATE_COMPILE_ERROR');
+  assert.equal(compiled.errors[0].field, 'allocation_options');
+  assert.equal(compiled.errors[0].code, 'TABLE_CELL_TOO_LONG');
+  assert.equal(
+    compiled.errors[0].why,
+    'comparison table exceeds safe TableSpec limits; shorten allocation option values',
+  );
+
+  // Omitting tableErrorValueLabel defaults label to tableErrorField
+  const fieldOnlyTpl = new PilotTemplate({ tableErrorField: 'alternatives' });
+  assert.equal(
+    fieldOnlyTpl.formatRenderError(tableErr).message,
+    'comparison table exceeds safe TableSpec limits; shorten alternatives values',
+  );
 });

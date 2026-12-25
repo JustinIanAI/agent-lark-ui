@@ -303,15 +303,17 @@ export function reconcileFromStore({ store, auditLog, now } = {}) {
  * @param {{ store?: any, auditLog?: any, now?: () => string, existingEvents?: any[] }} [options]
  */
 export async function reconcileFromStoreAsync({ store, auditLog, now, existingEvents } = {}) {
-  if (!store || typeof store.list !== 'function') {
-    throw new AuditLogError('store must expose list().');
+  const hasListAsync = store && typeof store.listAsync === 'function';
+  const hasListSync = store && typeof store.list === 'function';
+  if (!hasListAsync && !hasListSync) {
+    throw new AuditLogError('store must expose listAsync() or list().');
   }
   const hasRecordAsync = auditLog && typeof auditLog.recordAsync === 'function';
   const hasRecordSync = auditLog && typeof auditLog.record === 'function';
   if (!hasRecordAsync && !hasRecordSync) {
     throw new AuditLogError('auditLog must expose recordAsync() or record().');
   }
-  const records = store.list();
+  const records = hasListAsync ? await store.listAsync() : store.list();
   let priorEvents;
   if (Array.isArray(existingEvents)) {
     priorEvents = existingEvents;
@@ -366,27 +368,6 @@ export function createAuditLog({
   const auditDir = resolvedPath ? path.dirname(resolvedPath) : null;
   const scrub = typeof scrubber === 'function' ? scrubber : defaultScrubber;
   const clock = now;
-
-  function resolveSalt() {
-    if (typeof salt === 'string' && salt !== '') return salt;
-    const envSalt = process.env?.AGENT_LARK_AUDIT_SALT;
-    if (typeof envSalt === 'string' && envSalt !== '') return envSalt;
-    if (auditDir) {
-      const saltFile = path.join(auditDir, AUDIT_SALT_FILE);
-      try {
-        if (fs.existsSync(saltFile)) {
-          const persisted = fs.readFileSync(saltFile, 'utf8').trim();
-          if (persisted !== '') return persisted;
-        }
-      } catch {
-        // fall through to lazy generation
-      }
-      // B6: the salt file is created lazily on first record() — read-only
-      // --metrics must never write it.
-      return null;
-    }
-    return 'in-memory-salt';
-  }
 
   // Strict salt precedence (BLOCK-2): explicit opts.salt first, then
   // env.AGENT_LARK_AUDIT_SALT — both return DIRECTLY without reading or
@@ -682,16 +663,12 @@ export function createAuditLog({
       return memory.slice();
     }
     const events = [];
-    let corruptLinesSkipped = 0;
     const files = [...rotatedPaths(), activePath()].filter(Boolean);
     for (const file of files) {
       const lines = readLines(file);
       for (const line of lines) {
         const parsed = parseLine(line);
-        if (parsed === undefined) {
-          corruptLinesSkipped += 1;
-          continue;
-        }
+        if (parsed === undefined) continue;
         if (parsed === null) continue;
         events.push(parsed);
       }
@@ -913,7 +890,7 @@ export function createAuditLog({
     return claimAgeMs(claimPath) <= ROTATE_CLAIM_HARD_CAP_MS;
   }
 
-  function stealClaimAtomically(claimPath, claim) {
+  function stealClaimAtomically(claimPath) {
     // Last-resort dead-man reclaim: replace the claim atomically via
     // write-to-temp + rename so we never leave a window where no claim exists.
     const tmp = `${claimPath}.reclaim-${process.pid}-${randomUUID().slice(0, 8)}`;
@@ -962,7 +939,7 @@ export function createAuditLog({
           // Live owner: only the hard dead-man cap allows a steal, and even
           // then atomically (never a blind unlink+create window).
           if (claimAgeMs(claimPath) <= ROTATE_CLAIM_HARD_CAP_MS) return null;
-          return stealClaimAtomically(claimPath, foreign) ? readRotateClaim(claimPath) : null;
+          return stealClaimAtomically(claimPath) ? readRotateClaim(claimPath) : null;
         }
         // Dead owner (or unscoped claim past TTL): steal it directly.
         try {

@@ -20,8 +20,10 @@ export const EMPTY_ARGUMENTS_SCHEMA = Object.freeze({
 // Slice 2 (REQ-CU-012): closed layout enum shared with the composer.
 export { LAYOUT_HINTS };
 
-const STORE_PATH_DESCRIPTION =
-  'Optional HitlRequestStore path; precedence: explicit > AGENT_HITL_STORE > FEISHU_HITL_STORE > <packageRoot>/.runtime/hitl-requests.json.';
+const RUNTIME_ROOT_CONTAINMENT_NOTE =
+  'Must stay within the server-allowed runtime root (dirname of the configured store path, AGENT_HITL_STORE / FEISHU_HITL_STORE, or <cwd>/.runtime); path traversal, symlinks escaping the root, and non-regular files fail closed with INVALID_TOOL_ARGUMENTS.';
+
+const STORE_PATH_DESCRIPTION = `Optional HitlRequestStore path; precedence: explicit > AGENT_HITL_STORE > FEISHU_HITL_STORE > <packageRoot>/.runtime/hitl-requests.json. ${RUNTIME_ROOT_CONTAINMENT_NOTE}`;
 
 export const SEND_DECISION_CARD_SCHEMA = Object.freeze({
   type: 'object',
@@ -58,8 +60,7 @@ export const SEND_DECISION_CARD_SCHEMA = Object.freeze({
       type: 'string',
       minLength: 1,
       maxLength: 1024,
-      description:
-        'Optional HitlRequestStore path for live sends; precedence: explicit > AGENT_HITL_STORE > FEISHU_HITL_STORE > <packageRoot>/.runtime/hitl-requests.json.',
+      description: `Optional HitlRequestStore path for live sends; precedence: explicit > AGENT_HITL_STORE > FEISHU_HITL_STORE > <packageRoot>/.runtime/hitl-requests.json. ${RUNTIME_ROOT_CONTAINMENT_NOTE}`,
     },
     // v0.8.0 Slice 2 (REQ-RA-011): ONE additive optional top-level property.
     // Attached orthogonally post-compilation; the 8 frozen template schemas
@@ -99,6 +100,7 @@ export const SEND_DECISION_CARD_SCHEMA = Object.freeze({
       type: 'object',
       additionalProperties: false,
       required: ['file_path'],
+      description: `Optional opt-in feed-dedup guard. file_path ${RUNTIME_ROOT_CONTAINMENT_NOTE}`,
       properties: {
         file_path: { type: 'string', minLength: 1, maxLength: 4096 },
         dedup_key: { type: 'string', minLength: 1, maxLength: 256 },
@@ -281,8 +283,7 @@ export const WAIT_FOR_DECISION_SCHEMA = Object.freeze({
       type: 'string',
       minLength: 1,
       maxLength: 1024,
-      description:
-        'Optional shared HitlRequestStore path; precedence: explicit > AGENT_HITL_STORE > FEISHU_HITL_STORE > <packageRoot>/.runtime/hitl-requests.json.',
+      description: `Optional shared HitlRequestStore path; precedence: explicit > AGENT_HITL_STORE > FEISHU_HITL_STORE > <packageRoot>/.runtime/hitl-requests.json. ${RUNTIME_ROOT_CONTAINMENT_NOTE}`,
     }),
     timeout_ms: Object.freeze({
       type: 'integer',

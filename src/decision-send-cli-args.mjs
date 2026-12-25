@@ -54,10 +54,12 @@ Execution receipt options:
 Outbox & metrics (v0.8.0):
   --outbox-status           Read-only: print outbox store counts as JSON, exit 0
   --outbox-drain            Drain the outbox with the real deliver path
+  --outbox-path <path>      Override the outbox store path (or AGENT_OUTBOX_PATH env)
   --outbox-concurrency <n>  Max concurrent deliveries for --outbox-drain (default 4)
   --metrics                 Read-only: print computeDecisionMetrics JSON, exit 0
   --metrics --reconcile     Also reconcile audit events from the store (the only write)
   --audit-path <path>       Enable audit recording for this invocation (or AGENT_LARK_AUDIT_PATH env)
+  --feed-dedup-path <path>  Opt-in feed-dedup state file path (or AGENT_LARK_FEED_DEDUP_PATH env)
 
 Template options:
   --template <name>        Compile input JSON with a registered template
@@ -71,6 +73,14 @@ Template options:
                            (valid only with --template, --schema or --list-templates)
   --blocks-schema          Print the safe semantic blocks catalog JSON Schema
                            and exit 0
+  --layout-hint <compact|executive|detailed>
+                           Optional card layout density for template compilation
+                           (default detailed; requires --template)
+  --capability-profile <feishu_card_v2>
+                           Target IM capability profile for template compilation
+                           (default feishu_card_v2; requires --template)
+  --composer-timeout <ms>  Optional non-negative integer timeout in ms for
+                           template composition (requires --template)
   --intent <success|info|warning|error>
                            Optional semantic Card 2.0 header intent mapped
                            through the IM capability profile (success→green,

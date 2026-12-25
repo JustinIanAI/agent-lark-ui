@@ -16,6 +16,7 @@ import {
   parseMarkdownSegments,
 } from '../src/reply.mjs';
 import { UsageError, main, parseReplyArgs } from '../src/reply-cli.mjs';
+import { OFFICIAL_CARD_HEADER_COLORS } from '../src/im-capability.mjs';
 import { resolveTableLayoutMode } from '../src/table-card.mjs';
 import * as publicSurface from '../src/index.mjs';
 
@@ -93,6 +94,7 @@ test('buildCardContent includes header only for a non-empty title and validates 
   assert.equal('header' in blankTitle, false);
 
   assert.ok(Object.isFrozen(REPLY_HEADER_TEMPLATES));
+  assert.equal(REPLY_HEADER_TEMPLATES, OFFICIAL_CARD_HEADER_COLORS);
   assert.deepEqual(REPLY_HEADER_TEMPLATES, [
     'blue',
     'wathet',

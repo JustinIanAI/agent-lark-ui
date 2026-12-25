@@ -9,15 +9,21 @@
  */
 
 import { finalizeInboundAck } from './decision-pipeline.mjs';
+import {
+  CONTROL_CHAR_RE,
+  MAX_LEASE_ID_LENGTH,
+  MAX_MESSAGE_ID_LENGTH,
+  validateLeaseId,
+  validateMessageId,
+} from './internal/inbound-validation.mjs';
 import { redactSensitiveText, scrubConfiguredSecrets } from './security/redact.mjs';
 import { sanitizeTemplateDiagnostic, sanitizeTemplatePayload } from './templates/sanitize.mjs';
 
-// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
-export const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
+export { CONTROL_CHAR_RE };
 export const ALLOWED_APPROVER_RE = /^ou_[A-Za-z0-9_-]{6,64}$/;
 export const MAX_ALLOWED_APPROVERS = 32;
-export const ACK_MESSAGE_ID_MAX_CHARS = 256;
-export const ACK_LEASE_ID_MAX_CHARS = 128;
+export const ACK_MESSAGE_ID_MAX_CHARS = MAX_MESSAGE_ID_LENGTH;
+export const ACK_LEASE_ID_MAX_CHARS = MAX_LEASE_ID_LENGTH;
 
 /** Closed layout hint enum shared across CLI, MCP schemas, and composer. */
 export const LAYOUT_HINTS = Object.freeze(['compact', 'executive', 'detailed']);
@@ -121,13 +127,7 @@ export function parseAllowedApprovers(rawValue) {
  * @returns {boolean}
  */
 export function isValidAckMessageId(value) {
-  return (
-    typeof value === 'string' &&
-    value.length >= 1 &&
-    value.length <= ACK_MESSAGE_ID_MAX_CHARS &&
-    value.trim() !== '' &&
-    !CONTROL_CHAR_RE.test(value)
-  );
+  return validateMessageId(value);
 }
 
 /**
@@ -137,13 +137,7 @@ export function isValidAckMessageId(value) {
  * @returns {boolean}
  */
 export function isValidAckLeaseId(value) {
-  return (
-    typeof value === 'string' &&
-    value.length >= 1 &&
-    value.length <= ACK_LEASE_ID_MAX_CHARS &&
-    value.trim() !== '' &&
-    !CONTROL_CHAR_RE.test(value)
-  );
+  return validateLeaseId(value);
 }
 
 /**

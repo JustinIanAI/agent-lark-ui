@@ -16,7 +16,7 @@ function tempDir(t) {
   return dir;
 }
 
-function makeInbox(t, { batchByRoot = false, now = () => 1_700_000_000_000, maxRetries = 5 } = {}) {
+function makeInbox(t, { batchByRoot = false, now = () => 1_700_000_000_000, maxRetries = 5, coalesceMs = 0 } = {}) {
   const dir = tempDir(t);
   return createInboundInbox({
     dir,
@@ -24,6 +24,7 @@ function makeInbox(t, { batchByRoot = false, now = () => 1_700_000_000_000, maxR
     scrubber: (text) => String(text),
     batchByRoot,
     maxRetries,
+    coalesceMs,
   });
 }
 

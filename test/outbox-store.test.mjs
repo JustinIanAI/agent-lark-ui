@@ -903,3 +903,122 @@ test('backward compatibility with legacy flat storeDir without archive/ and dete
   assert.equal(st2.corrupt, 1);
   assert.deepEqual(listStoreFiles(archiveDir), beforeFiles, 'status() must remain a pure read');
 });
+
+test('statusAsync matches status() across all states, archive, symlinks, dirs, oversized, and torn r2, with 1 read per 3-rev entry', async (t) => {
+  const fsPromises = await import('node:fs/promises');
+  const file = outboxFile(t);
+  const store = createOutboxStore({ filePath: file, now: () => NOW_ISO, maxAttempts: 1 });
+
+  // 1. pending (1 rev)
+  store.enqueueUnique('webhook', { request_id: 'sa_pending', execution_id: null });
+  // 2. in_flight (2 revs)
+  const eInFlight = store.enqueueUnique('webhook', { request_id: 'sa_in_flight', execution_id: null });
+  // 3. delivered (3 revs: enqueue -> claim -> deliver)
+  const eDelivered = store.enqueueUnique('webhook', { request_id: 'sa_delivered', execution_id: null });
+  // 4. compacted (archived)
+  const eCompact = store.enqueueUnique('webhook', { request_id: 'sa_compact', execution_id: null });
+
+  // Claim and transition in deterministic order
+  const claimed = [];
+  for (let i = 0; i < 4; i += 1) {
+    const c = store.claimNext(NOW_ISO);
+    if (c) claimed.push(c);
+  }
+  const byId = new Map(claimed.map((c) => [c.outbox_id, c]));
+  // Reclaim sa_pending back to pending via expired lease
+  store.reclaimExpiredLease(
+    byId.get(store.list().find((x) => x.identity.request_id === 'sa_pending').outbox_id).outbox_id,
+    NOW_MS + 999_999,
+  );
+  store.markDelivered(eDelivered.outbox_id, byId.get(eDelivered.outbox_id).lease_id);
+  store.markDelivered(eCompact.outbox_id, byId.get(eCompact.outbox_id).lease_id);
+  // Compact both delivered entries into archive/
+  store.compact(NOW_MS + OUTBOX_COMPACT_AFTER_MS + 1);
+
+  // Add a fresh delivered entry (3 revisions: r1, r2, r3) in hot dir
+  const eFreshDelivered = store.enqueueUnique('webhook', { request_id: 'sa_fresh_del', execution_id: null });
+  const cFresh = store.claimNext(NOW_ISO, {
+    excludeRequestIds: new Set(['sa_pending', 'sa_in_flight']),
+  });
+  assert.equal(cFresh.outbox_id, eFreshDelivered.outbox_id);
+  store.markDelivered(cFresh.outbox_id, cFresh.lease_id);
+
+  // Add a fresh dead_letter entry (3 revisions: enqueue -> claim -> fail at maxAttempts=1)
+  const eDead = store.enqueueUnique('webhook', { request_id: 'sa_dead', execution_id: null });
+  const cDead = store.claimNext(NOW_ISO, {
+    excludeRequestIds: new Set(['sa_pending', 'sa_in_flight']),
+  });
+  assert.equal(cDead.outbox_id, eDead.outbox_id);
+  store.markFailed(cDead.outbox_id, cDead.lease_id, 'boom');
+
+  // Verify 1 read per entry for 3-revision history in statusAsync()
+  const readOnly3RevFile = outboxFile(t);
+  const store3Rev = createOutboxStore({ filePath: readOnly3RevFile, now: () => NOW_ISO });
+  for (let i = 0; i < 10; i += 1) {
+    store3Rev.enqueueUnique('webhook', { request_id: `rev3_${i}`, execution_id: null });
+    const c = store3Rev.claimNext(NOW_ISO);
+    store3Rev.markDelivered(c.outbox_id, c.lease_id);
+  }
+  const origOpen = fsPromises.default.open;
+  let openCalls = 0;
+  fsPromises.default.open = async (...args) => {
+    openCalls += 1;
+    return origOpen.apply(fsPromises.default, args);
+  };
+  try {
+    const ro3 = createOutboxStore({ filePath: readOnly3RevFile, readOnly: true });
+    const st3 = await ro3.statusAsync();
+    assert.deepEqual(st3, ro3.status());
+    assert.equal(st3.delivered, 10);
+    assert.equal(openCalls, 10, `expected 1 open per 3-rev entry (10), got ${openCalls}`);
+  } finally {
+    fsPromises.default.open = origOpen;
+  }
+
+  // Inject corrupt cases into the mixed store:
+  // (a) torn r2 (r1 valid, r2 corrupt)
+  const eTorn = store.enqueueUnique('webhook', { request_id: 'sa_torn', execution_id: null });
+  const cTorn = store.claimNext(NOW_ISO, {
+    excludeRequestIds: new Set(['sa_pending', 'sa_in_flight']),
+  });
+  assert.equal(cTorn.outbox_id, eTorn.outbox_id);
+  const storeDir = `${file}.d`;
+  fs.writeFileSync(path.join(storeDir, `${eTorn.outbox_id}-r000002.json`), '{torn', 'utf8');
+
+  // (b) same-revision symlink
+  const eSym = store.enqueueUnique('webhook', { request_id: 'sa_sym', execution_id: null });
+  const symSrc = path.join(storeDir, `${eSym.outbox_id}-r000001.json`);
+  fs.symlinkSync(symSrc, `${symSrc}-link.json`, 'file');
+
+  // (c) phantom directory
+  const dirId = `o-${'d'.repeat(64)}`;
+  fs.mkdirSync(path.join(storeDir, `${dirId}-r000001.json`));
+
+  // (d) oversized file
+  const bigId = `o-${'e'.repeat(64)}`;
+  fs.writeFileSync(path.join(storeDir, `${bigId}-r000001.json`), 'x'.repeat(OUTBOX_MAX_ENTRY_BYTES + 1), 'utf8');
+
+  // (e) corrupt file in archive/
+  const archiveDir = path.join(storeDir, 'archive');
+  const archCorruptId = `o-${'c'.repeat(64)}`;
+  fs.writeFileSync(path.join(archiveDir, `${archCorruptId}-r000001.json`), '{bad', 'utf8');
+
+  const beforeHot = listStoreFiles(storeDir);
+  const beforeArchive = listStoreFiles(archiveDir);
+  const roStore = createOutboxStore({ filePath: file, readOnly: true });
+  const syncStatus = roStore.status();
+  const asyncStatus = await roStore.statusAsync();
+  assert.deepEqual(asyncStatus, syncStatus);
+  assert.equal(asyncStatus.pending, 1);
+  assert.equal(asyncStatus.in_flight, 1);
+  assert.equal(asyncStatus.delivered, 1);
+  assert.equal(asyncStatus.dead_letter, 1);
+  assert.equal(asyncStatus.compacted, 2);
+  assert.equal(asyncStatus.corrupt, 5);
+  assert.deepEqual(listStoreFiles(storeDir), beforeHot, 'statusAsync() must not write to hot dir');
+  assert.deepEqual(listStoreFiles(archiveDir), beforeArchive, 'statusAsync() must not write to archive dir');
+
+  // In-memory (null filePath) returns all zeros
+  const memStore = createOutboxStore();
+  assert.deepEqual(await memStore.statusAsync(), memStore.status());
+});

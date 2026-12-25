@@ -1148,3 +1148,61 @@ test('async-audit: card callbacks meet Fast-ACK budget under rotation contention
   assert.ok(stats.events.some((e) => e.event === 'decision_resolved' && e.request_id === 'req_fast_ack'));
   assert.ok(stats.events.some((e) => e.event === 'unauthorized_attempt' && e.request_id === 'req_fast_ack'));
 });
+
+test('async-audit: reconcileFromStoreAsync awaits store.listAsync() when available and falls back to sync list() mocks', async () => {
+  const sampleRecord = {
+    request_id: 'rec_mock_1',
+    status: 'resolved',
+    created_at: NOW_ISO,
+    request: { subject_id: 'subj_1', kind: 'approval' },
+    resolution: {
+      choice_id: 'approve',
+      operator_id: 'ou_mock_op',
+      resolved_at: NOW_ISO,
+    },
+    execution: null,
+  };
+
+  // 1. Prefers listAsync() over list() when both exist
+  let syncCalls = 0;
+  let asyncCalls = 0;
+  const dualStore = {
+    list() {
+      syncCalls += 1;
+      return [sampleRecord];
+    },
+    async listAsync() {
+      asyncCalls += 1;
+      await new Promise((resolve) => setImmediate(resolve));
+      return [sampleRecord];
+    },
+  };
+  const log1 = createAuditLog({ now: () => NOW_ISO, salt: 'mock-salt-1' });
+  const res1 = await reconcileFromStoreAsync({
+    store: dualStore,
+    auditLog: log1,
+    now: () => NOW_ISO,
+    existingEvents: [],
+  });
+  assert.equal(asyncCalls, 1);
+  assert.equal(syncCalls, 0);
+  assert.equal(res1.backfilled, 1);
+
+  // 2. Falls back to sync list() for mocks without listAsync()
+  let fallbackCalls = 0;
+  const syncOnlyStore = {
+    list() {
+      fallbackCalls += 1;
+      return [sampleRecord];
+    },
+  };
+  const log2 = createAuditLog({ now: () => NOW_ISO, salt: 'mock-salt-2' });
+  const res2 = await reconcileFromStoreAsync({
+    store: syncOnlyStore,
+    auditLog: log2,
+    now: () => NOW_ISO,
+    existingEvents: [],
+  });
+  assert.equal(fallbackCalls, 1);
+  assert.equal(res2.backfilled, 1);
+});

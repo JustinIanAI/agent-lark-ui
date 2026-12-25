@@ -12,11 +12,11 @@
  * structured results and never throw raw errors or echo input text.
  */
 
+import { isRecalledRecord, validateLeaseId, validateMessageId } from './internal/inbound-validation.mjs';
+
 export const DEFAULT_ACK_DISPATCH_WAIT_MS = 2000;
 export const ACK_DISPATCH_POLL_MS = 50;
 
-// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const SAFE_ERROR_CODES = new Set([
   'INBOX_CORRUPT',
   'INBOX_IO_ERROR',
@@ -26,8 +26,6 @@ const SAFE_ERROR_CODES = new Set([
   'INBOX_LEASE_MISMATCH',
   'INBOX_LEASE_EXPIRED',
 ]);
-const MAX_MESSAGE_ID_LENGTH = 256;
-const MAX_LEASE_ID_LENGTH = 128;
 const MAX_COMMIT_ATTEMPTS = 3;
 
 const MESSAGES = Object.freeze({
@@ -73,29 +71,11 @@ function messageFor(code) {
 }
 
 function normalizeMessageId(value) {
-  if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    value.length > MAX_MESSAGE_ID_LENGTH ||
-    CONTROL_CHAR_RE.test(value) ||
-    value.trim() === ''
-  ) {
-    return null;
-  }
-  return value;
+  return validateMessageId(value) ? value : null;
 }
 
 function normalizeLeaseId(value) {
-  if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    value.length > MAX_LEASE_ID_LENGTH ||
-    CONTROL_CHAR_RE.test(value) ||
-    value.trim() === ''
-  ) {
-    return null;
-  }
-  return value;
+  return validateLeaseId(value) ? value : null;
 }
 
 function isPresentLease(leaseId) {
@@ -119,10 +99,6 @@ function commitFailure(messageId, code) {
   };
   if (typeof messageId === 'string') result.message_id = messageId;
   return result;
-}
-
-function isRecalledRecord(record) {
-  return record?.state === 'recalled' || (record?.recalled_at !== undefined && record?.recalled_at !== null);
 }
 
 function normalizeWaitArgs({ timeoutMs, pollMs }) {

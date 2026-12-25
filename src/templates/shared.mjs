@@ -6,12 +6,14 @@
  * flags where template implementations currently diverge.
  */
 
+import { MAX_BLOCK_MARKDOWN } from '../blocks.mjs';
 import { deepFreeze, isHttpUrl, isPlainObject } from '../internal/utils.mjs';
 import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
 import { renderL4Blocks } from '../l4-pipeline.mjs';
 import { headerTemplateFor } from '../hitl-card.mjs';
 import { HITL_PROTOCOL } from '../hitl-protocol.mjs';
 import { generateCandidate, pickCandidate, safeText } from './example-safe.mjs';
+import { chunkMarkdown } from './markdown-chunk.mjs';
 import { normalizeTemplateSecrets, sanitizeTemplateDiagnostic, sanitizeTemplateText } from './sanitize.mjs';
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
@@ -20,6 +22,13 @@ const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_SOURCE_BOT = 64;
+const DEFAULT_BLOCK_MARKDOWN_CHUNK = MAX_BLOCK_MARKDOWN - 256;
+const DECISION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const DECISION_FIELDS = Object.freeze(['id', 'title', 'revision', 'url']);
+const DECISION_HINT = `Allowed decision fields: ${DECISION_FIELDS.join(', ')}.`;
+const MAX_DECISION_ID = 128;
+const MAX_DECISION_TITLE = 300;
+const MAX_DECISION_REVISION = 128;
 
 export { deepFreeze, isHttpUrl, isPlainObject };
 
@@ -487,4 +496,203 @@ export function repairTechStringList(container, field, maxItems, maxItem, secret
     repaired.push(safe.slice(0, maxItem));
   }
   container[field] = repaired;
+}
+
+/**
+ * @param {any} decision
+ * @param {object[]} missing
+ * @param {object[]} errors
+ * @param {{ templateName?: string, exampleId?: string }} [options]
+ */
+export function validateDecision(decision, missing, errors, { templateName = 'template', exampleId = 'DEC-001' } = {}) {
+  const nestedHint = 'Provide decision: { id, title, revision?, url? }.';
+  if (decision === undefined || decision === null) {
+    missing.push(missingEntry('decision', 'is required', nestedHint));
+    missing.push(missingEntry('decision.id', 'is required', 'Provide decision.id.'));
+    missing.push(missingEntry('decision.title', 'is required', 'Provide decision.title.'));
+    return null;
+  }
+  if (!isPlainObject(decision)) {
+    missing.push(missingEntry('decision', 'must be a plain object', nestedHint));
+    missing.push(missingEntry('decision.id', 'is required', 'Provide decision.id.'));
+    missing.push(missingEntry('decision.title', 'is required', 'Provide decision.title.'));
+    return null;
+  }
+  for (const key of Object.keys(decision)) {
+    if (FORBIDDEN_KEYS.has(key)) continue;
+    if (!DECISION_FIELDS.includes(key)) {
+      errors.push(errorEntry('decision', 'UNKNOWN_FIELD', `is not part of ${templateName}.decision`, DECISION_HINT));
+    }
+  }
+
+  const id = requiredText(missing, decision.id, 'decision.id', {
+    max: MAX_DECISION_ID,
+    pattern: DECISION_ID_RE,
+    patternWhy: 'must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric',
+    hint: `Provide decision.id as a stable decision identifier, e.g. "${exampleId}".`,
+  });
+  const title = requiredText(missing, decision.title, 'decision.title', {
+    max: MAX_DECISION_TITLE,
+    hint: 'Provide a concise decision title (max 300 chars).',
+  });
+
+  let revision;
+  if (decision.revision !== undefined) {
+    revision = optionalText(errors, decision.revision, 'decision.revision', {
+      max: MAX_DECISION_REVISION,
+      pattern: DECISION_ID_RE,
+      patternWhy: 'must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric',
+      hint: 'Provide decision.revision as a short revision identifier (max 128 chars).',
+    });
+  }
+
+  let url;
+  if (decision.url !== undefined) {
+    if (typeof decision.url !== 'string') {
+      errors.push(
+        errorEntry('decision.url', 'INVALID_TYPE', 'must be a string', 'Provide decision.url as an http(s) URL.'),
+      );
+    } else if (!isHttpUrl(decision.url)) {
+      errors.push(
+        errorEntry(
+          'decision.url',
+          'INVALID_URL',
+          'must be an http(s) URL',
+          'Provide decision.url as a full http(s) URL (max 2000 chars).',
+        ),
+      );
+    } else {
+      url = decision.url.trim();
+    }
+  }
+
+  if (id === null || title === null) return null;
+  const normalized = { id, title };
+  if (revision !== null && revision !== undefined) normalized.revision = revision;
+  if (url !== undefined) normalized.url = url;
+  return normalized;
+}
+
+/**
+ * @param {object[]} blocks
+ * @param {{ evidenceMarkdown?: string | null, request?: { images?: any[], tables?: any[] } | null, chunkLimit?: number }} [options]
+ */
+export function appendTrailingBlocks(
+  blocks,
+  { evidenceMarkdown = null, request = null, chunkLimit = DEFAULT_BLOCK_MARKDOWN_CHUNK } = {},
+) {
+  if (evidenceMarkdown !== null && evidenceMarkdown !== undefined) {
+    const chunks = chunkMarkdown(evidenceMarkdown, chunkLimit);
+    chunks.forEach((markdown, index) => {
+      blocks.push({
+        type: 'collapsible',
+        title: chunks.length === 1 ? '查看完整证据' : `查看完整证据 (${index + 1}/${chunks.length})`,
+        expanded: false,
+        markdown,
+      });
+    });
+  }
+
+  if (Array.isArray(request?.images)) {
+    for (const image of request.images) {
+      const block = { type: 'image', img_key: image.img_key };
+      if (image.alt !== undefined) block.alt = image.alt;
+      blocks.push(block);
+    }
+  }
+
+  if (Array.isArray(request?.tables)) {
+    for (const table of request.tables) {
+      blocks.push({ type: 'table', table });
+    }
+  }
+
+  return blocks;
+}
+
+/**
+ * @param {readonly string[]} secrets
+ * @param {Set<string>} used
+ * @param {number} index
+ * @param {{ seedPrefixes?: readonly string[], fallbackPrefix?: string, maxLength?: number }} [options]
+ */
+export function safeUniqueOptionName(
+  secrets,
+  used,
+  index,
+  { seedPrefixes = ['Option'], fallbackPrefix = 'Option', maxLength = 120 } = {},
+) {
+  const letter = String.fromCharCode(65 + (index % 26));
+  const seeds = seedPrefixes.map((prefix) => `${prefix} ${letter}`);
+  for (const seed of seeds) {
+    if (
+      seed.trim() !== '' &&
+      seed.length <= maxLength &&
+      !SINGLE_LINE_CONTROL_RE.test(seed) &&
+      !used.has(seed.trim()) &&
+      pickCandidate([seed], secrets, { maxLength }) !== null
+    ) {
+      return seed.trim();
+    }
+  }
+  const generated =
+    generateCandidate(
+      {
+        alphabet: 'abcdefghijklmnopqrstuvwxyz',
+        length: Math.min(16, maxLength),
+        minLength: 1,
+        maxLength,
+      },
+      secrets,
+    ) ?? `${fallbackPrefix}${index + 1}`;
+  let candidate = generated;
+  let suffix = 1;
+  while (used.has(candidate) && candidate.length < maxLength) {
+    candidate = `${generated.slice(0, maxLength - String(suffix).length)}${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
+}
+
+/**
+ * @param {readonly any[]} items
+ * @param {{ title?: string, includeCost?: boolean }} [options]
+ */
+export function buildComparisonTable(items, { title = '方案对比', includeCost = false } = {}) {
+  const hasSummary = items.some((item) => item.summary !== undefined);
+  const hasRiskCol = includeCost
+    ? items.some((item) => item.risk !== undefined || item.cost !== undefined)
+    : items.some((item) => item.risk !== undefined);
+  const columns = [{ name: 'option', display_name: '方案' }];
+  if (hasSummary) columns.push({ name: 'summary', display_name: '概述' });
+  columns.push({ name: 'pros', display_name: '优点' }, { name: 'cons', display_name: '缺点' });
+  if (hasRiskCol) {
+    columns.push(
+      includeCost ? { name: 'risk_cost', display_name: '风险 / 成本' } : { name: 'risk', display_name: '风险' },
+    );
+  }
+  const rows = items.map((item) => {
+    const row = {
+      option: item.name,
+      pros: item.pros.map((entry) => `- ${entry}`).join('\n'),
+      cons: item.cons.map((entry) => `- ${entry}`).join('\n'),
+    };
+    if (hasSummary) row.summary = item.summary ?? '';
+    if (hasRiskCol) {
+      if (includeCost) {
+        const lines = [];
+        if (item.risk !== undefined) lines.push(`风险：${item.risk}`);
+        if (item.cost !== undefined) lines.push(`成本：${item.cost}`);
+        row.risk_cost = lines.join('\n');
+      } else {
+        row.risk = item.risk ?? '';
+      }
+    }
+    return row;
+  });
+  return {
+    title,
+    columns,
+    rows,
+  };
 }

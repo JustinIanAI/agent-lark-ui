@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 
 import {
   MIN_CHUNK_LIMIT,
+  appendTrailingBlocks,
   buildCard,
+  buildComparisonTable,
   checkSparseArray,
   chunkMarkdown,
   compileError,
@@ -23,10 +25,12 @@ import {
   requiredStringList,
   requiredText,
   safeTechIdentifier,
+  safeUniqueOptionName,
   sanitizeDiagnostics,
   sanitizeInputValue,
   scanForbiddenKeys,
   truncateText,
+  validateDecision,
   validateSourceBot,
 } from '../src/templates/shared.mjs';
 
@@ -495,4 +499,183 @@ test('ensureTechText, ensureTechOptionalText, and repairTechStringList repair in
 
   repairTechStringList(obj, 'list', 2, 10, [], 'Safe item');
   assert.deepEqual(obj.list, ['Safe item', 'valid']);
+});
+
+test('validateDecision validates structure, parameterized templateName/exampleId, revision, and url', () => {
+  const missingNull = [];
+  const errorsNull = [];
+  assert.equal(
+    validateDecision(null, missingNull, errorsNull, { templateName: 'tech-decision', exampleId: 'TD-001' }),
+    null,
+  );
+  assert.deepEqual(
+    missingNull.map((entry) => entry.field),
+    ['decision', 'decision.id', 'decision.title'],
+  );
+  assert.equal(missingNull[0].why, 'is required');
+
+  const missingArray = [];
+  assert.equal(
+    validateDecision([], missingArray, [], { templateName: 'execution-blocked', exampleId: 'EB-001' }),
+    null,
+  );
+  assert.equal(missingArray[0].why, 'must be a plain object');
+
+  const missingFields = [];
+  const errorsFields = [];
+  assert.equal(
+    validateDecision(
+      {
+        id: '-bad',
+        title: '   ',
+        revision: '-bad-rev',
+        url: 'javascript:alert(1)',
+        extra_key: true,
+      },
+      missingFields,
+      errorsFields,
+      { templateName: 'info-request', exampleId: 'IR-001' },
+    ),
+    null,
+  );
+  assert.ok(missingFields.some((entry) => entry.field === 'decision.id' && entry.hint.includes('"IR-001"')));
+  assert.ok(missingFields.some((entry) => entry.field === 'decision.title'));
+  assert.ok(
+    errorsFields.some(
+      (entry) => entry.code === 'UNKNOWN_FIELD' && entry.why === 'is not part of info-request.decision',
+    ),
+  );
+  assert.ok(errorsFields.some((entry) => entry.field === 'decision.revision' && entry.code === 'INVALID_CONTENT'));
+  assert.ok(errorsFields.some((entry) => entry.field === 'decision.url' && entry.code === 'INVALID_URL'));
+
+  const urlTypeErrors = [];
+  const partialValid = validateDecision(
+    { id: 'RC-001', title: '  Allocate GPUs  ', revision: 'v2', url: 123 },
+    [],
+    urlTypeErrors,
+    { templateName: 'resource-coordination', exampleId: 'RC-001' },
+  );
+  assert.deepEqual(partialValid, { id: 'RC-001', title: 'Allocate GPUs', revision: 'v2' });
+  assert.equal(urlTypeErrors[0].code, 'INVALID_TYPE');
+
+  const validErrors = [];
+  const validMissing = [];
+  const normalized = validateDecision(
+    { id: 'EB-001', title: '  Fix pipeline  ', revision: 'r1', url: 'https://example.com/eb/1' },
+    validMissing,
+    validErrors,
+    { templateName: 'execution-blocked', exampleId: 'EB-001' },
+  );
+  assert.deepEqual(validMissing, []);
+  assert.deepEqual(validErrors, []);
+  assert.deepEqual(normalized, {
+    id: 'EB-001',
+    title: 'Fix pipeline',
+    revision: 'r1',
+    url: 'https://example.com/eb/1',
+  });
+});
+
+test('appendTrailingBlocks appends chunked evidence, images, and tables in order', () => {
+  const blocks = [{ type: 'summary', markdown: 'Initial' }];
+  const table = { title: 'Metrics', columns: [{ name: 'k', display_name: 'K' }], rows: [{ k: 'v' }] };
+  const result = appendTrailingBlocks(blocks, {
+    evidenceMarkdown: 'line1\nline2\nline3\nline4',
+    request: {
+      images: [{ img_key: 'img_1' }, { img_key: 'img_2', alt: 'Chart' }],
+      tables: [table],
+    },
+    chunkLimit: 12,
+  });
+
+  assert.equal(result, blocks);
+  assert.equal(blocks[0].type, 'summary');
+  const collapsibles = blocks.filter((b) => b.type === 'collapsible');
+  assert.equal(collapsibles.length, 2);
+  assert.equal(collapsibles[0].title, '查看完整证据 (1/2)');
+  assert.equal(collapsibles[1].title, '查看完整证据 (2/2)');
+  assert.equal(collapsibles[0].expanded, false);
+  assert.equal(collapsibles.map((c) => c.markdown).join(''), 'line1\nline2\nline3\nline4');
+
+  const images = blocks.filter((b) => b.type === 'image');
+  assert.deepEqual(images, [
+    { type: 'image', img_key: 'img_1' },
+    { type: 'image', img_key: 'img_2', alt: 'Chart' },
+  ]);
+  assert.deepEqual(blocks[blocks.length - 1], { type: 'table', table });
+
+  // Single-chunk evidence and absent optional arrays
+  const single = appendTrailingBlocks([], { evidenceMarkdown: 'short', request: {}, chunkLimit: 100 });
+  assert.deepEqual(single, [{ type: 'collapsible', title: '查看完整证据', expanded: false, markdown: 'short' }]);
+
+  // Null evidence and null request leave blocks untouched
+  const empty = appendTrailingBlocks([], { evidenceMarkdown: null, request: null });
+  assert.deepEqual(empty, []);
+});
+
+test('safeUniqueOptionName picks safe seeds, skips secrets/duplicates, and deduplicates generated names', () => {
+  const opts = { seedPrefixes: ['Alternative', 'Option'], fallbackPrefix: 'Option', maxLength: 120 };
+  assert.equal(safeUniqueOptionName([], new Set(), 0, opts), 'Alternative A');
+  assert.equal(safeUniqueOptionName([], new Set(['Alternative A']), 0, opts), 'Option A');
+  assert.equal(safeUniqueOptionName(['Alternative'], new Set(), 0, opts), 'Option A');
+
+  // Both seeds blocked by secrets -> falls back to secret-free generated name
+  const generated = safeUniqueOptionName(['Alternative', 'Option'], new Set(), 0, opts);
+  assert.ok(typeof generated === 'string' && generated.length > 0 && generated.length <= 120);
+  assert.equal(generated.includes('Alternative'), false);
+  assert.equal(generated.includes('Option'), false);
+
+  // Deduplicates when generated candidate is already used
+  const used = new Set(['Alternative A', 'Option A', generated]);
+  const deduped = safeUniqueOptionName(['Alternative', 'Option'], used, 0, opts);
+  assert.notEqual(deduped, generated);
+  assert.equal(used.has(deduped), false);
+});
+
+test('buildComparisonTable builds standard risk column and optional includeCost risk_cost column', () => {
+  const minimal = buildComparisonTable([{ name: 'Plan A', pros: ['Fast'], cons: ['Manual'] }], {
+    title: '解除阻塞方案对比',
+  });
+  assert.equal(minimal.title, '解除阻塞方案对比');
+  assert.deepEqual(
+    minimal.columns.map((c) => c.name),
+    ['option', 'pros', 'cons'],
+  );
+  assert.deepEqual(minimal.rows, [{ option: 'Plan A', pros: '- Fast', cons: '- Manual' }]);
+
+  const withRisk = buildComparisonTable(
+    [
+      { name: 'Plan A', summary: 'Quick fix', pros: ['Fast'], cons: ['Debt'], risk: 'Low' },
+      { name: 'Plan B', pros: ['Clean'], cons: ['Slow'] },
+    ],
+    { title: '分配方案对比' },
+  );
+  assert.deepEqual(
+    withRisk.columns.map((c) => c.name),
+    ['option', 'summary', 'pros', 'cons', 'risk'],
+  );
+  assert.deepEqual(withRisk.rows[0], {
+    option: 'Plan A',
+    summary: 'Quick fix',
+    pros: '- Fast',
+    cons: '- Debt',
+    risk: 'Low',
+  });
+  assert.equal(withRisk.rows[1].summary, '');
+  assert.equal(withRisk.rows[1].risk, '');
+
+  const withCost = buildComparisonTable(
+    [
+      { name: 'Alt A', summary: 'Keep', pros: ['Zero migration'], cons: ['Coupled'], risk: 'Medium', cost: '1d' },
+      { name: 'Alt B', pros: ['Clean'], cons: ['Refactor'], cost: '3d' },
+    ],
+    { title: '方案对比', includeCost: true },
+  );
+  assert.deepEqual(
+    withCost.columns.map((c) => c.name),
+    ['option', 'summary', 'pros', 'cons', 'risk_cost'],
+  );
+  assert.equal(withCost.columns[4].display_name, '风险 / 成本');
+  assert.equal(withCost.rows[0].risk_cost, '风险：Medium\n成本：1d');
+  assert.equal(withCost.rows[1].risk_cost, '成本：3d');
 });

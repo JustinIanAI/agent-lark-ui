@@ -10,16 +10,17 @@
 
 import { MAX_BLOCK_MARKDOWN } from '../blocks.mjs';
 import { BaseDecisionTemplate, MAX_REQUEST_ID, REQUEST_ID_RE, buildEnvelopeJsonSchema } from './base-template.mjs';
-import { generateCandidate, isSafeHttpUrlValue, pickCandidate, pickSafeUrl, safeText } from './example-safe.mjs';
+import { isSafeHttpUrlValue, pickSafeUrl, safeText } from './example-safe.mjs';
 import { sanitizeTemplateUrl } from './sanitize.mjs';
 import {
+  appendTrailingBlocks,
+  buildComparisonTable,
   checkSparseArray,
   chunkMarkdown,
   deepFreeze,
   ensureTechOptionalText,
   ensureTechText,
   errorEntry,
-  isHttpUrl,
   isPlainObject,
   missingEntry,
   normalizeMultiline,
@@ -29,7 +30,9 @@ import {
   requiredStringList,
   requiredText,
   safeTechIdentifier,
+  safeUniqueOptionName,
   truncateText,
+  validateDecision,
 } from './shared.mjs';
 
 export const EXECUTION_BLOCKED_TEMPLATE = 'execution-blocked';
@@ -108,79 +111,13 @@ const REQUIRED_DOMAIN_FIELDS = Object.freeze([
   'unblock_options',
   'recommended_option',
 ]);
-const DECISION_FIELDS = Object.freeze(['id', 'title', 'revision', 'url']);
 const UNBLOCK_OPTION_FIELDS = Object.freeze(['name', 'pros', 'cons', 'summary', 'risk']);
-const DECISION_HINT = `Allowed decision fields: ${DECISION_FIELDS.join(', ')}.`;
 const UNBLOCK_OPTION_HINT = `Allowed unblock_options fields: ${UNBLOCK_OPTION_FIELDS.join(', ')}.`;
-
-function validateDecision(decision, missing, errors) {
-  const nestedHint = 'Provide decision: { id, title, revision?, url? }.';
-  if (decision === undefined || decision === null) {
-    missing.push(missingEntry('decision', 'is required', nestedHint));
-    missing.push(missingEntry('decision.id', 'is required', 'Provide decision.id.'));
-    missing.push(missingEntry('decision.title', 'is required', 'Provide decision.title.'));
-    return null;
-  }
-  if (!isPlainObject(decision)) {
-    missing.push(missingEntry('decision', 'must be a plain object', nestedHint));
-    missing.push(missingEntry('decision.id', 'is required', 'Provide decision.id.'));
-    missing.push(missingEntry('decision.title', 'is required', 'Provide decision.title.'));
-    return null;
-  }
-  for (const key of Object.keys(decision)) {
-    if (FORBIDDEN_KEYS.has(key)) continue;
-    if (!DECISION_FIELDS.includes(key)) {
-      errors.push(errorEntry('decision', 'UNKNOWN_FIELD', 'is not part of execution-blocked.decision', DECISION_HINT));
-    }
-  }
-
-  const id = requiredText(missing, decision.id, 'decision.id', {
-    max: MAX_DECISION_ID,
-    pattern: REQUEST_ID_RE,
-    patternWhy: 'must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric',
-    hint: 'Provide decision.id as a stable decision identifier, e.g. "EB-001".',
-  });
-  const title = requiredText(missing, decision.title, 'decision.title', {
-    max: MAX_DECISION_TITLE,
-    hint: 'Provide a concise decision title (max 300 chars).',
-  });
-
-  let revision;
-  if (decision.revision !== undefined) {
-    revision = optionalText(errors, decision.revision, 'decision.revision', {
-      max: MAX_DECISION_REVISION,
-      pattern: REQUEST_ID_RE,
-      patternWhy: 'must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric',
-      hint: 'Provide decision.revision as a short revision identifier (max 128 chars).',
-    });
-  }
-
-  let url;
-  if (decision.url !== undefined) {
-    if (typeof decision.url !== 'string') {
-      errors.push(
-        errorEntry('decision.url', 'INVALID_TYPE', 'must be a string', 'Provide decision.url as an http(s) URL.'),
-      );
-    } else if (!isHttpUrl(decision.url)) {
-      errors.push(
-        errorEntry(
-          'decision.url',
-          'INVALID_URL',
-          'must be an http(s) URL',
-          'Provide decision.url as a full http(s) URL (max 2000 chars).',
-        ),
-      );
-    } else {
-      url = decision.url.trim();
-    }
-  }
-
-  if (id === null || title === null) return null;
-  const normalized = { id, title };
-  if (revision !== null && revision !== undefined) normalized.revision = revision;
-  if (url !== undefined) normalized.url = url;
-  return normalized;
-}
+const OPTION_NAME_OPTIONS = Object.freeze({
+  seedPrefixes: Object.freeze(['Option', 'Unblock']),
+  fallbackPrefix: 'Option',
+  maxLength: MAX_OPTION_NAME,
+});
 
 function validateUnblockOptionItems(value, field, label, missing, errors) {
   const hint = `Provide unblock_options[].${label} as 1-10 concise strings (each <= 500 chars).`;
@@ -380,30 +317,6 @@ function validateUnblockOptions(options, missing, errors) {
   return { list, names, namesComplete, structural: true };
 }
 
-function buildComparisonTable(options) {
-  const hasSummary = options.some((option) => option.summary !== undefined);
-  const hasRisk = options.some((option) => option.risk !== undefined);
-  const columns = [{ name: 'option', display_name: '方案' }];
-  if (hasSummary) columns.push({ name: 'summary', display_name: '概述' });
-  columns.push({ name: 'pros', display_name: '优点' }, { name: 'cons', display_name: '缺点' });
-  if (hasRisk) columns.push({ name: 'risk', display_name: '风险' });
-  const rows = options.map((option) => {
-    const row = {
-      option: option.name,
-      pros: option.pros.map((item) => `- ${item}`).join('\n'),
-      cons: option.cons.map((item) => `- ${item}`).join('\n'),
-    };
-    if (hasSummary) row.summary = option.summary ?? '';
-    if (hasRisk) row.risk = option.risk ?? '';
-    return row;
-  });
-  return {
-    title: '解除阻塞方案对比',
-    columns,
-    rows,
-  };
-}
-
 export const EXECUTION_BLOCKED_JSON_SCHEMA = buildEnvelopeJsonSchema({
   $id: 'https://agent-lark-ui.dev/schemas/execution-blocked-v1.json',
   title: 'agent-lark-ui execution-blocked template input',
@@ -569,44 +482,9 @@ export const EXECUTION_BLOCKED_MINIMAL_EXAMPLE = deepFreeze({
   risks: ['A second missing file could block the rebuild'],
 });
 
-function safeOptionName(secrets, used, index) {
-  const seeds = [
-    `Option ${String.fromCharCode(65 + (index % 26))}`,
-    `Unblock ${String.fromCharCode(65 + (index % 26))}`,
-  ];
-  for (const seed of seeds) {
-    if (
-      seed.trim() !== '' &&
-      seed.length <= MAX_OPTION_NAME &&
-      !SINGLE_LINE_CONTROL_RE.test(seed) &&
-      !used.has(seed.trim()) &&
-      pickCandidate([seed], secrets, { maxLength: MAX_OPTION_NAME }) !== null
-    ) {
-      return seed.trim();
-    }
-  }
-  const generated =
-    generateCandidate(
-      {
-        alphabet: 'abcdefghijklmnopqrstuvwxyz',
-        length: Math.min(16, MAX_OPTION_NAME),
-        minLength: 1,
-        maxLength: MAX_OPTION_NAME,
-      },
-      secrets,
-    ) ?? `Option${index + 1}`;
-  let candidate = generated;
-  let suffix = 1;
-  while (used.has(candidate) && candidate.length < MAX_OPTION_NAME) {
-    candidate = `${generated.slice(0, MAX_OPTION_NAME - String(suffix).length)}${suffix}`;
-    suffix += 1;
-  }
-  return candidate;
-}
-
 function buildFallbackExecutionBlockedExample(secrets) {
-  const first = safeOptionName(secrets, new Set(), 0);
-  const second = safeOptionName(secrets, new Set([first]), 1);
+  const first = safeUniqueOptionName(secrets, new Set(), 0, OPTION_NAME_OPTIONS);
+  const second = safeUniqueOptionName(secrets, new Set([first]), 1, OPTION_NAME_OPTIONS);
   return {
     request_id: safeTechIdentifier(
       secrets,
@@ -750,11 +628,11 @@ function repairExecutionBlockedExample(sanitized, secrets) {
       name.length > MAX_OPTION_NAME ||
       SINGLE_LINE_CONTROL_RE.test(name)
     ) {
-      name = safeOptionName(secrets, usedNames, index);
+      name = safeUniqueOptionName(secrets, usedNames, index, OPTION_NAME_OPTIONS);
     } else {
       const trimmed = name.trim();
       if (usedNames.has(trimmed)) {
-        name = safeOptionName(secrets, usedNames, index);
+        name = safeUniqueOptionName(secrets, usedNames, index, OPTION_NAME_OPTIONS);
       } else {
         name = trimmed;
       }
@@ -805,6 +683,8 @@ class ExecutionBlockedTemplate extends BaseDecisionTemplate {
       exampleBot: 'deploy-bot',
       exampleRequestId: 'req_execution_blocked_123',
       redactTemplate: true,
+      tableErrorField: 'unblock_options',
+      tableErrorValueLabel: 'unblock option',
       jsonSchema: EXECUTION_BLOCKED_JSON_SCHEMA,
       minimalExample: EXECUTION_BLOCKED_MINIMAL_EXAMPLE,
     });
@@ -835,7 +715,10 @@ class ExecutionBlockedTemplate extends BaseDecisionTemplate {
   }
 
   validateDomainFields(input, missing, errors) {
-    const decision = validateDecision(input.decision, missing, errors);
+    const decision = validateDecision(input.decision, missing, errors, {
+      templateName: EXECUTION_BLOCKED_TEMPLATE,
+      exampleId: 'EB-001',
+    });
 
     const blockerSummary = requiredText(missing, input.blocker_summary, 'blocker_summary', {
       max: MAX_BLOCKER_SUMMARY,
@@ -1038,7 +921,7 @@ class ExecutionBlockedTemplate extends BaseDecisionTemplate {
       });
     }
 
-    blocks.push({ type: 'table', table: buildComparisonTable(options) });
+    blocks.push({ type: 'table', table: buildComparisonTable(options, { title: '解除阻塞方案对比' }) });
 
     if (risks.length > 0) {
       const chunks = chunkMarkdown(risks.map((item) => `- ${item}`).join('\n'), BLOCK_MARKDOWN_CHUNK);
@@ -1052,44 +935,7 @@ class ExecutionBlockedTemplate extends BaseDecisionTemplate {
       });
     }
 
-    if (evidenceMarkdown !== null) {
-      const chunks = chunkMarkdown(evidenceMarkdown, BLOCK_MARKDOWN_CHUNK);
-      chunks.forEach((markdown, index) => {
-        blocks.push({
-          type: 'collapsible',
-          title: chunks.length === 1 ? '查看完整证据' : `查看完整证据 (${index + 1}/${chunks.length})`,
-          expanded: false,
-          markdown,
-        });
-      });
-    }
-
-    for (const image of request.images) {
-      const block = { type: 'image', img_key: image.img_key };
-      if (image.alt !== undefined) block.alt = image.alt;
-      blocks.push(block);
-    }
-
-    for (const table of request.tables) {
-      blocks.push({ type: 'table', table });
-    }
-
-    return blocks;
-  }
-
-  formatRenderError(error) {
-    const isTableError =
-      error?.name === 'TableSpecError' ||
-      error?.name === 'BlocksValidationError' ||
-      /table/i.test(error?.message ?? '');
-    if (isTableError) {
-      return {
-        message: 'comparison table exceeds safe TableSpec limits; shorten unblock option values',
-        code: error?.code ?? 'COMPILE_ERROR',
-        field: 'unblock_options',
-      };
-    }
-    return super.formatRenderError(error);
+    return appendTrailingBlocks(blocks, { evidenceMarkdown, request, chunkLimit: BLOCK_MARKDOWN_CHUNK });
   }
 
   getSubjectBinding(prepared) {

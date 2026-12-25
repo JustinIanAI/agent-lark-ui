@@ -13,7 +13,9 @@ npm ci
 
 ## Local Verification Commands (CI Parity)
 
-Run these commands from the repository root before opening or updating a pull request. The first four commands match the steps in `.github/workflows/ci.yml` and must exit `0`:
+### Tier 1 — Fast Local Checks (PR & `main` CI)
+
+Run these commands from the repository root before opening or updating a pull request. Every command matches a step in `.github/workflows/ci.yml` and must exit `0`:
 
 ```bash
 # Static checks (CI job: static-checks, Node.js 22)
@@ -23,18 +25,29 @@ npm run build
 
 # Test suite (CI job: test, Node.js 22 & 24)
 npm test
-
-# Offline release gate (optional locally; requires a clean worktree and ephemeral HOME)
-npm run gate:release -- --stage all-offline --json
 ```
 
-### What Each Top-Level Script Runs
+#### What Each Command Runs
 
 - `npm run typecheck` — runs `npm run check:arch` to verify zero circular dependencies and one-way layering boundaries across `src/**/*.mjs`.
 - `npm run lint` — runs `npm run check:leaks && npm run check:docs-onboarding && npm run check:links`.
 - `npm run build` — runs `npm run check:version && npm run check:tarball` to validate version consistency and npm tarball hygiene.
 - `npm test` — runs `node --test test/*.test.mjs`.
-- `npm run gate:release` — runs `node scripts/release-gate/run-gate.mjs` for staged offline and release-readiness verification (pass flags after `--`, e.g. `npm run gate:release -- --stage all-offline --json`).
+
+### Tier 2 — Offline Release Gate (`main` & Manual Dispatch CI)
+
+`npm run gate:release` runs `node scripts/release-gate/run-gate.mjs` for staged offline and release-readiness verification (pass flags after `--`, e.g. `--json`). Run the end-to-end offline release gate (`static`, `c1`–`c7`, `c10`, with `c8` skipped when Codex CLI is not installed):
+
+```bash
+# Offline release gate (CI job: release-gate, Node.js 22)
+npm run gate:release -- --stage all-offline --codex-mode skip --report /tmp/release-gate-report.json
+```
+
+Requirements when running the release gate:
+- Start from a **clean git worktree** (`git status --porcelain` must be empty); otherwise stage `c10` fails with `C10_WORKTREE_DIRTY`.
+- Write `--report` to a path **outside** the tracked repository tree (for example `/tmp/release-gate-report.json`) so the report file itself does not dirty the git worktree.
+- Pass `--codex-mode skip` on standard runners or local environments without Codex CLI installed.
+- Automated npm registry publishing and owner sign-off evidence (`c9 --final`) remain manual.
 
 ### Individual Guard Scripts
 

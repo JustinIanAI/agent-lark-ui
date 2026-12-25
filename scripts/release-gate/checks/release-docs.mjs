@@ -4,6 +4,7 @@ import process from 'node:process';
 
 import { runCommand, redact } from '../lib/exec.mjs';
 import { createSandbox, sandboxEnv, assertIsolatedEnv, readHostAccessLog } from '../lib/sandbox.mjs';
+import { RELEASE_DOCS_SANITIZATION_PATTERNS } from '../../lib/secret-patterns.mjs';
 import {
   PENDING_MARKER,
   headingIndex,
@@ -55,17 +56,7 @@ function releaseProcessContract(version) {
 
 const USER_DOCS = ['README.md', 'docs/QUICKSTART.md', 'docs/INTEGRATIONS.md', 'docs/AGENT-ONBOARDING.md'];
 const WAVE36_RE = /INB-00[123]|Message Recall|Message Append|Priority Interrupt/i;
-const SANITIZATION_PATTERNS = [
-  { name: 'secret_assignment', re: /\b(?:LARK_APP_SECRET|FEISHU_APP_SECRET)\s*=\s*["']?(?!<|\.\.\.|your|[A-Z_]+=)[A-Za-z0-9._-]{8,}/ },
-  { name: 'sentinel_secret', re: /secret-sentinel/i },
-  { name: 'bearer_token', re: /Bearer\s+[A-Za-z0-9._-]{8,}/ },
-  { name: 'live_app_id', re: /\bcli_[0-9a-f]{12,}/i },
-  { name: 'live_chat_id', re: /\boc_[0-9a-f]{12,}/i },
-  { name: 'live_user_id', re: /\bou_[0-9a-f]{12,}/i },
-  { name: 'live_message_id', re: /\bom_[0-9a-f]{12,}/i },
-  { name: 'webhook_url', re: /https:\/\/open\.feishu\.cn\/open-apis\/bot\/v2\/hook\// },
-  { name: 'host_home_path', re: /(?:\/Users\/[A-Za-z0-9._-]+|\/home\/[A-Za-z0-9._-]+|\/root\/|[A-Za-z]:\\Users\\)/ },
-];
+const SANITIZATION_PATTERNS = RELEASE_DOCS_SANITIZATION_PATTERNS;
 
 function sanitizeFindings(text) {
   const hits = [];

@@ -11,6 +11,12 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 import { runGuardCli } from './lib/guard-cli.mjs';
+import {
+  FEISHU_ID_PATTERNS,
+  SECRET_ASSIGNMENT_PATTERN,
+  TARBALL_SECRET_PATTERNS,
+  isPlaceholderSecretValue,
+} from './lib/secret-patterns.mjs';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const DEFAULT_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '..');
@@ -203,16 +209,6 @@ const ENV_PLACEHOLDER_KEYS = [
 ];
 const PLACEHOLDER_RE = /^(?:|x+|your_[A-Za-z0-9_]*|.*example.*)$/i;
 
-// Fragment-composed patterns so this guard passes scripts/check-leaks.mjs.
-const SECRET_PATTERNS = [
-  { name: 'cli_app_id', re: new RegExp('\\bcli_' + '[a-f0-9]{16}\\b') },
-  { name: 'real_chat_id', re: new RegExp('\\boc_' + '[0-9a-f]{20,}\\b') },
-  { name: 'real_user_id', re: new RegExp('\\bou_' + '[0-9a-f]{20,}\\b') },
-  { name: 'bearer_token', re: /\bBearer\s+[A-Za-z0-9._~+\/-]{20,}/i },
-  { name: 'host_home_prefix', re: new RegExp('/Us' + 'ers/') },
-];
-const SECRET_ASSIGN_RE = /\b(?:LARK_APP_SECRET|FEISHU_APP_SECRET)\s*=\s*["']?([A-Za-z0-9._-]{16,})["']?/;
-const ENV_ID_RE = new RegExp('(?:oc_' + '[0-9a-f]{16,})|(?:ou_' + '[0-9a-f]{16,})|(?:cli_' + '[0-9a-f]{12,})');
 const TEXT_EXTENSIONS = new Set(['.md', '.json', '.mjs', '.example']);
 
 function normalizePackPath(value) {
@@ -517,7 +513,7 @@ function checkEnvExample(text, findings) {
       }
     }
   }
-  if (ENV_ID_RE.test(text)) {
+  if (FEISHU_ID_PATTERNS.some((pattern) => pattern.re.test(text))) {
     pushFinding(findings, 'CONTENT_SECRET_FOUND', '.env.example', '.env.example contains a real-looking credential or chat id');
   }
 }
@@ -542,12 +538,13 @@ function checkPackedContents(root, paths, pkg, findings) {
       checkEnvExample(text, findings);
     } else {
       for (const [index, line] of text.split(/\r?\n/).entries()) {
-        for (const pattern of SECRET_PATTERNS) {
+        for (const pattern of TARBALL_SECRET_PATTERNS) {
           if (pattern.re.test(line)) {
             pushFinding(findings, 'CONTENT_SECRET_FOUND', p, `line ${index + 1} matches ${pattern.name}`);
           }
         }
-        if (SECRET_ASSIGN_RE.test(line)) {
+        const secretAssign = SECRET_ASSIGNMENT_PATTERN.re.exec(line);
+        if (secretAssign && !isPlaceholderSecretValue(secretAssign[1])) {
           pushFinding(findings, 'CONTENT_SECRET_FOUND', p, `line ${index + 1} contains a secret assignment`);
         }
       }

@@ -766,15 +766,18 @@ export function createSendHandler(ctx) {
       if (!result || result.ok !== true) {
         const apiError = result?.error ?? {};
         const code = typeof apiError.code === 'string' && apiError.code.length > 0 ? apiError.code : 'SEND_FAILED';
+        const message = scrubFeedDedupFailure(apiError.message, 'Feishu send failed');
         const failure = {
           ok: false,
           code,
           template: templateField === null ? null : safeTemplateName(templateField, secrets),
           request_id: typeof result?.request_id === 'string' ? result.request_id : outboundRequest.request_id,
-          message: scrubFeedDedupFailure(apiError.message, 'Feishu send failed'),
+          message,
         };
-        if (result?.persisted === false) {
+        if (result?.persisted === false || result?.delivery === 'orphan') {
           failure.persisted = false;
+          failure.delivery =
+            typeof result?.delivery === 'string' && result.delivery !== '' ? result.delivery : 'orphan';
           if (typeof result.message_id === 'string') {
             failure.message_id = result.message_id;
           }
@@ -787,6 +790,12 @@ export function createSendHandler(ctx) {
           if (typeof result.orphan_patch_error === 'string' && result.orphan_patch_error !== '') {
             failure.orphan_patch_error = scrubFeedDedupFailure(result.orphan_patch_error, 'orphan patch failed');
           }
+          /** @type {{ code: string; message: string; reason?: string }} */
+          const nestedError = { code, message };
+          if (typeof apiError.reason === 'string' && apiError.reason !== '') {
+            nestedError.reason = scrubFeedDedupFailure(apiError.reason, apiError.reason);
+          }
+          failure.error = nestedError;
         }
         if (ackMessageId !== undefined) {
           failure.ack = { ok: false, skipped: true, reason: 'send_failed' };

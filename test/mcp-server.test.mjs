@@ -1729,3 +1729,88 @@ test('async-metrics: 10 MiB get_decision_metrics with reconcile=true reads each 
     fsPromises.default.open = origOpen;
   }
 });
+
+test('lifecycle tools align INVALID_TOOL_ARGUMENTS fields, client-injection config guard, and STORE_ERROR code', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-lifecycle-align-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const storePath = path.join(dir, 'hitl-requests.json');
+  const store = new HitlRequestStore({ filePath: storePath });
+  store.register(
+    normalizeDecisionRequest({
+      request_id: 'req_lc_align_1',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Lifecycle alignment',
+      summary: 'Verify lifecycle tools align error envelopes and client injection.',
+    }),
+    { message_id: 'om_lc_align_1', chat_id: 'oc_lc_align_1' },
+  );
+
+  let patchCalls = 0;
+  const fakeClient = {
+    im: {
+      message: {
+        patch: async () => {
+          patchCalls += 1;
+          return { code: 0 };
+        },
+      },
+    },
+  };
+
+  // Client injection without env credentials must succeed (no CONFIG_ERROR), matching mark_decision_applied.
+  const server = createMcpServer({ env: {}, client: fakeClient, storePath, cwd: dir });
+
+  for (const toolName of ['invalidate_decision_card', 'cancel_decision_card']) {
+    const schemaInvalid = await callTool(server, 1, toolName, {
+      request_id: 'req_lc_align_1',
+      extra_field: true,
+    });
+    assert.equal(schemaInvalid.result.isError, true, toolName);
+    assert.equal(schemaInvalid.payload.code, 'INVALID_TOOL_ARGUMENTS', toolName);
+    assert.equal(schemaInvalid.payload.request_id, 'req_lc_align_1', toolName);
+    assert.equal(schemaInvalid.payload.message, 'Invalid tool arguments.', toolName);
+
+    const pathInvalid = await callTool(server, 2, toolName, {
+      request_id: 'req_lc_align_1',
+      store_path: '/etc/passwd',
+    });
+    assert.equal(pathInvalid.result.isError, true, toolName);
+    assert.equal(pathInvalid.payload.code, 'INVALID_TOOL_ARGUMENTS', toolName);
+    assert.equal(pathInvalid.payload.request_id, 'req_lc_align_1', toolName);
+    assert.equal(pathInvalid.payload.message, 'Invalid tool arguments.', toolName);
+
+    const reasonInvalid = await callTool(server, 3, toolName, {
+      request_id: 'req_lc_align_1',
+      reason: '   ',
+    });
+    assert.equal(reasonInvalid.result.isError, true, toolName);
+    assert.equal(reasonInvalid.payload.code, 'INVALID_TOOL_ARGUMENTS', toolName);
+    assert.equal(reasonInvalid.payload.request_id, 'req_lc_align_1', toolName);
+    assert.match(reasonInvalid.payload.message, /reason/, toolName);
+  }
+
+  const cancelled = await callTool(server, 4, 'cancel_decision_card', {
+    request_id: 'req_lc_align_1',
+    reason: 'no longer needed',
+  });
+  assert.equal(cancelled.result.isError, false, JSON.stringify(cancelled.payload));
+  assert.equal(cancelled.payload.ok, true);
+  assert.equal(cancelled.payload.status, 'cancelled');
+  assert.equal(patchCalls, 1);
+
+  // Live store error returns STORE_ERROR (not LIFECYCLE_FAILED).
+  const badStoreServer = createMcpServer({
+    env: {},
+    client: fakeClient,
+    storePath: '/dev/null/unreachable-store.json',
+  });
+  const storeErr = await callTool(badStoreServer, 5, 'invalidate_decision_card', {
+    request_id: 'req_lc_align_1',
+  });
+  assert.equal(storeErr.result.isError, true);
+  assert.equal(storeErr.payload.ok, false);
+  assert.equal(storeErr.payload.code, 'STORE_ERROR');
+  assert.equal(storeErr.payload.tool, 'invalidate_decision_card');
+  assert.equal(storeErr.payload.request_id, 'req_lc_align_1');
+});

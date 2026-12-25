@@ -2513,3 +2513,54 @@ test('rejected and inbound-disabled events leave DedupeCache untouched and keep 
 
   assert.equal(calls.length, 0);
 });
+
+test('startBridge schedules periodic hitlStore.maintain() outside callbacks and cleans up in stopBackgroundTimers', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-bridge-maintain-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const hitlStorePath = path.join(dir, 'hitl.json');
+  const hitlStoreDir = `${hitlStorePath}.d`;
+  fs.mkdirSync(hitlStoreDir, { recursive: true, mode: 0o700 });
+
+  // Plant an old orphan temp file (> 10 min) to verify background maintain() runs.
+  const oldTemp = path.join(hitlStoreDir, '.tmp-old-bridge-orphan');
+  fs.writeFileSync(oldTemp, 'partial', 'utf8');
+  const oldTime = new Date(Date.now() - 15 * 60_000);
+  fs.utimesSync(oldTemp, oldTime, oldTime);
+
+  const { logger } = captureLogger();
+  const fakeSdk = {
+    LoggerLevel: { fatal: 0, error: 1, warn: 2, info: 3, debug: 4 },
+    Domain: { Feishu: 'feishu' },
+    Client: class FakeClient {},
+    EventDispatcher: class FakeDispatcher {
+      register() {
+        return this;
+      }
+    },
+    WSClient: class FakeWSClient {
+      async start() {}
+    },
+  };
+
+  const bridge = await startBridge({
+    config: makeConfig({
+      hitlStorePath,
+      hitlMaintainMs: 25,
+      inboundInboxDir: '',
+      outboxPath: '',
+      auditPath: '',
+    }),
+    logger,
+    sdk: fakeSdk,
+  });
+  t.after(() => bridge.stopBackgroundTimers());
+
+  // Wait up to 500ms for the periodic background maintenance timer to sweep oldTemp.
+  const deadline = Date.now() + 500;
+  while (fs.existsSync(oldTemp) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(fs.existsSync(oldTemp), false, 'periodic hitlStore.maintain() must sweep stale orphan temps');
+
+  bridge.stopBackgroundTimers();
+});

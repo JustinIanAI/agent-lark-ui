@@ -8,18 +8,18 @@
 
 import fs from 'node:fs';
 import { UsageError } from './cli-helpers.mjs';
-import { headerTemplateForIntent } from './im-capability.mjs';
+import { OFFICIAL_CARD_HEADER_COLORS, headerTemplateForIntent } from './im-capability.mjs';
 import { parseEnvFile, resolveEnvFilePath } from './config.mjs';
 import { scrubConfiguredSecrets } from './secret-scrub.mjs';
 import { renderTableElements } from './table-card.mjs';
 import {
   REPLY_FOLD_MIN_BYTES,
-  foldedEntriesToPanelElements,
   hasUnescapedPipe,
   isHorizontalRule,
   normalizeMarkdownForCard,
   parseDelimiterRow,
   splitTableRow,
+  substituteFoldedMarkdown,
 } from './markdown-normalize.mjs';
 
 // R2 P1-1: placeholders are rewritten to a unique indexed form per chunk so
@@ -37,20 +37,7 @@ export { REPLY_FOLD_MIN_BYTES };
 
 export const MAX_REPLY_TITLE_LENGTH = 200;
 
-export const REPLY_HEADER_TEMPLATES = Object.freeze([
-  'blue',
-  'wathet',
-  'turquoise',
-  'green',
-  'yellow',
-  'orange',
-  'red',
-  'carmine',
-  'violet',
-  'purple',
-  'indigo',
-  'grey',
-]);
+export const REPLY_HEADER_TEMPLATES = OFFICIAL_CARD_HEADER_COLORS;
 
 const DEFAULT_HEADER_TEMPLATE = 'blue';
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
@@ -1124,14 +1111,9 @@ export function buildCardContentWithMeta(markdown, options) {
   const segments = parseMarkdownSegments(source);
   // UX-005 folded[] → collapsible_panel wiring (§3.1): each folded entry's
   // placeholder is a single-line Markdown comment emitted by the normalizer
-  // inside the block it replaced. We scan ALL segments for ALL placeholders
-  // sequentially — multiple oversized blocks in the same markdown segment
-  // (or across chunk boundaries) are each substituted 1:1.
-  const panels = foldedEntriesToPanelElements(folded);
-  // R2 P1-1: placeholders are unique per entry (indexed suffix added before
-  // chunking), so each chunk substitutes the entries IT contains by exact
-  // placeholder match — never a sequential cursor that assumes chunk order.
-  const panelByPlaceholder = new Map(folded.map((entry, index) => [entry.placeholder, panels[index]]));
+  // inside the block it replaced. R2 P1-1: placeholders are unique per entry
+  // (indexed suffix added before chunking), so each segment substitutes the
+  // entries IT contains by exact placeholder match — never a sequential cursor.
   const elements = [];
   let tableIndex = 0;
   for (const segment of segments) {
@@ -1144,34 +1126,7 @@ export function buildCardContentWithMeta(markdown, options) {
       }
       continue;
     }
-    // Substitute ALL folded placeholders that appear in this segment
-    const lines = segment.content.split('\n');
-    const output = [];
-    for (const line of lines) {
-      if (panelByPlaceholder.has(line)) {
-        output.push(panelByPlaceholder.get(line));
-      } else {
-        output.push(line);
-      }
-    }
-    // Rejoin: mix of strings (markdown lines) and panel elements
-    const content = [];
-    let currentLines = [];
-    for (const item of output) {
-      if (item && typeof item === 'object' && item.tag === 'collapsible_panel') {
-        if (currentLines.length > 0) {
-          content.push({ tag: 'markdown', content: currentLines.join('\n') });
-          currentLines = [];
-        }
-        content.push(item);
-      } else {
-        currentLines.push(item);
-      }
-    }
-    if (currentLines.length > 0) {
-      content.push({ tag: 'markdown', content: currentLines.join('\n') });
-    }
-    elements.push(...content);
+    elements.push(...substituteFoldedMarkdown(segment.content, folded));
   }
   if (elements.length === 0) {
     // Whitespace-only input still yields a structurally valid Card 2.0 body.

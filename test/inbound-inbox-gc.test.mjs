@@ -56,23 +56,39 @@ function revFileName(messageId, rev) {
 }
 
 function revPath(dir, messageId, rev) {
-  return path.join(dir, revFileName(messageId, rev));
+  const name = revFileName(messageId, rev);
+  for (const sub of [path.join(dir, 'active'), path.join(dir, 'terminal'), dir]) {
+    const candidate = path.join(sub, name);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return path.join(dir, 'active', name);
 }
 
 function revisionNumbers(dir, messageId) {
   const prefix = `i-${hashId(messageId)}.r`;
-  return fs
-    .readdirSync(dir)
-    .filter((name) => name.startsWith(prefix) && name.endsWith('.json'))
-    .map((name) => Number(/\.r(\d{6})\.json$/.exec(name)[1]))
-    .sort((a, b) => a - b);
+  const revs = [];
+  for (const sub of [path.join(dir, 'active'), path.join(dir, 'terminal'), dir]) {
+    if (!fs.existsSync(sub)) continue;
+    for (const name of fs.readdirSync(sub)) {
+      if (name.startsWith(prefix) && name.endsWith('.json')) {
+        revs.push(Number(/\.r(\d{6})\.json$/.exec(name)[1]));
+      }
+    }
+  }
+  return revs.sort((a, b) => a - b);
 }
 
 function allRevisionFiles(dir) {
-  return fs
-    .readdirSync(dir)
-    .filter((name) => /^i-[0-9a-f]{64}\.r\d{6}\.json$/.test(name))
-    .sort();
+  const files = [];
+  for (const sub of [path.join(dir, 'active'), path.join(dir, 'terminal'), dir]) {
+    if (!fs.existsSync(sub)) continue;
+    for (const name of fs.readdirSync(sub)) {
+      if (/^i-[0-9a-f]{64}\.r\d{6}\.json$/.test(name)) {
+        files.push(path.relative(dir, path.join(sub, name)));
+      }
+    }
+  }
+  return files.sort();
 }
 
 /** Enqueue + enrichment done (r1..r3): dispatchable `received`. */
@@ -518,14 +534,14 @@ test('regression: gc() removes expired records and old revisions in a single dir
 
   readdirCount = 0;
   const result = inbox.gc({ at: T0 + 10_000 });
-  assert.equal(readdirCount, 1, 'gc() must scan inboxDir exactly once');
+  assert.equal(readdirCount, 3, 'gc() must scan active/, terminal/, and legacy root once each');
   assert.equal(fs.existsSync(tmpFile), false, 'orphan temp removed');
   assert.deepEqual(revisionNumbers(dir, 'om_ack'), [], 'expired acked removed');
   assert.deepEqual(revisionNumbers(dir, 'om_recall'), [], 'expired recalled removed');
   assert.deepEqual(revisionNumbers(dir, 'om_dl'), [], 'expired dead_letter removed');
   assert.deepEqual(revisionNumbers(dir, 'om_live'), [4, 5], 'old revisions pruned');
   assert.equal(result.prunedRevisions, 3);
-  assert.ok(result.removed >= 14);
+  assert.equal(result.removed, 7);
 });
 
 test('regression: readRevisionCandidate() rejects symlinks and oversized files as corrupt without JSON.parse and never falls back', (t) => {
@@ -620,8 +636,72 @@ test('gc: deletes expired versionless legacy terminal records while skipping bou
   fs.writeFileSync(liveFile, JSON.stringify(liveEntry), 'utf8');
 
   const res = inbox.gc({ at: T0 + 2_000 });
-  assert.equal(res.removed, 6, 'all 6 revisions of expired versionless acked record should be removed');
+  assert.equal(res.removed, 1, 'expired versionless terminal acked record should be removed');
   assert.equal(res.prunedRevisions, 0, 'versionless non-expired record should not be revision-pruned');
   assert.deepEqual(revisionNumbers(dir, 'om_legacy_acked'), []);
   assert.deepEqual(revisionNumbers(dir, 'om_legacy_live'), [1, 2, 3, 4, 5]);
+});
+
+test('gc: cleans stale active/ revisions when terminal/ holds a higher non-expired revision (crash recovery)', (t) => {
+  const dir = tempDir(t);
+  const activeDir = path.join(dir, 'active');
+  const terminalDir = path.join(dir, 'terminal');
+  const inbox = makeInbox(dir, { retentionMs: 86_400_000, maxRevisionsPerRecord: 2 });
+
+  seedDispatchable(inbox, 'om_crash_gc', 'oc_1');
+  const claimed = inbox.claimBatch('oc_1', { at: T0 });
+  const dispatched = inbox.markDispatched(['om_crash_gc'], { batchId: claimed[0].batch_id, at: T0 + 1 });
+  assert.equal(dispatched.state_version, 5);
+
+  // Simulate crash: r6 (acked) exists in terminal/ while r1..r5 still linger in active/.
+  fs.mkdirSync(terminalDir, { recursive: true, mode: 0o700 });
+  const r6 = { ...dispatched, state: 'acked', acked_at: T0 + 2, state_version: 6 };
+  fs.writeFileSync(path.join(terminalDir, revFileName('om_crash_gc', 6)), JSON.stringify(r6), { mode: 0o600 });
+
+  // Even though maxRevisionsPerRecord=2 would normally keep r5, r5 is in active/ while latest r6 is in terminal/.
+  const res = inbox.gc({ at: T0 + 100 });
+  assert.equal(res.prunedRevisions, 5, 'all 5 stale active/ revisions must be reclaimed by gc()');
+  assert.deepEqual(
+    fs.readdirSync(activeDir).filter((name) => name.endsWith('.json')),
+    [],
+    'active/ must be completely clean after gc()',
+  );
+  assert.deepEqual(revisionNumbers(dir, 'om_crash_gc'), [6]);
+  assert.equal(inbox.recordFor('om_crash_gc').state, 'acked');
+});
+
+test('gc: sweeps orphan .tmp-* files in active/ and terminal/ and expires legacy root records', (t) => {
+  const dir = tempDir(t);
+  const activeDir = path.join(dir, 'active');
+  const terminalDir = path.join(dir, 'terminal');
+  const inbox = makeInbox(dir, { retentionMs: 1_000, deadLetterRetentionMs: 5_000 });
+
+  fs.mkdirSync(activeDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(terminalDir, { recursive: true, mode: 0o700 });
+  const activeTmp = path.join(activeDir, '.tmp-orphan-active');
+  const terminalTmp = path.join(terminalDir, '.tmp-orphan-terminal');
+  fs.writeFileSync(activeTmp, 'x', 'utf8');
+  fs.writeFileSync(terminalTmp, 'x', 'utf8');
+  const oldDate = new Date(T0 - 700_000);
+  fs.utimesSync(activeTmp, oldDate, oldDate);
+  fs.utimesSync(terminalTmp, oldDate, oldDate);
+
+  // Legacy flat-dir acked record in root <inboxDir>
+  const legacyAck = {
+    inbox_version: 1,
+    message_id: 'om_flat_exp',
+    chat_id: 'oc_1',
+    received_at: T0,
+    state: 'acked',
+    acked_at: T0,
+    state_version: 1,
+  };
+  const legacyFile = path.join(dir, revFileName('om_flat_exp', 1));
+  fs.writeFileSync(legacyFile, JSON.stringify(legacyAck), { mode: 0o600 });
+
+  const res = inbox.gc({ at: T0 + 2_000 });
+  assert.equal(fs.existsSync(activeTmp), false);
+  assert.equal(fs.existsSync(terminalTmp), false);
+  assert.equal(fs.existsSync(legacyFile), false);
+  assert.equal(res.removed, 3);
 });

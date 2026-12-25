@@ -64,10 +64,17 @@ function makeInbox(t, options = {}) {
 }
 
 function recordFiles(dir) {
-  return fs
-    .readdirSync(dir)
-    .filter((name) => /^i-[0-9a-f]{64}\.r\d{6}\.json$/.test(name))
-    .sort();
+  const dirs = [path.join(dir, 'active'), path.join(dir, 'terminal'), dir];
+  const out = [];
+  for (const d of dirs) {
+    if (!fs.existsSync(d)) continue;
+    for (const name of fs.readdirSync(d)) {
+      if (/^i-[0-9a-f]{64}\.r\d{6}\.json$/.test(name)) {
+        out.push(path.relative(dir, path.join(d, name)));
+      }
+    }
+  }
+  return out.sort();
 }
 
 function markReady(inbox, messageId) {
@@ -144,12 +151,13 @@ test('V11-T2 recall: received -> recalled and repeat is already_recalled without
   assert.equal(result.record.recall_source, 'inbound_event');
   assert.equal(result.record.recalled_after_dispatch, false);
   assert.equal(result.record.state_version, 2);
-  assert.equal(recordFiles(dir).length, before + 1);
+  // Transitioning received -> recalled moves the record from active/ to terminal/ and unlinks superseded active/ r1.
+  assert.equal(recordFiles(dir).length, 1);
 
   const repeat = inbox.markRecalled('om_1', { at: 1_800_000_000_000 });
   assert.equal(repeat.outcome, 'already_recalled');
   assert.equal(repeat.record.state_version, 2);
-  assert.equal(recordFiles(dir).length, before + 1);
+  assert.equal(recordFiles(dir).length, 1);
   assert.equal(inbox.recordFor('om_1').state_version, 2);
 });
 

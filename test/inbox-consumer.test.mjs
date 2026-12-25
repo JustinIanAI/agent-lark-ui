@@ -771,9 +771,9 @@ test('regression: claimInboundQueue reuses a single snapshot with O(1) directory
   assert.equal(res.ok, true);
   assert.equal(res.claimed_count, 5);
   assert.equal(snapshotCalls, 1, 'claimInboundQueue must call snapshot() exactly once');
-  // 1 scan for snapshot() + 5 post-link readHighest() scans inside publish() = 6 total.
-  // Without snapshot reuse, 25 chats would trigger 2 + 1 + 25 + 5 + 5 = 38+ scans.
-  assert.equal(readdirCount, 6, 'claimInboundQueue must perform O(1) directory scans independent of chat count');
+  // 2 scans for snapshot() (active + legacy root) + 5 * 3 post-link readHighest() scans inside publish() = 17 total.
+  // Independent of the 25 chats and 95 retained terminal acked records.
+  assert.equal(readdirCount, 17, 'claimInboundQueue must perform O(1) directory scans independent of chat count');
 });
 
 test('regression: claimInboundQueue multi-batch single-chat preserves priority, append_of, and CAS conflict handling', (t) => {
@@ -829,8 +829,9 @@ test('regression: claimInboundQueue multi-batch single-chat preserves priority, 
     message_ids: ['om_g1'],
     root_id: 'root_a',
   });
-  // 1 scan for snapshot() + 3 post-link readHighest() scans inside publish() = 4 total.
-  assert.equal(readdirCount, 4, 'multi-batch single-chat claim must reuse the single snapshot');
+  // 2 scans for snapshot() (active + legacy root) + 2 resolveAppendOf() terminal/ scans (om_steer, om_followup have root_id)
+  // + 3 * 3 post-link readHighest() scans inside publish() = 13 total.
+  assert.equal(readdirCount, 13, 'multi-batch single-chat claim must reuse the single snapshot');
 
   // CAS conflict handling: a conflict on one chat stops that chat cleanly while claiming another chat.
   const casDir = tempDir(t);
@@ -853,9 +854,10 @@ test('regression: claimInboundQueue multi-batch single-chat preserves priority, 
   addReady(casInbox, 'om_cas_a', 'oc_a', clock);
   addReady(casInbox, 'om_cas_b', 'oc_b', clock);
   // Find om_cas_a's revision filename prefix so all claim attempts on it lose CAS (EEXIST).
-  const casFilesBefore = fs.readdirSync(casDir).filter((name) => name.endsWith('.r000003.json'));
+  const casActiveDir = path.join(casDir, 'active');
+  const casFilesBefore = fs.readdirSync(casActiveDir).filter((name) => name.endsWith('.r000003.json'));
   const omCasAFile = casFilesBefore.find((name) =>
-    fs.readFileSync(path.join(casDir, name), 'utf8').includes('"om_cas_a"'),
+    fs.readFileSync(path.join(casActiveDir, name), 'utf8').includes('"om_cas_a"'),
   );
   blockCasTarget = omCasAFile.split('.')[0];
   const casResult = claimInboundQueue({ inbox: casInbox, limit: 2, at: clock + 10 });

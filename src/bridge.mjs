@@ -547,21 +547,15 @@ export function createIncomingHandler({
     // unclaimed for the next tick/notify.
     for (let groupIndex = 0; groupIndex < 100; groupIndex += 1) {
       const effectiveBypassCoalesce = bypassCoalesce === true && !coalesceWindows.has(chatId);
-      const claimOptions =
-        groupIndex === 0 && records
-          ? {
-              at: nowMs(),
-              steerOnly,
-              ...(effectiveBypassCoalesce ? { bypassCoalesce: true } : {}),
-              records,
-            }
-          : {
-              at: nowMs(),
-              steerOnly,
-              ...(effectiveBypassCoalesce ? { bypassCoalesce: true } : {}),
-            };
+      const claimOptions = {
+        at: nowMs(),
+        steerOnly,
+        ...(effectiveBypassCoalesce ? { bypassCoalesce: true } : {}),
+        ...(records ? { records } : {}),
+      };
       const claimed = inbox.claimBatch(chatId, claimOptions);
       if (claimed.length === 0) break;
+      records = mergeSnapshotRecords(records, claimed);
       const ids = claimed.map((record) => record.message_id);
       const batchId = claimed[0].batch_id;
       const leaseId = claimed[0].lease_id;
@@ -594,12 +588,49 @@ export function createIncomingHandler({
           // logged sanitized and can never release or re-key the delivered
           // batch.
           try {
-            inbox.markDispatched(ids, {
+            const dispatchedAt = nowMs();
+            const finalized = inbox.markDispatched(ids, {
               batchId,
-              at: nowMs(),
+              at: dispatchedAt,
               ...(typeof leaseId === 'string' && leaseId !== '' ? { leaseId } : {}),
               afterDelivery: true,
             });
+            if (records) {
+              if (finalized && Array.isArray(finalized.dispatched_ids)) {
+                const dispatchedSet = new Set(finalized.dispatched_ids);
+                const recalledSet = new Set(Array.isArray(finalized.recalled_ids) ? finalized.recalled_ids : []);
+                const finalizedUpdates = claimed.map((record) => {
+                  if (recalledSet.has(record.message_id)) {
+                    return {
+                      ...record,
+                      state: 'recalled',
+                      recalled_at: record.recalled_at ?? dispatchedAt,
+                      recalled_after_dispatch: true,
+                      lease_id: null,
+                      lease_expires_at: null,
+                      state_version: (Number(record.state_version) || 0) + 1,
+                    };
+                  }
+                  if (dispatchedSet.has(record.message_id)) {
+                    return {
+                      ...record,
+                      state: 'dispatched',
+                      dispatched_at: dispatchedAt,
+                      lease_id: null,
+                      lease_expires_at: null,
+                      batch_id: record.batch_id ?? batchId ?? null,
+                      state_version: (Number(record.state_version) || 0) + 1,
+                    };
+                  }
+                  return record;
+                });
+                records = mergeSnapshotRecords(records, finalizedUpdates);
+              } else if (Array.isArray(finalized)) {
+                records = mergeSnapshotRecords(records, finalized);
+              } else if (finalized && typeof finalized === 'object' && finalized.message_id) {
+                records = mergeSnapshotRecords(records, [finalized]);
+              }
+            }
           } catch (error) {
             logger?.warn?.('Inbound dispatch final state update failed', {
               event: 'inbound_dispatch_finalize_failed',

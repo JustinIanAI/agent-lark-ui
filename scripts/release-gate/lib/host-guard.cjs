@@ -16,7 +16,6 @@
 
   const origAppendFileSync = fs.appendFileSync;
   const origRealpathSync = fs.realpathSync;
-  const origRealpathSyncNative = fs.realpathSync && fs.realpathSync.native;
   const origLstatSync = fs.lstatSync;
   const origReaddirSync = fs.readdirSync;
   const origGlobSync = fs.globSync;

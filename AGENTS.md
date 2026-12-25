@@ -28,7 +28,7 @@ npm run format
 
 # Test suite & offline release gate (CI job: test, Node.js 22, 24 & 26)
 npm test
-npm run gate:release -- --stage static,c1,c2,c3,c4,c5,c6,c10,release-docs
+npm run gate:release -- --stage static,c1,c2,c3,c4,c5,c6,c7,c10,release-docs
 ```
 
 #### What Each Command Runs
@@ -38,19 +38,25 @@ npm run gate:release -- --stage static,c1,c2,c3,c4,c5,c6,c10,release-docs
 - `npm run format` — runs `biome format --write` to auto-format `.mjs` modules in `src/`, `bin/`, `scripts/`, and `test/`.
 - `npm run build` — runs `npm run check:version && npm run check:tarball` (`scripts/tarball-hygiene-guard.mjs`) to validate version consistency and npm tarball hygiene.
 - `npm test` — runs `node --test test/*.test.mjs`.
-- `npm run gate:release -- --stage static,c1,c2,c3,c4,c5,c6,c10,release-docs` — runs the automated offline release-gate stages (clean tarball install, offline smoke, CLI onboarding, host-pollution guard self-test, and release-docs checks). Stages `c8` (Codex CLI) and `c9` (live Feishu tenant sign-off) remain outside CI because they require external credentials. Note: when `c10` runs alongside other stages, the git worktree must be clean; to test `c10` or `c4` individually on a dirty worktree, run `npm run gate:release -- --stage c10` or `npm run gate:release -- --stage c4`.
+- `npm run gate:release -- --stage static,c1,c2,c3,c4,c5,c6,c7,c10,release-docs` — runs the automated offline release-gate stages (clean tarball install, offline smoke, CLI onboarding, MCP stdio E2E, host-pollution guard self-test, and release-docs checks). Stages `c8` (Codex CLI) and `c9` (live Feishu tenant sign-off) remain outside CI because they require external credentials. Note: when `c10` runs alongside other stages, the git worktree must be clean; to test `c10` or `c4` individually on a dirty worktree, run `npm run gate:release -- --stage c10` or `npm run gate:release -- --stage c4`.
 
-### Tier 2 — Offline Release Gate (`main` & Manual Dispatch CI)
+### Tier 2 — Offline Release Gate (`main`, Tag Release & Manual Dispatch CI)
 
-`npm run gate:release` runs `node scripts/release-gate/run-gate.mjs` for staged offline and release-readiness verification (pass flags after `--`, e.g. `--json`). Run the end-to-end offline release gate (`static`, `c1`–`c7`, `c10`, with `c8` skipped when Codex CLI is not installed):
+`npm run gate:release` runs `node scripts/release-gate/run-gate.mjs` for staged offline and release-readiness verification (pass flags after `--`, e.g. `--json`). Run the end-to-end offline release gate (`static`, `unit-tests`, `c1`–`c7`, `c10`, and `release-docs`, with deterministic offline `c4` and `c8` skipped when Codex CLI is not installed):
 
 ```bash
-# Offline release gate (CI job: release-gate, Node.js 22)
+# Offline release gate + release-docs (release.yml job: release-gate, Node.js 22)
+npm run gate:release -- --stage all-offline,release-docs --codex-mode skip --report /tmp/release-gate-report.json
+
+# Offline release gate (ci.yml job: release-gate, Node.js 22)
 npm run gate:release -- --stage all-offline --codex-mode skip --report /tmp/release-gate-report.json
 ```
 
+In `.github/workflows/release.yml`, the dedicated read-only `release-gate` job (`permissions: { contents: read }`, `fetch-depth: 0`) runs `npm run gate:release -- --stage all-offline,release-docs --codex-mode skip --report "${{ runner.temp }}/release-gate-report.json"` in parallel with `verify-and-pack` before `attest` and `publish-npm`, and uploads the JSON report artifact (`release-gate-report-<run_id>-<run_attempt>`) with `if: always()`.
+
 Requirements when running the release gate:
 - Start from a **clean git worktree** (`git status --porcelain` must be empty); otherwise stage `c10` fails with `C10_WORKTREE_DIRTY`.
+- Use a **full git history with tags** (not a shallow clone; in CI configure `fetch-depth: 0` and `fetch-tags: true`) so post-release `c9` detection can resolve `refs/tags/v<version>` and commit ancestry.
 - Write `--report` to a path **outside** the tracked repository tree (for example `/tmp/release-gate-report.json`) so the report file itself does not dirty the git worktree.
 - Pass `--codex-mode skip` on standard runners or local environments without Codex CLI installed.
 - Automated npm registry publishing and owner sign-off evidence (`c9 --final`) remain manual.

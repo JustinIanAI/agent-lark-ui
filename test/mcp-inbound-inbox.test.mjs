@@ -296,7 +296,7 @@ test('MCP claim_inbound_batch claims whole groups under one shared lease and hon
   inbox.enqueue(record('om_p', 'oc_1'));
 
   const server = createMcpServer({
-    env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir },
+    env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir, AGENT_LARK_INBOUND_COALESCE_MS: '0' },
     cwd: dir,
     inboxNow: () => clock,
   });
@@ -360,12 +360,12 @@ test('MCP concurrent claim_inbound_batch calls converge all-or-nothing', async (
   addReady(inbox, 'om_1', 'oc_1', t0);
   addReady(inbox, 'om_2', 'oc_1', t0);
   const a = createMcpServer({
-    env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir },
+    env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir, AGENT_LARK_INBOUND_COALESCE_MS: '0' },
     cwd: dir,
     inboxNow: () => t0,
   });
   const b = createMcpServer({
-    env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir },
+    env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir, AGENT_LARK_INBOUND_COALESCE_MS: '0' },
     cwd: dir,
     inboxNow: () => t0,
   });
@@ -430,7 +430,11 @@ test('MCP ack_inbound_messages is lease-fenced, idempotent, deduped and reports 
   inbox.markDeadLetter(['om_dead'], { at: t0, error: 'dead' });
 
   const server = createMcpServer({
-    env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir, LARK_APP_SECRET: 'mcp-secret-sentinel-12345' },
+    env: {
+      AGENT_LARK_INBOUND_INBOX_DIR: inboxDir,
+      AGENT_LARK_INBOUND_COALESCE_MS: '0',
+      LARK_APP_SECRET: 'mcp-secret-sentinel-12345',
+    },
     cwd: dir,
     inboxNow: () => clock,
   });
@@ -516,7 +520,7 @@ test('S1-N1: inbox read and publish I/O failures never leak absolute paths acros
   addReady(inbox, 'om_b', 'oc_1', t0);
   addReady(inbox, 'om_c', 'oc_2', t0);
   const server = createMcpServer({
-    env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir },
+    env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir, AGENT_LARK_INBOUND_COALESCE_MS: '0' },
     cwd: dir,
     inboxNow: () => t0,
   });
@@ -637,4 +641,62 @@ test('S1-N1: inbox read and publish I/O failures never leak absolute paths acros
   assert.equal(ackOk.payload.ok, true);
   assert.deepEqual(ackOk.payload.acked, ['om_a']);
   assert.equal(inbox.recordFor('om_a').state, 'acked');
+});
+
+test('MCP peek_inbound_inbox and claim_inbound_batch stay O(active) on cold open and read-only without active/ or terminal/', async (t) => {
+  const dir = tmpDir(t);
+  const emptyDir = path.join(dir, 'empty-configured-inbox');
+  fs.mkdirSync(emptyDir, { recursive: true, mode: 0o700 });
+  const emptyServer = createMcpServer({
+    env: { AGENT_LARK_INBOUND_INBOX_DIR: emptyDir },
+    inboxNow: () => 1_700_000_000_000,
+  });
+  const emptyPeek = await callTool(emptyServer, 1, 'peek_inbound_inbox', {});
+  assert.equal(emptyPeek.result.isError, false);
+  assert.equal(emptyPeek.payload.total_batches, 0);
+  assert.equal(fs.existsSync(path.join(emptyDir, 'active')), false, 'peek must not create active/');
+  assert.equal(fs.existsSync(path.join(emptyDir, 'terminal')), false, 'peek must not create terminal/');
+
+  // Seed 50 acked records in terminal/ and 1 active ready record in active/.
+  const inboxDir = path.join(dir, 'partitioned-inbox');
+  let clock = 1_700_000_000_000;
+  const inbox = createInboundInbox({ dir: inboxDir, now: () => ++clock, coalesceMs: 0, scrubber: (text) => text });
+  for (let i = 0; i < 50; i += 1) {
+    const id = `om_mcp_ack_${i}`;
+    addReady(inbox, id, `oc_${i % 5}`, clock);
+    const claimed = inbox.claimBatch(`oc_${i % 5}`, { at: clock });
+    inbox.ackClaimed(id, { leaseId: claimed[0].lease_id, at: clock });
+  }
+  addReady(inbox, 'om_mcp_live', 'oc_live', clock);
+
+  const terminalDir = path.join(inboxDir, 'terminal');
+  const origLstat = fs.lstatSync;
+  let terminalLstats = 0;
+  /** @type {any} */ (fs).lstatSync = (target, ...rest) => {
+    if (String(target).startsWith(terminalDir)) terminalLstats += 1;
+    return origLstat(target, ...rest);
+  };
+  try {
+    const server = createMcpServer({
+      env: { AGENT_LARK_INBOUND_INBOX_DIR: inboxDir, AGENT_LARK_INBOUND_COALESCE_MS: '0' },
+      inboxNow: () => ++clock,
+    });
+    const peekRes = await callTool(server, 2, 'peek_inbound_inbox', {});
+    assert.equal(peekRes.result.isError, false);
+    assert.equal(peekRes.payload.total_batches, 1);
+    assert.equal(peekRes.payload.batches[0].message_ids[0], 'om_mcp_live');
+    assert.equal(terminalLstats, 0, 'cold-open peek_inbound_inbox must not lstat any file in terminal/');
+
+    const claimRes = await callTool(server, 3, 'claim_inbound_batch', { limit: 5 });
+    assert.equal(claimRes.result.isError, false);
+    assert.equal(claimRes.payload.claimed_count, 1);
+    assert.equal(claimRes.payload.batches[0].records[0].message_id, 'om_mcp_live');
+    assert.equal(
+      terminalLstats,
+      0,
+      'cold-open non-threaded claim_inbound_batch must not lstat retained terminal/ files',
+    );
+  } finally {
+    /** @type {any} */ (fs).lstatSync = origLstat;
+  }
 });

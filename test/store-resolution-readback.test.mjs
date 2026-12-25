@@ -602,7 +602,7 @@ test('REQ-W35-015/017: MCP descriptions, live readback success and orphan failur
   assert.equal(second.payload.ok, true, JSON.stringify(second.payload));
   assert.equal(new HitlRequestStore({ filePath: secondStore }).get('req_mcp_store_2').status, 'pending');
 
-  // Orphan failure mapping maps persisted/message/chat/orphan fields and failure code.
+  // Orphan failure mapping maps persisted/delivery/message/chat/orphan fields and nested error.
   const { client: orphanClient, calls: orphanCalls } = makeClient();
   const orphanServer = createMcpServer({
     env: { LARK_APP_ID: 'app_test', LARK_APP_SECRET: 'secret_test' },
@@ -616,12 +616,65 @@ test('REQ-W35-015/017: MCP descriptions, live readback success and orphan failur
   assert.equal(orphan.isError, true);
   assert.equal(orphan.payload.ok, false);
   assert.equal(orphan.payload.code, 'STORE_PERSIST_FAILED');
+  assert.equal(typeof orphan.payload.message, 'string');
   assert.equal(orphan.payload.persisted, false);
+  assert.equal(orphan.payload.delivery, 'orphan');
   assert.equal(orphan.payload.message_id, 'om_store_1');
   assert.equal(orphan.payload.chat_id, 'oc_test_chat');
   assert.equal(orphan.payload.orphan_card_patched, true);
+  assert.equal(orphan.payload.error?.code, 'STORE_PERSIST_FAILED');
+  assert.equal(orphan.payload.error?.message, orphan.payload.message);
   assert.equal(orphanCalls.create.length, 1);
   assert.equal(orphanCalls.patch.length, 1);
+
+  // Orphan readback failure preserves delivery: 'orphan' and nested error.reason alongside top-level code/message.
+  const readbackChannel = {
+    id: 'feishu',
+    async sendDecisionCard({ request: outbound, chatId }) {
+      return {
+        ok: false,
+        request_id: outbound.request_id,
+        message_id: 'om_orphan_rb_1',
+        chat_id: chatId,
+        persisted: false,
+        delivery: 'orphan',
+        orphan_card_patched: true,
+        error: {
+          code: 'STORE_READBACK_FAILED',
+          message: 'Store readback verification failed (missing_record).',
+          reason: 'missing_record',
+        },
+      };
+    },
+  };
+  const readbackRegistry = {
+    has: (id) => id === 'feishu',
+    get: (id) => (id === 'feishu' ? readbackChannel : undefined),
+    list: () => ['feishu'],
+  };
+  const readbackServer = createMcpServer({
+    env: {},
+    channelRegistry: readbackRegistry,
+    cwd: dir,
+  });
+  const readbackOrphan = await callTool(readbackServer, 5, 'send_decision_card', {
+    request: request({ request_id: 'req_mcp_orphan_rb' }),
+    chat_id: 'oc_test_chat',
+  });
+  assert.equal(readbackOrphan.isError, true);
+  assert.equal(readbackOrphan.payload.ok, false);
+  assert.equal(readbackOrphan.payload.code, 'STORE_READBACK_FAILED');
+  assert.equal(readbackOrphan.payload.message, 'Store readback verification failed (missing_record).');
+  assert.equal(readbackOrphan.payload.persisted, false);
+  assert.equal(readbackOrphan.payload.delivery, 'orphan');
+  assert.equal(readbackOrphan.payload.message_id, 'om_orphan_rb_1');
+  assert.equal(readbackOrphan.payload.chat_id, 'oc_test_chat');
+  assert.equal(readbackOrphan.payload.orphan_card_patched, true);
+  assert.deepEqual(readbackOrphan.payload.error, {
+    code: 'STORE_READBACK_FAILED',
+    message: 'Store readback verification failed (missing_record).',
+    reason: 'missing_record',
+  });
 });
 
 test('REQ-W35-015: bridge uses canonical resolver when config lacks hitlStorePath', async (t) => {

@@ -104,7 +104,7 @@ class StrictJsonParser {
     this.pos += word.length;
   }
 
-  parseHex4(path) {
+  parseHex4() {
     let value = 0;
     for (let i = 0; i < 4; i += 1) {
       const pos = this.pos + i;
@@ -161,7 +161,7 @@ class StrictJsonParser {
           this.fail('INVALID_JSON', path, 'invalid string escape in JSON input');
         }
         this.pos = pos + 1;
-        const unit = this.parseHex4(path);
+        const unit = this.parseHex4();
         if (unit < 0) {
           this.fail('INVALID_JSON', path, 'invalid Unicode escape in JSON input');
         }
@@ -171,7 +171,7 @@ class StrictJsonParser {
             this.fail('INVALID_UNICODE', path, 'unpaired surrogate in JSON string');
           }
           this.pos = pos + 2;
-          const low = this.parseHex4(path);
+          const low = this.parseHex4();
           if (low < 0) {
             this.fail('INVALID_JSON', path, 'invalid Unicode escape in JSON input');
           }

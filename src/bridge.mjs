@@ -45,6 +45,7 @@ import { deriveContextHint, deriveContextHintFromRecord, normalizeContextHint } 
 export { DEFAULT_INBOUND_GC_MS };
 
 export const DEFAULT_MEDIA_DOWNLOAD_CONCURRENCY = 4;
+export const DEFAULT_HITL_MAINTAIN_MS = 300_000;
 
 /** Service secrets that must never appear in an expansion failure reason. */
 function mergeForwardSecrets(config) {
@@ -256,7 +257,8 @@ export function createIncomingHandler({
   const coalesceMs = Number(config?.inboundCoalesceMs ?? 0);
   const ackTimeoutMs = Number(config?.inboundAckTimeoutMs ?? 60_000);
   const earlyFlush = config?.inboundEarlyFlush !== false;
-  const sleepFn = typeof sleep === 'function' ? sleep : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const hasCustomSleep = typeof sleep === 'function';
+  const sleepFn = hasCustomSleep ? sleep : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const logSecrets = () => mergeForwardSecrets(config);
   const redactError = (error) => sanitizeError(error, { secrets: logSecrets() });
   const sanitizeFailureReason = (error) => {
@@ -533,7 +535,7 @@ export function createIncomingHandler({
     return records.map((record) => byId.get(record.message_id) ?? record);
   }
 
-  async function dispatchChat(chatId, { steerOnly = false } = {}) {
+  async function dispatchChat(chatId, { steerOnly = false, bypassCoalesce = false } = {}) {
     if (inboundDisabled) return;
     if (!inbox) return;
     let records = typeof inbox.snapshot === 'function' ? inbox.snapshot() : null;
@@ -545,10 +547,16 @@ export function createIncomingHandler({
     // on failure release/dead-letter and stop so the remaining groups stay
     // unclaimed for the next tick/notify.
     for (let groupIndex = 0; groupIndex < 100; groupIndex += 1) {
-      const claimOptions =
-        groupIndex === 0 && records ? { at: nowMs(), steerOnly, records } : { at: nowMs(), steerOnly };
+      const effectiveBypassCoalesce = bypassCoalesce === true && !coalesceWindows.has(chatId);
+      const claimOptions = {
+        at: nowMs(),
+        steerOnly,
+        ...(effectiveBypassCoalesce ? { bypassCoalesce: true } : {}),
+        ...(records ? { records } : {}),
+      };
       const claimed = inbox.claimBatch(chatId, claimOptions);
       if (claimed.length === 0) break;
+      records = mergeSnapshotRecords(records, claimed);
       const ids = claimed.map((record) => record.message_id);
       const batchId = claimed[0].batch_id;
       const leaseId = claimed[0].lease_id;
@@ -581,12 +589,49 @@ export function createIncomingHandler({
           // logged sanitized and can never release or re-key the delivered
           // batch.
           try {
-            inbox.markDispatched(ids, {
+            const dispatchedAt = nowMs();
+            const finalized = inbox.markDispatched(ids, {
               batchId,
-              at: nowMs(),
+              at: dispatchedAt,
               ...(typeof leaseId === 'string' && leaseId !== '' ? { leaseId } : {}),
               afterDelivery: true,
             });
+            if (records) {
+              if (finalized && Array.isArray(finalized.dispatched_ids)) {
+                const dispatchedSet = new Set(finalized.dispatched_ids);
+                const recalledSet = new Set(Array.isArray(finalized.recalled_ids) ? finalized.recalled_ids : []);
+                const finalizedUpdates = claimed.map((record) => {
+                  if (recalledSet.has(record.message_id)) {
+                    return {
+                      ...record,
+                      state: 'recalled',
+                      recalled_at: record.recalled_at ?? dispatchedAt,
+                      recalled_after_dispatch: true,
+                      lease_id: null,
+                      lease_expires_at: null,
+                      state_version: (Number(record.state_version) || 0) + 1,
+                    };
+                  }
+                  if (dispatchedSet.has(record.message_id)) {
+                    return {
+                      ...record,
+                      state: 'dispatched',
+                      dispatched_at: dispatchedAt,
+                      lease_id: null,
+                      lease_expires_at: null,
+                      batch_id: record.batch_id ?? batchId ?? null,
+                      state_version: (Number(record.state_version) || 0) + 1,
+                    };
+                  }
+                  return record;
+                });
+                records = mergeSnapshotRecords(records, finalizedUpdates);
+              } else if (Array.isArray(finalized)) {
+                records = mergeSnapshotRecords(records, finalized);
+              } else if (finalized && typeof finalized === 'object' && finalized.message_id) {
+                records = mergeSnapshotRecords(records, [finalized]);
+              }
+            }
           } catch (error) {
             logger?.warn?.('Inbound dispatch final state update failed', {
               event: 'inbound_dispatch_finalize_failed',
@@ -763,12 +808,12 @@ export function createIncomingHandler({
     }
   }
 
-  function notify(chatId, { steerOnly = false } = {}) {
+  function notify(chatId, { steerOnly = false, bypassCoalesce = false } = {}) {
     if (inboundDisabled) return Promise.resolve();
     const previous = inflight.get(chatId) ?? Promise.resolve();
     const next = previous
       .catch(() => undefined)
-      .then(() => dispatchChat(chatId, { steerOnly }))
+      .then(() => dispatchChat(chatId, { steerOnly, bypassCoalesce }))
       .finally(() => {
         if (inflight.get(chatId) === next) inflight.delete(chatId);
       });
@@ -785,14 +830,55 @@ export function createIncomingHandler({
     const existing = coalesceWindows.get(chatId);
     if (existing) return existing;
     const enrichments = new Set();
-    const win = { enrichments, closed: null };
-    win.closed = Promise.resolve(sleepFn(coalesceMs)).then(async () => {
+    let cancelled = false;
+    let timer = null;
+    /** @type {(value?: any) => void} */
+    let resolveClosed = () => {};
+    const closed = new Promise((resolve) => {
+      resolveClosed = resolve;
+    });
+    const win = {
+      enrichments,
+      closed,
+      cancel() {
+        if (cancelled) return;
+        cancelled = true;
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (coalesceWindows.get(chatId) === win) coalesceWindows.delete(chatId);
+        resolveClosed();
+      },
+    };
+    const onWindowClose = async () => {
+      if (cancelled) return;
       if (coalesceWindows.get(chatId) === win) coalesceWindows.delete(chatId);
       await Promise.allSettled([...enrichments]);
-      return notify(chatId);
-    });
+      if (cancelled) return;
+      return notify(chatId, { bypassCoalesce: true });
+    };
+    if (hasCustomSleep) {
+      Promise.resolve(sleep(coalesceMs)).then(
+        () => onWindowClose().finally(() => resolveClosed()),
+        () => resolveClosed(),
+      );
+    } else {
+      timer = setTimeout(() => {
+        timer = null;
+        onWindowClose().finally(() => resolveClosed());
+      }, coalesceMs);
+      if (typeof timer.unref === 'function') timer.unref();
+    }
     coalesceWindows.set(chatId, win);
     return win;
+  }
+
+  function stop() {
+    for (const win of [...coalesceWindows.values()]) {
+      win.cancel();
+    }
+    coalesceWindows.clear();
   }
 
   function schedule(record) {
@@ -877,12 +963,21 @@ export function createIncomingHandler({
     }
 
     for (const [chatId, chatRecords] of byChat) {
+      const windowOpen = coalesceWindows.has(chatId);
       for (const record of chatRecords) {
         if (record.state !== 'received') continue;
+        const hasBatchId = typeof record.batch_id === 'string' && record.batch_id !== '';
+        const isEarlyFlushSteer = earlyFlush && normalizeContextHint(record.context_hint).delivery_intent === 'steer';
+        const withinCoalesce =
+          !hasBatchId &&
+          !isEarlyFlushSteer &&
+          (windowOpen || (coalesceMs > 0 && nowValue - (Number(record.received_at) || 0) < coalesceMs));
+        if (withinCoalesce) continue;
+        const dispatchOptions = isEarlyFlushSteer && windowOpen ? { steerOnly: true } : undefined;
         if (record.enrichment === 'pending') {
-          scheduleNow(record);
+          scheduleNow(record, dispatchOptions);
         } else if (record.enrichment === 'done' || record.enrichment === 'failed') {
-          track(notify(chatId));
+          track(notify(chatId, dispatchOptions));
           break;
         }
       }
@@ -1220,6 +1315,7 @@ export function createIncomingHandler({
 
   handleFeishuEvent.flush = flush;
   handleFeishuEvent.tick = tick;
+  handleFeishuEvent.stop = stop;
   handleFeishuEvent.handleRecallEvent = handleRecallEvent;
   return handleFeishuEvent;
 }
@@ -1636,6 +1732,8 @@ export async function startBridge({
   let tickTimer = null;
   let sweepTimer = null;
   let gcTimer = null;
+  let hitlMaintainTimer = null;
+  let hitlMaintainRunning = false;
   const scheduleSweep = createSweepScheduler(
     () =>
       runInboundSweep({
@@ -1661,6 +1759,7 @@ export async function startBridge({
     scheduleSweep(options);
   };
   const stopBackgroundTimers = () => {
+    handler.stop?.();
     scheduleSweep.stop();
     if (tickTimer) {
       clearInterval(tickTimer);
@@ -1673,6 +1772,10 @@ export async function startBridge({
     if (gcTimer) {
       clearInterval(gcTimer);
       gcTimer = null;
+    }
+    if (hitlMaintainTimer) {
+      clearInterval(hitlMaintainTimer);
+      hitlMaintainTimer = null;
     }
     outboxScheduler?.stop();
   };
@@ -1769,6 +1872,26 @@ export async function startBridge({
       }
     }, gcIntervalMs);
     if (typeof gcTimer.unref === 'function') gcTimer.unref();
+  }
+  const hitlMaintainIntervalMs =
+    config.hitlMaintainMs === undefined || config.hitlMaintainMs === null
+      ? DEFAULT_HITL_MAINTAIN_MS
+      : Number(config.hitlMaintainMs);
+  if (hitlStore.filePath && Number.isFinite(hitlMaintainIntervalMs) && hitlMaintainIntervalMs > 0) {
+    hitlMaintainTimer = setInterval(() => {
+      if (hitlMaintainRunning) return;
+      hitlMaintainRunning = true;
+      try {
+        hitlStore.maintain();
+      } catch (error) {
+        logger.warn('hitl store maintenance failed', {
+          error: sanitizeError(error, { secrets: configuredSecrets }),
+        });
+      } finally {
+        hitlMaintainRunning = false;
+      }
+    }, hitlMaintainIntervalMs);
+    if (typeof hitlMaintainTimer.unref === 'function') hitlMaintainTimer.unref();
   }
 
   return {

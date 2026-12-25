@@ -176,6 +176,7 @@ test('MCP send_decision_card dispatches sendDecisionCard and completeReaction vi
   const inbox = createInboundInbox({
     dir: inboxDir,
     now: () => 1_700_000_000_000,
+    coalesceMs: 0,
     scrubber: (text) => String(text ?? ''),
   });
   const at = 1_700_000_000_000;

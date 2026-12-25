@@ -22,12 +22,16 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  DEFAULT_ASYNC_CONCURRENCY,
   ensurePrivateDir,
   isoMs,
   isoNow as nowIso,
+  mapBoundedAsync,
   publishCasFile,
   readDirSafe,
+  readDirSafeAsync,
   readHardenedText,
+  readHardenedTextAsync,
   sweepOrphanTemps,
   unlinkBestEffort,
 } from './internal/cas-fs.mjs';
@@ -43,6 +47,7 @@ export const COMPACT_AFTER_RECORDS = 2000;
 export const COMPACT_MIN_AGE_MS = 60_000;
 export const RESOLVED_COMPACT_MIN_AGE_MS = 86_400_000;
 export const COMPACTED_STATUS = 'compacted';
+export const DEFAULT_MAX_KNOWN_COMPACTED_HASHES = 10_000;
 
 const TERMINAL_STATUSES = new Set(['resolved', 'applied', 'failed', 'expired', 'invalidated', 'cancelled']);
 const COMPACTION_STATUSES = new Set(['applied', 'failed', 'invalidated', 'cancelled', 'expired', 'resolved']);
@@ -81,6 +86,13 @@ function validateLeaseMs(value) {
   return value;
 }
 
+function validateMaxKnownCompactedHashes(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value) || value <= 0) {
+    throw new HitlStoreError('maxKnownCompactedHashes must be a positive finite integer.');
+  }
+  return value;
+}
+
 function cleanSingleLine(value, field, fallback = null) {
   if (value === undefined || value === null) return fallback;
   if (typeof value !== 'string') {
@@ -101,12 +113,15 @@ function leaseIdFrom(options) {
   return undefined;
 }
 
+function normalizeRecordInPlace(record) {
+  if (record.execution === undefined) record.execution = null;
+  if (record.processing === undefined) record.processing = null;
+  if (record.resolution === undefined) record.resolution = null;
+  return record;
+}
+
 function normalizeRecord(record) {
-  const next = structuredClone(record);
-  if (next.execution === undefined) next.execution = null;
-  if (next.processing === undefined) next.processing = null;
-  if (next.resolution === undefined) next.resolution = null;
-  return next;
+  return normalizeRecordInPlace(structuredClone(record));
 }
 
 function normalizeLegacyRecord(raw, key) {
@@ -202,10 +217,8 @@ export class HitlRequestStore {
   #memory = new Map();
   #memoryGeneration = new Map();
   #memoryAllocations = new Map();
-  #crashCleanupDone = false;
   #knownCompactedHashes = new Set();
-  #lastCompactCheckCount = 0;
-  #lastCompactCheckMs = 0;
+  #maxKnownCompactedHashes;
   #legacyAbsent = false;
 
   /**
@@ -214,12 +227,14 @@ export class HitlRequestStore {
    * @param {() => (Date|string|number)} [options.now]
    * @param {number} [options.processingLeaseMs]
    * @param {(text: string) => string} [options.scrubber]
+   * @param {number} [options.maxKnownCompactedHashes]
    */
   constructor({
     filePath = null,
     now = () => new Date(),
     processingLeaseMs = DEFAULT_PROCESSING_LEASE_MS,
     scrubber = null,
+    maxKnownCompactedHashes = DEFAULT_MAX_KNOWN_COMPACTED_HASHES,
   } = {}) {
     this.#filePath = filePath ? path.resolve(filePath) : null;
     this.#storeDirPath = this.#filePath
@@ -227,6 +242,7 @@ export class HitlRequestStore {
       : null;
     this.#now = now;
     this.#processingLeaseMs = validateLeaseMs(processingLeaseMs);
+    this.#maxKnownCompactedHashes = validateMaxKnownCompactedHashes(maxKnownCompactedHashes);
     if (scrubber !== null && typeof scrubber !== 'function') {
       throw new HitlStoreError('scrubber must be a function.');
     }
@@ -245,12 +261,40 @@ export class HitlRequestStore {
     return this.#processingLeaseMs;
   }
 
+  get knownCompactedHashCount() {
+    return this.#knownCompactedHashes.size;
+  }
+
+  get maxKnownCompactedHashes() {
+    return this.#maxKnownCompactedHashes;
+  }
+
+  #rememberCompactedHash(hash) {
+    if (this.#knownCompactedHashes.has(hash)) return;
+    while (this.#knownCompactedHashes.size >= this.#maxKnownCompactedHashes) {
+      const oldest = this.#knownCompactedHashes.values().next().value;
+      if (oldest === undefined) break;
+      this.#knownCompactedHashes.delete(oldest);
+    }
+    this.#knownCompactedHashes.add(hash);
+  }
+
   // -------------------------------------------------------------------------
   // Low-level read helpers (pure, zero writes)
   // -------------------------------------------------------------------------
 
   #readdirSafe(dir) {
     return readDirSafe(dir, {
+      emptyValue: null,
+      onError: (error) =>
+        new HitlStoreError(`Unable to read HITL store directory (${dir}).`, {
+          cause: error,
+        }),
+    });
+  }
+
+  #readdirSafeAsync(dir) {
+    return readDirSafeAsync(dir, {
       emptyValue: null,
       onError: (error) =>
         new HitlStoreError(`Unable to read HITL store directory (${dir}).`, {
@@ -267,16 +311,15 @@ export class HitlRequestStore {
     return read.text;
   }
 
-  #readLegacyFile() {
-    if (!this.#filePath) return null;
-    const read = readHardenedText(this.#filePath, {
-      maxBytes: HITL_MAX_LEGACY_FILE_BYTES,
-    });
+  async #readTextAsync(file) {
+    const read = await readHardenedTextAsync(file, { maxBytes: HITL_MAX_ENTRY_BYTES });
     if (read.quarantined) {
-      throw new HitlStoreError(`Unable to read legacy HITL request store (${this.#filePath}).`);
+      throw new HitlStoreError(`HITL store file is corrupt or unreadable (${file}).`);
     }
-    if (read.text === null) return null;
-    const raw = read.text;
+    return read.text;
+  }
+
+  #parseLegacyFileText(raw) {
     let parsed;
     try {
       parsed = JSON.parse(raw);
@@ -300,6 +343,30 @@ export class HitlRequestStore {
       fingerprint: sha256Hex(raw),
       requests,
     };
+  }
+
+  #readLegacyFile() {
+    if (!this.#filePath) return null;
+    const read = readHardenedText(this.#filePath, {
+      maxBytes: HITL_MAX_LEGACY_FILE_BYTES,
+    });
+    if (read.quarantined) {
+      throw new HitlStoreError(`Unable to read legacy HITL request store (${this.#filePath}).`);
+    }
+    if (read.text === null) return null;
+    return this.#parseLegacyFileText(read.text);
+  }
+
+  async #readLegacyFileAsync() {
+    if (!this.#filePath) return null;
+    const read = await readHardenedTextAsync(this.#filePath, {
+      maxBytes: HITL_MAX_LEGACY_FILE_BYTES,
+    });
+    if (read.quarantined) {
+      throw new HitlStoreError(`Unable to read legacy HITL request store (${this.#filePath}).`);
+    }
+    if (read.text === null) return null;
+    return this.#parseLegacyFileText(read.text);
   }
 
   #parseRevisionText(text, file, { expectedHash, expectedRevision, requestedId = undefined }) {
@@ -343,8 +410,7 @@ export class HitlRequestStore {
     };
   }
 
-  #collectRevisionMatchesForHash(hash, rootNamesOverride = null) {
-    const dir = this.#storeDirPath;
+  #mergeRevisionMatches(hash, actDir, actNames, tombDir, tombNames, rootDir, rootNames) {
     const prefix = `r-${hash}.r`;
     const byRevision = new Map();
     const scan = (scanDir, names, { isTombstoneDir, isFlat }) => {
@@ -371,13 +437,32 @@ export class HitlRequestStore {
         }
       }
     };
-    const actDir = activeShardDir(dir, hash);
-    scan(actDir, this.#readdirSafe(actDir), { isTombstoneDir: false, isFlat: false });
-    const tombDir = tombstoneShardDir(dir, hash);
-    scan(tombDir, this.#readdirSafe(tombDir), { isTombstoneDir: true, isFlat: false });
-    const rootNames = rootNamesOverride ?? this.#readdirSafe(dir);
-    scan(dir, rootNames, { isTombstoneDir: false, isFlat: true });
+    scan(actDir, actNames, { isTombstoneDir: false, isFlat: false });
+    scan(tombDir, tombNames, { isTombstoneDir: true, isFlat: false });
+    scan(rootDir, rootNames, { isTombstoneDir: false, isFlat: true });
     return [...byRevision.values()].sort((a, b) => a.revision - b.revision);
+  }
+
+  #collectRevisionMatchesForHash(hash, rootNamesOverride = null) {
+    const dir = this.#storeDirPath;
+    const actDir = activeShardDir(dir, hash);
+    const tombDir = tombstoneShardDir(dir, hash);
+    const actNames = this.#readdirSafe(actDir);
+    const tombNames = this.#readdirSafe(tombDir);
+    const rootNames = rootNamesOverride ?? this.#readdirSafe(dir);
+    return this.#mergeRevisionMatches(hash, actDir, actNames, tombDir, tombNames, dir, rootNames);
+  }
+
+  async #collectRevisionMatchesForHashAsync(hash, rootNamesOverride = null) {
+    const dir = this.#storeDirPath;
+    const actDir = activeShardDir(dir, hash);
+    const tombDir = tombstoneShardDir(dir, hash);
+    const [actNames, tombNames, rootNames] = await Promise.all([
+      this.#readdirSafeAsync(actDir),
+      this.#readdirSafeAsync(tombDir),
+      rootNamesOverride !== null ? Promise.resolve(rootNamesOverride) : this.#readdirSafeAsync(dir),
+    ]);
+    return this.#mergeRevisionMatches(hash, actDir, actNames, tombDir, tombNames, dir, rootNames);
   }
 
   #hasTombstoneForHash(hash) {
@@ -403,6 +488,35 @@ export class HitlRequestStore {
       if (text === null) {
         // Concurrent compaction may have unlinked this slot after publishing a
         // higher tombstone; re-scan once to pick up the new highest revision.
+        continue;
+      }
+      const parsed = this.#parseRevisionText(text, highestMeta.file, {
+        expectedHash: hash,
+        expectedRevision: highestMeta.revision,
+        requestedId: requestId,
+      });
+      return {
+        hash,
+        highest: {
+          ...parsed,
+          file: highestMeta.file,
+          isTombstoneDir: highestMeta.isTombstoneDir,
+          isFlat: highestMeta.isFlat,
+        },
+        revisionSet: matched.map((item) => item.revision),
+      };
+    }
+    return { hash, highest: null, revisionSet: [] };
+  }
+
+  async #readRevisionEntriesForRequestAsync(requestId, rootNamesOverride = null) {
+    const hash = sha256Hex(requestId);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const matched = await this.#collectRevisionMatchesForHashAsync(hash, attempt === 0 ? rootNamesOverride : null);
+      if (matched.length === 0) return { hash, highest: null, revisionSet: [] };
+      const highestMeta = matched[matched.length - 1];
+      const text = await this.#readTextAsync(highestMeta.file);
+      if (text === null) {
         continue;
       }
       const parsed = this.#parseRevisionText(text, highestMeta.file, {
@@ -514,7 +628,7 @@ export class HitlRequestStore {
       const id = highest.record.request_id;
       const compacted = highest.record.status === COMPACTED_STATUS;
       if (compacted) {
-        this.#knownCompactedHashes.add(hash);
+        this.#rememberCompactedHash(hash);
       }
       const revSet = [...new Set(files.map((entry) => entry.revision))].sort((a, b) => a - b);
       result.set(id, {
@@ -528,6 +642,142 @@ export class HitlRequestStore {
         isTombstoneDir: highest.isTombstoneDir,
         hash,
       });
+    }
+    return result;
+  }
+
+  async #collectActiveRevisionFilesAsync(rootNamesOverride = null, { includeKnownCompacted = false } = {}) {
+    const dir = this.#storeDirPath;
+    const groups = new Map();
+    const addFromDir = (scanDir, names, isFlat) => {
+      if (!names) return;
+      for (const name of names) {
+        if (name.startsWith(TMP_FILE_PREFIX) || !name.startsWith('r-')) continue;
+        const match = REVISION_FILE_RE.exec(name);
+        if (!match) continue;
+        const hash = match[1];
+        if (!includeKnownCompacted && this.#knownCompactedHashes.has(hash)) continue;
+        if (!groups.has(hash)) groups.set(hash, []);
+        groups.get(hash).push({
+          name,
+          file: path.join(scanDir, name),
+          revision: Number(match[2]),
+          isTombstoneDir: false,
+          isFlat,
+        });
+      }
+    };
+    const activeRoot = path.join(dir, ACTIVE_SUBDIR);
+    const [activeShards, rootNames] = await Promise.all([
+      this.#readdirSafeAsync(activeRoot),
+      rootNamesOverride !== null ? Promise.resolve(rootNamesOverride) : this.#readdirSafeAsync(dir),
+    ]);
+    if (activeShards) {
+      const validShards = activeShards.filter((shard) => SHARD_DIR_RE.test(shard));
+      const shardResults = await mapBoundedAsync(
+        validShards,
+        async (shard) => {
+          const shardDir = path.join(activeRoot, shard);
+          const names = await this.#readdirSafeAsync(shardDir);
+          return { shardDir, names };
+        },
+        { concurrency: DEFAULT_ASYNC_CONCURRENCY },
+      );
+      for (const { shardDir, names } of shardResults) {
+        addFromDir(shardDir, names, false);
+      }
+    }
+    addFromDir(dir, rootNames, true);
+    return groups;
+  }
+
+  async #attachMatchingTombstonesAsync(groups) {
+    if (groups.size === 0) return;
+    const shardsNeeded = new Set();
+    for (const hash of groups.keys()) {
+      shardsNeeded.add(shardPrefix(hash));
+    }
+    const tombRoot = path.join(this.#storeDirPath, TOMBSTONES_SUBDIR);
+    const shardResults = await mapBoundedAsync(
+      shardsNeeded,
+      async (shard) => {
+        const shardDir = path.join(tombRoot, shard);
+        const names = await this.#readdirSafeAsync(shardDir);
+        return { shardDir, names };
+      },
+      { concurrency: DEFAULT_ASYNC_CONCURRENCY },
+    );
+    for (const { shardDir, names } of shardResults) {
+      if (!names) continue;
+      for (const name of names) {
+        if (!name.startsWith('r-')) continue;
+        const match = REVISION_FILE_RE.exec(name);
+        if (!match) continue;
+        const hash = match[1];
+        if (!groups.has(hash)) continue;
+        groups.get(hash).push({
+          name,
+          file: path.join(shardDir, name),
+          revision: Number(match[2]),
+          isTombstoneDir: true,
+          isFlat: false,
+        });
+      }
+    }
+  }
+
+  async #readAllRevisionGroupsAsync(namesOverride = null) {
+    const groups = await this.#collectActiveRevisionFilesAsync(namesOverride);
+    await this.#attachMatchingTombstonesAsync(groups);
+    const entries = [...groups.entries()];
+    const resolved = await mapBoundedAsync(
+      entries,
+      async ([hash, files]) => {
+        files.sort(
+          (a, b) =>
+            a.revision - b.revision ||
+            Number(a.isTombstoneDir) - Number(b.isTombstoneDir) ||
+            Number(b.isFlat) - Number(a.isFlat),
+        );
+        let highest = null;
+        for (let i = files.length - 1; i >= 0; i -= 1) {
+          const item = files[i];
+          const text = await this.#readTextAsync(item.file);
+          if (text === null) continue;
+          const parsed = this.#parseRevisionText(text, item.file, {
+            expectedHash: hash,
+            expectedRevision: item.revision,
+          });
+          highest = { ...parsed, ...item };
+          break;
+        }
+        if (!highest) return null;
+        const id = highest.record.request_id;
+        const compacted = highest.record.status === COMPACTED_STATUS;
+        if (compacted) {
+          this.#knownCompactedHashes.add(hash);
+        }
+        const revSet = [...new Set(files.map((entry) => entry.revision))].sort((a, b) => a - b);
+        return [
+          id,
+          {
+            found: true,
+            compacted,
+            revision: highest.revision,
+            record: compacted ? null : highest.record,
+            tombstone: compacted ? highest.record : null,
+            revisionSet: revSet,
+            highestFile: highest.file,
+            isTombstoneDir: highest.isTombstoneDir,
+            hash,
+          },
+        ];
+      },
+      { concurrency: DEFAULT_ASYNC_CONCURRENCY },
+    );
+    const result = new Map();
+    for (const pair of resolved) {
+      if (pair) result.set(pair[0], pair[1]);
     }
     return result;
   }
@@ -557,6 +807,29 @@ export class HitlRequestStore {
   #readState(requestId, rootNamesOverride = null) {
     if (!this.#filePath) return this.#readMemoryState(requestId);
     const { highest, revisionSet } = this.#readRevisionEntriesForRequest(requestId, rootNamesOverride);
+    if (!highest) {
+      return {
+        found: false,
+        compacted: false,
+        revision: 0,
+        record: null,
+        revisionSet: [],
+      };
+    }
+    const compacted = highest.record.status === COMPACTED_STATUS;
+    return {
+      found: true,
+      compacted,
+      revision: highest.revision,
+      record: compacted ? null : highest.record,
+      tombstone: compacted ? highest.record : null,
+      revisionSet,
+    };
+  }
+
+  async #readStateAsync(requestId, rootNamesOverride = null) {
+    if (!this.#filePath) return this.#readMemoryState(requestId);
+    const { highest, revisionSet } = await this.#readRevisionEntriesForRequestAsync(requestId, rootNamesOverride);
     if (!highest) {
       return {
         found: false,
@@ -623,6 +896,59 @@ export class HitlRequestStore {
     return merged;
   }
 
+  async #mergedReadMapAsync() {
+    if (!this.#filePath) {
+      const map = new Map();
+      for (const [id] of this.#memory.entries()) {
+        const state = this.#readMemoryState(id);
+        if (state.found && !state.compacted) {
+          map.set(id, normalizeRecord(state.record));
+        }
+      }
+      return map;
+    }
+    const revisions = await this.#readAllRevisionGroupsAsync();
+    const merged = new Map();
+    for (const [id, state] of revisions.entries()) {
+      if (state.compacted) continue;
+      merged.set(id, normalizeRecordInPlace(state.record));
+    }
+    const legacy = this.#legacyAbsent ? null : await this.#readLegacyFileAsync();
+    if (legacy) {
+      const candidates = [];
+      const tombShardsNeeded = new Set();
+      for (const [id, raw] of legacy.requests.entries()) {
+        if (revisions.has(id)) continue;
+        if (!raw || typeof raw !== 'object') continue;
+        const hash = sha256Hex(id);
+        candidates.push({ id, raw, hash });
+        tombShardsNeeded.add(shardPrefix(hash));
+      }
+      const tombRoot = path.join(this.#storeDirPath, TOMBSTONES_SUBDIR);
+      const tombHashes = new Set();
+      if (tombShardsNeeded.size > 0) {
+        const shardResults = await mapBoundedAsync(
+          tombShardsNeeded,
+          async (shard) => this.#readdirSafeAsync(path.join(tombRoot, shard)),
+          { concurrency: DEFAULT_ASYNC_CONCURRENCY },
+        );
+        for (const names of shardResults) {
+          if (!names) continue;
+          for (const name of names) {
+            if (!name.startsWith('r-')) continue;
+            const match = REVISION_FILE_RE.exec(name);
+            if (match) tombHashes.add(match[1]);
+          }
+        }
+      }
+      for (const { id, raw, hash } of candidates) {
+        if (tombHashes.has(hash)) continue;
+        merged.set(id, normalizeLegacyRecord(raw, id));
+      }
+    }
+    return merged;
+  }
+
   // -------------------------------------------------------------------------
   // Pure-read public API (zero disk writes)
   // -------------------------------------------------------------------------
@@ -634,7 +960,25 @@ export class HitlRequestStore {
       return state.found && !state.compacted ? normalizeRecord(state.record) : null;
     }
     const state = this.#readState(requestId);
+    if (state.compacted) return null;
+    if (state.found) return normalizeRecord(state.record);
     const legacy = this.#legacyAbsent ? null : this.#readLegacyFile();
+    if (!legacy) return null;
+    const raw = legacy.requests.get(requestId);
+    if (!raw || typeof raw !== 'object') return null;
+    return normalizeLegacyRecord(raw, requestId);
+  }
+
+  async getAsync(requestId) {
+    if (typeof requestId !== 'string' || requestId === '') return null;
+    if (!this.#filePath) {
+      const state = this.#readMemoryState(requestId);
+      return state.found && !state.compacted ? normalizeRecord(state.record) : null;
+    }
+    const [state, legacy] = await Promise.all([
+      this.#readStateAsync(requestId),
+      this.#legacyAbsent ? Promise.resolve(null) : this.#readLegacyFileAsync(),
+    ]);
     if (state.compacted) return null;
     if (state.found) return normalizeRecord(state.record);
     if (!legacy) return null;
@@ -648,8 +992,12 @@ export class HitlRequestStore {
     return [...merged.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([, record]) => record);
   }
 
-  getStatus(requestId) {
-    const record = typeof requestId === 'string' && requestId !== '' ? this.get(requestId) : null;
+  async listAsync() {
+    const merged = await this.#mergedReadMapAsync();
+    return [...merged.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([, record]) => record);
+  }
+
+  #formatStatus(requestId, record) {
     if (!record) {
       return {
         found: false,
@@ -678,6 +1026,16 @@ export class HitlRequestStore {
       expires_at: record.expires_at ?? null,
       updated_at: record.updated_at ?? null,
     };
+  }
+
+  getStatus(requestId) {
+    const record = typeof requestId === 'string' && requestId !== '' ? this.get(requestId) : null;
+    return this.#formatStatus(requestId, record);
+  }
+
+  async getStatusAsync(requestId) {
+    const record = typeof requestId === 'string' && requestId !== '' ? await this.getAsync(requestId) : null;
+    return this.#formatStatus(requestId, record);
   }
 
   /**
@@ -935,6 +1293,7 @@ export class HitlRequestStore {
   }
 
   #cleanupCompactedLeftovers(rootNames) {
+    let cleaned = 0;
     const groups = this.#collectActiveRevisionFiles(rootNames, {
       includeKnownCompacted: true,
     });
@@ -976,57 +1335,31 @@ export class HitlRequestStore {
       if (!highest.isTombstoneDir) {
         this.#moveTombstoneToShard(groupHash, highest.revision, highest.file);
       }
-      this.#knownCompactedHashes.add(groupHash);
-      for (const lower of toUnlink) unlinkBestEffort(lower);
-    }
-  }
-
-  #afterWrite(opNow, { subjectHash = null } = {}) {
-    if (!this.#filePath) return;
-    const names = this.#readdirSafe(this.#storeDirPath);
-    if (!names) return;
-    const realNowMs = Date.now();
-    const nowMs = isoMs(opNow, realNowMs);
-    sweepOrphanTemps(this.#storeDirPath, names, {
-      prefixes: [TMP_FILE_PREFIX],
-      nowMs,
-      realNowMs,
-      maxAgeMs: ORPHAN_TMP_MAX_AGE_MS,
-      checkOwnerAlive: true,
-    });
-    if (!this.#crashCleanupDone) {
-      this.#crashCleanupDone = true;
-      this.#cleanupCompactedLeftovers(names);
-    }
-    this.#maybeCompact(nowMs, opNow, names, { subjectHash });
-  }
-
-  #maybeCompact(nowMs, opNow, namesOverride = null, { subjectHash = null } = {}) {
-    const names = namesOverride ?? this.#readdirSafe(this.#storeDirPath);
-    if (!names) return;
-    if (subjectHash) {
-      const subjectEntries = this.#listSubjectGenerationEntries(subjectHash, names);
-      if (subjectEntries.length > PRUNE_SUBJECT_GENERATIONS_THRESHOLD) {
-        this.#pruneSubjectGenerationsForEntries(subjectEntries, {
-          maxPrune: PRUNE_SUBJECT_GENERATIONS_BATCH,
-          rootNames: names,
-        });
+      this.#rememberCompactedHash(groupHash);
+      for (const lower of toUnlink) {
+        if (unlinkBestEffort(lower)) cleaned += 1;
       }
     }
-    const activeGroups = this.#collectActiveRevisionFiles(names);
-    if (activeGroups.size <= COMPACT_AFTER_RECORDS) return;
-    const growthSinceLastCheck = activeGroups.size - this.#lastCompactCheckCount;
-    const elapsedSinceLastCheck = nowMs - this.#lastCompactCheckMs;
-    if (
-      this.#lastCompactCheckCount > 0 &&
-      growthSinceLastCheck < 64 &&
-      elapsedSinceLastCheck >= 0 &&
-      elapsedSinceLastCheck < 60_000
-    ) {
-      return;
+    return cleaned;
+  }
+
+  #afterWrite(_opNow, { subjectHash = null } = {}) {
+    if (!this.#filePath || !subjectHash) return;
+    // Bounded single-subject generation pruning only (touches a single subject
+    // shard; never scans active shards or runs compaction on the write path).
+    const subjectEntries = this.#listSubjectGenerationEntries(subjectHash);
+    if (subjectEntries.length > PRUNE_SUBJECT_GENERATIONS_THRESHOLD) {
+      this.#pruneSubjectGenerationsForEntries(subjectEntries, {
+        maxPrune: PRUNE_SUBJECT_GENERATIONS_BATCH,
+      });
     }
-    this.#lastCompactCheckCount = activeGroups.size;
-    this.#lastCompactCheckMs = nowMs;
+  }
+
+  #compactEligibleRecords(nowMs, opNow, names) {
+    const activeGroups = this.#collectActiveRevisionFiles(names);
+    if (activeGroups.size <= COMPACT_AFTER_RECORDS) {
+      return { compacted: 0, prunedGenerations: 0 };
+    }
     const allGroups = this.#readAllRevisionGroups(names);
     const active = new Map();
     for (const [id, state] of allGroups.entries()) {
@@ -1034,7 +1367,6 @@ export class HitlRequestStore {
         // Lazily migrate any legacy flat or active-dir tombstone into tombstones/<shard>/.
         if (!state.isTombstoneDir && state.highestFile) {
           this.#moveTombstoneToShard(state.hash, state.revision, state.highestFile);
-          this.#lastCompactCheckCount = Math.max(0, this.#lastCompactCheckCount - 1);
         }
         continue;
       }
@@ -1044,7 +1376,9 @@ export class HitlRequestStore {
     for (const state of active.values()) {
       if (TERMINAL_STATUSES.has(state.record.status)) terminalCount += 1;
     }
-    if (terminalCount <= COMPACT_AFTER_RECORDS) return;
+    if (terminalCount <= COMPACT_AFTER_RECORDS) {
+      return { compacted: 0, prunedGenerations: 0 };
+    }
     const candidates = [];
     for (const [id, state] of active.entries()) {
       const record = state.record;
@@ -1060,6 +1394,7 @@ export class HitlRequestStore {
     }
     candidates.sort((left, right) => left.updatedMs - right.updatedMs || left.id.localeCompare(right.id));
     const excess = terminalCount - COMPACT_AFTER_RECORDS;
+    let compacted = 0;
     for (const candidate of candidates.slice(0, excess)) {
       const current = this.#readState(candidate.id);
       if (!current.found || current.compacted) continue;
@@ -1083,8 +1418,8 @@ export class HitlRequestStore {
       if (!pub.ok) continue;
       const hash = sha256Hex(candidate.id);
       this.#moveTombstoneToShard(hash, current.revision + 1, pub.path);
-      this.#knownCompactedHashes.add(hash);
-      this.#lastCompactCheckCount = Math.max(0, this.#lastCompactCheckCount - 1);
+      this.#rememberCompactedHash(hash);
+      compacted += 1;
       const actDir = activeShardDir(this.#storeDirPath, hash);
       for (let rev = 1; rev <= current.revision; rev += 1) {
         const padded = String(rev).padStart(6, '0');
@@ -1093,7 +1428,56 @@ export class HitlRequestStore {
         unlinkBestEffort(path.join(this.#storeDirPath, filename));
       }
     }
-    this.#pruneAllSubjectGenerations(names);
+    const prunedGenerations = this.#pruneAllSubjectGenerations(names);
+    return { compacted, prunedGenerations };
+  }
+
+  /**
+   * Explicit background maintenance: sweeps stale orphan `.tmp-*` files,
+   * cleans up crash-leftover lower revisions beneath valid tombstones, and
+   * compacts eligible terminal records above `COMPACT_AFTER_RECORDS`.
+   *
+   * Decoupled from the synchronous write path so Fast-ACK callbacks never
+   * block on 256-shard scans.
+   *
+   * @param {{ now?: Date|string|number }} [options]
+   */
+  maintain({ now } = {}) {
+    if (!this.#filePath) {
+      return { ok: true, compacted: 0, swept_temps: 0, cleaned_leftovers: 0, pruned_generations: 0 };
+    }
+    const opNow = now ?? this.#now();
+    const names = this.#readdirSafe(this.#storeDirPath);
+    if (!names) {
+      return { ok: true, compacted: 0, swept_temps: 0, cleaned_leftovers: 0, pruned_generations: 0 };
+    }
+    const realNowMs = Date.now();
+    const nowMs = isoMs(opNow, realNowMs);
+    const sweptTemps = sweepOrphanTemps(this.#storeDirPath, names, {
+      prefixes: [TMP_FILE_PREFIX],
+      nowMs,
+      realNowMs,
+      maxAgeMs: ORPHAN_TMP_MAX_AGE_MS,
+      checkOwnerAlive: true,
+    });
+    const cleanedLeftovers = this.#cleanupCompactedLeftovers(names);
+    const { compacted, prunedGenerations } = this.#compactEligibleRecords(nowMs, opNow, names);
+    return {
+      ok: true,
+      compacted,
+      swept_temps: sweptTemps,
+      cleaned_leftovers: cleanedLeftovers,
+      pruned_generations: prunedGenerations,
+    };
+  }
+
+  /**
+   * Alias for `maintain()` for callers expecting an explicit `compact()` API.
+   *
+   * @param {{ now?: Date|string|number }} [options]
+   */
+  compact(options = {}) {
+    return this.maintain(options);
   }
 
   // -------------------------------------------------------------------------
@@ -1199,11 +1583,6 @@ export class HitlRequestStore {
     const opNow = nowValue ?? this.#now();
     if (this.#filePath) {
       this.#migrateWritePath(opNow);
-      if (!this.#crashCleanupDone) {
-        this.#crashCleanupDone = true;
-        const names = this.#readdirSafe(this.#storeDirPath);
-        if (names) this.#cleanupCompactedLeftovers(names);
-      }
     }
     return fn(opNow);
   }
@@ -1347,7 +1726,7 @@ export class HitlRequestStore {
   }
 
   #pruneSubjectGenerationsForEntries(entries, { maxPrune = Infinity, rootNames = null } = {}) {
-    if (!entries || entries.length <= 1) return;
+    if (!entries || entries.length <= 1) return 0;
     const descending = [...entries].sort((a, b) => b.generation - a.generation);
     // Find the highest bound Gmax in descending order, stopping immediately once
     // found so we avoid scanning/parsing lower generations unnecessarily.
@@ -1369,7 +1748,7 @@ export class HitlRequestStore {
       gmaxIndex = i;
       break;
     }
-    if (gmax <= 0 || gmaxIndex < 0) return;
+    if (gmax <= 0 || gmaxIndex < 0) return 0;
     let pruned = 0;
     for (let i = gmaxIndex + 1; i < descending.length && pruned < maxPrune; i += 1) {
       const entry = descending[i];
@@ -1391,9 +1770,11 @@ export class HitlRequestStore {
         }
       }
     }
+    return pruned;
   }
 
   #pruneAllSubjectGenerations(rootNamesOverride = null) {
+    let totalPruned = 0;
     const bySubject = new Map();
     const scan = (scanDir, names) => {
       if (!names) return;
@@ -1423,8 +1804,9 @@ export class HitlRequestStore {
     scan(this.#storeDirPath, rootNames);
     for (const entries of bySubject.values()) {
       if (entries.length <= 1) continue;
-      this.#pruneSubjectGenerationsForEntries(entries);
+      totalPruned += this.#pruneSubjectGenerationsForEntries(entries);
     }
+    return totalPruned;
   }
 
   #computeBoundGmax(subject) {
@@ -1523,7 +1905,7 @@ export class HitlRequestStore {
     return fallback ? structuredClone(fallback) : null;
   }
 
-  #registerAndSupersedeMemory({ requestId, request, meta, subject, revision, createdAt, atIso, reasonValue }) {
+  #registerAndSupersedeMemory({ requestId, request, meta, subject, createdAt, atIso, reasonValue }) {
     let state = this.#readMemoryState(requestId);
     let created = false;
     if (state.compacted) {
@@ -1927,7 +2309,6 @@ export class HitlRequestStore {
           request,
           meta,
           subject,
-          revision,
           createdAt,
           atIso,
           reasonValue,

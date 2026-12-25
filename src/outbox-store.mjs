@@ -21,12 +21,16 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  DEFAULT_ASYNC_CONCURRENCY,
   groupRevisionFiles,
   isoMs,
   isoNow,
+  mapBoundedAsync,
   publishCasFile,
   readDirSafe,
+  readDirSafeAsync,
   readHardenedText,
+  readHardenedTextAsync,
   sweepOrphanTemps,
   unlinkBestEffort,
 } from './internal/cas-fs.mjs';
@@ -287,6 +291,15 @@ export function createOutboxStore({
     );
   }
 
+  async function readDirNamesAsync(dir = storeDir) {
+    return (
+      (await readDirSafeAsync(dir, {
+        emptyValue: null,
+        onError: (error) => new OutboxStoreError(`Unable to read outbox directory (${dir}).`, { cause: error }),
+      })) ?? []
+    );
+  }
+
   function statDirSafe(dir) {
     try {
       return fs.statSync(dir);
@@ -320,6 +333,10 @@ export function createOutboxStore({
 
   function readText(file) {
     return readHardenedText(file, { maxBytes: OUTBOX_MAX_ENTRY_BYTES });
+  }
+
+  function readTextAsync(file) {
+    return readHardenedTextAsync(file, { maxBytes: OUTBOX_MAX_ENTRY_BYTES });
   }
 
   function readLatestEntryInDir(dir, items) {
@@ -1141,6 +1158,82 @@ export function createOutboxStore({
     return counts;
   }
 
+  async function scanHighestRevisionsAsync(dir, grouped) {
+    const entries = [...grouped.entries()];
+    return mapBoundedAsync(
+      entries,
+      async ([outboxId, items]) => {
+        if (!items || items.length === 0) {
+          return { outboxId, entry: null, corrupt: true };
+        }
+        const maxRevision = items[items.length - 1].revision;
+        let lastEntry = null;
+        let corrupt = false;
+        for (let i = items.length - 1; i >= 0 && items[i].revision === maxRevision; i -= 1) {
+          const file = path.join(dir, items[i].name);
+          const read = await readTextAsync(file);
+          if (read.quarantined || read.text === null) {
+            corrupt = true;
+            continue;
+          }
+          try {
+            const parsed = parseEnvelope(read.text, file);
+            if (lastEntry === null) lastEntry = parsed;
+          } catch {
+            corrupt = true;
+          }
+        }
+        if (corrupt || !lastEntry) {
+          return { outboxId, entry: null, corrupt: true };
+        }
+        return { outboxId, entry: lastEntry, corrupt: false };
+      },
+      { concurrency: DEFAULT_ASYNC_CONCURRENCY },
+    );
+  }
+
+  async function statusAsync() {
+    const counts = {
+      pending: 0,
+      in_flight: 0,
+      delivered: 0,
+      dead_letter: 0,
+      compacted: 0,
+      corrupt: 0,
+    };
+    if (!storeDir) return counts;
+    const hotNames = await readDirNamesAsync(storeDir);
+    const seenHotIds = new Set();
+    const hotGrouped = groupEntries(hotNames, OUTBOX_REV_PREFIX_RE);
+    const hotResults = await scanHighestRevisionsAsync(storeDir, hotGrouped);
+    for (const res of hotResults) {
+      seenHotIds.add(res.outboxId);
+      if (res.corrupt || !res.entry) {
+        counts.corrupt += 1;
+        continue;
+      }
+      if (counts[res.entry.state] !== undefined) counts[res.entry.state] += 1;
+    }
+    if (hotNames.includes('archive')) {
+      const archiveNames = await readDirNamesAsync(archiveDir);
+      const archiveGrouped = groupEntries(archiveNames, OUTBOX_REV_PREFIX_RE);
+      const archiveResults = await scanHighestRevisionsAsync(archiveDir, archiveGrouped);
+      for (const res of archiveResults) {
+        if (res.corrupt) {
+          counts.corrupt += 1;
+          continue;
+        }
+        if (seenHotIds.has(res.outboxId)) continue;
+        if (!res.entry) {
+          counts.corrupt += 1;
+          continue;
+        }
+        if (counts[res.entry.state] !== undefined) counts[res.entry.state] += 1;
+      }
+    }
+    return counts;
+  }
+
   function list({ state = null, limit = 100 } = {}) {
     if (!storeDir) return [];
     const out = [];
@@ -1185,6 +1278,7 @@ export function createOutboxStore({
     compact,
     recover,
     status,
+    statusAsync,
     list,
     get filePath() {
       return resolvedPath;

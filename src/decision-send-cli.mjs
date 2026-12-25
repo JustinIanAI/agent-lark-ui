@@ -50,6 +50,12 @@ import { createFeedDedup } from './feed-dedup.mjs';
 import { assertValidDecisionRequest } from './hitl-protocol.mjs';
 import { HitlRequestStore } from './hitl-store.mjs';
 import { FEISHU_CARD_V2_PROFILE, headerTemplateForIntent } from './im-capability.mjs';
+import {
+  MAX_LEASE_ID_LENGTH,
+  MAX_MESSAGE_ID_LENGTH,
+  validateLeaseId,
+  validateMessageId,
+} from './internal/inbound-validation.mjs';
 import { createLogger } from './logger.mjs';
 import { createOutboxStore } from './outbox-store.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
@@ -101,10 +107,12 @@ Execution receipt options:
 Outbox & metrics (v0.8.0):
   --outbox-status           Read-only: print outbox store counts as JSON, exit 0
   --outbox-drain            Drain the outbox with the real deliver path
+  --outbox-path <path>      Override the outbox store path (or AGENT_OUTBOX_PATH env)
   --outbox-concurrency <n>  Max concurrent deliveries for --outbox-drain (default 4)
   --metrics                 Read-only: print computeDecisionMetrics JSON, exit 0
   --metrics --reconcile     Also reconcile audit events from the store (the only write)
   --audit-path <path>       Enable audit recording for this invocation (or AGENT_LARK_AUDIT_PATH env)
+  --feed-dedup-path <path>  Opt-in feed-dedup state file path (or AGENT_LARK_FEED_DEDUP_PATH env)
 
 Template options:
   --template <name>        Compile input JSON with a registered template
@@ -118,6 +126,14 @@ Template options:
                            (valid only with --template, --schema or --list-templates)
   --blocks-schema          Print the safe semantic blocks catalog JSON Schema
                            and exit 0
+  --layout-hint <compact|executive|detailed>
+                           Optional card layout density for template compilation
+                           (default detailed; requires --template)
+  --capability-profile <feishu_card_v2>
+                           Target IM capability profile for template compilation
+                           (default feishu_card_v2; requires --template)
+  --composer-timeout <ms>  Optional non-negative integer timeout in ms for
+                           template composition (requires --template)
   --intent <success|info|warning|error>
                            Optional semantic Card 2.0 header intent mapped
                            through the IM capability profile (success→green,
@@ -237,42 +253,27 @@ function parseOutboxConcurrency(value) {
   return parsed;
 }
 
-const ACK_MESSAGE_ID_MAX_CHARS = 256;
-const ACK_LEASE_ID_MAX_CHARS = 128;
-
 function invalidAckMessageIdError() {
   return new UsageError(
-    `INVALID_MESSAGE_ID: --ack-message-id must be a non-empty string of at most ${ACK_MESSAGE_ID_MAX_CHARS} characters without control characters.`,
+    `INVALID_MESSAGE_ID: --ack-message-id must be a non-empty string of at most ${MAX_MESSAGE_ID_LENGTH} characters without control characters.`,
   );
 }
 
 function invalidAckLeaseIdError() {
   return new UsageError(
-    `INVALID_LEASE_ID: --ack-lease-id must be a non-empty string of at most ${ACK_LEASE_ID_MAX_CHARS} characters without control characters.`,
+    `INVALID_LEASE_ID: --ack-lease-id must be a non-empty string of at most ${MAX_LEASE_ID_LENGTH} characters without control characters.`,
   );
 }
 
 function validateAckMessageId(value) {
-  if (
-    typeof value !== 'string' ||
-    value.length < 1 ||
-    value.length > ACK_MESSAGE_ID_MAX_CHARS ||
-    value.trim() === '' ||
-    CONTROL_CHAR_RE.test(value)
-  ) {
+  if (!validateMessageId(value)) {
     throw invalidAckMessageIdError();
   }
   return value;
 }
 
 function validateAckLeaseId(value) {
-  if (
-    typeof value !== 'string' ||
-    value.length < 1 ||
-    value.length > ACK_LEASE_ID_MAX_CHARS ||
-    value.trim() === '' ||
-    CONTROL_CHAR_RE.test(value)
-  ) {
+  if (!validateLeaseId(value)) {
     throw invalidAckLeaseIdError();
   }
   return value;

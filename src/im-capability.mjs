@@ -81,7 +81,7 @@ export const TABLE_CELL_RICH_TEXT_MODES = Object.freeze(['lark_md', 'plain_text'
 export const TABLE_ROW_HEIGHTS = Object.freeze(['low', 'middle', 'high', 'auto']);
 
 export const TABLE_ROW_HEIGHT_PX_RE = /^(?:3[2-9]|[4-9]\d|1[01]\d|12[0-4])px$/;
-const TABLE_ROW_MAX_HEIGHT_RE = /^(?:3[2-9]|[4-9]\d|[1-9]\d{2})px$/;
+export const TABLE_ROW_MAX_HEIGHT_RE = /^(?:3[2-9]|[4-9]\d|[1-9]\d{2})px$/;
 
 export function isValidTableRowHeight(value) {
   return (

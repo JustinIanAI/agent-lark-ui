@@ -317,14 +317,34 @@ test('explicit file and dir option validation rejects bad types, empty, controls
     `${dir}/bad\u0000name.json`,
     `${dir}/bad\nname.json`,
     `${dir}/bad\u007fname.json`,
+    `${dir}/bad\u0080name.json`,
+    `${dir}/bad\u009fname.json`,
   ]) {
     const result = loadExternalTemplates({ file: badPath });
     const entry = assertLoaderFailure(result, 'TEMPLATE_PATH_UNSAFE', 'file');
     if (badPath.length > 3) assert.equal(JSON.stringify(result).includes(badPath), false);
-    if (badPath.includes('\u0000') || badPath.includes('\n') || badPath.includes('\u007f')) {
+    if (
+      badPath.includes('\u0000') ||
+      badPath.includes('\n') ||
+      badPath.includes('\u007f') ||
+      badPath.includes('\u0080') ||
+      badPath.includes('\u009f')
+    ) {
       assert.equal(entry.basename, null);
     }
     assert.equal(entry.basename === null || /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(entry.basename), true);
+  }
+  for (const controlChar of ['\u0080', '\u009f']) {
+    const badDirPath = `${dir}/bad${controlChar}dir`;
+    const dirResult = loadExternalTemplates({ dir: badDirPath });
+    const dirEntry = assertLoaderFailure(dirResult, 'TEMPLATE_PATH_UNSAFE', 'dir');
+    assert.equal(dirEntry.basename, null);
+    assert.equal(JSON.stringify(dirResult).includes(badDirPath), false);
+
+    const envResult = loadExternalTemplates({ env: { [AGENT_LARK_TEMPLATES_ENV]: badDirPath } });
+    const envEntry = assertLoaderFailure(envResult, 'TEMPLATE_PATH_UNSAFE', 'env');
+    assert.equal(envEntry.basename, null);
+    assert.equal(JSON.stringify(envResult).includes(badDirPath), false);
   }
   assert.equal(loadExternalTemplates({ file }).ok, true);
 });

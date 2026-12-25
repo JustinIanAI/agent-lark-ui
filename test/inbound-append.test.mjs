@@ -41,6 +41,7 @@ function makeEnv(t, options = {}) {
     dir,
     now: options.fixedNow ?? (() => state.t),
     scrubber,
+    coalesceMs: 0,
     ...options,
   });
   return { dir, inbox, state };
@@ -310,6 +311,7 @@ test('V11-T2 append: appendMerge option false disables append_of and non-boolean
     dir,
     now: () => 2_000,
     scrubber,
+    coalesceMs: 0,
     appendMerge: false,
   });
   enqueueReady(inbox, { message_id: 'om_p', root_id: 'root-r' });
@@ -337,7 +339,7 @@ test('V11-T2 append: configured consumer respects inboundAppendMerge false and t
         inboundInboxDir: dir,
         inboundMaxRetries: 5,
         inboundAckTimeoutMs: 60_000,
-        inboundCoalesceMs: 1_500,
+        inboundCoalesceMs: 0,
         inboundRetentionMs: 86_400_000,
         inboundMaxRevisions: 2,
         inboundBatchByRoot: false,
@@ -523,6 +525,7 @@ test('V11-T2 append: appendMerge false suppresses persisted append_of on preview
       dir,
       now: () => 3_000,
       scrubber,
+      coalesceMs: 0,
       appendMerge: false,
     });
     const preview = disabled.peekUnacked({ chatId: 'oc_1' });
@@ -554,6 +557,7 @@ test('V11-T2 append: appendMerge false suppresses persisted append_of on preview
       dir,
       now: () => 3_000,
       scrubber,
+      coalesceMs: 0,
       appendMerge: false,
     });
     const requeued = disabled.requeueUnacked(['om_x'], { at: 3_000 });

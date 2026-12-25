@@ -919,10 +919,14 @@ the decision loop without a webhook.
   `code: "NOT_FOUND"` (with `expired: false`); store read/construct
   failures return a sanitized `code: "STORE_ERROR"`; an internal abort signal
   returns `code: "CANCELLED"`.
-- `runMcpStdio` handles newline-delimited JSON-RPC messages sequentially;
-  concurrent stdio rework is out of scope. A blocked wait therefore delays
-  later lines from the same stdio client, which is why short timeouts and
-  re-calls are recommended.
+- `runMcpStdio` (`src/mcp/stdio.mjs`) dispatches newline-delimited JSON-RPC
+  messages concurrently (tracking in-flight promises in a pending set) so a
+  long-running `wait_for_decision` call does not block `ping`, other tool
+  calls, or `notifications/cancelled`. Sending `notifications/cancelled` with
+  the matching `requestId` aborts the per-request `AbortController` and
+  suppresses any response for the cancelled request per MCP cancellation
+  semantics. Keeping `timeout_ms` short and re-calling is still recommended so
+  clients bound resource usage and handle reconnects cleanly.
 
 ## 3.2 Durable inbound inbox — Doorbell + Pull/Ack (v0.9.1 Slice 1)
 
@@ -987,9 +991,9 @@ never edited. Incoming `im.message.recalled_v1` events mark matching
 `received`/`dispatched` records `recalled` and annotate
 `in_flight`/`acked`/`dead_letter` records with `recalled_at`/`recall_type`/
 `recall_source` (terminal; excluded from pull/peek/claim/requeue/retry/sweep;
-`ackInboundMessages` and MCP `ack_inbound_messages` return a `recalled` bucket
-and never `acked`; CLI `agent-lark-ui inbox ack` currently rebuilds a narrower
-payload that omits that bucket). A claimed batch with a
+`ackInboundMessages`, MCP `ack_inbound_messages`, and CLI
+`agent-lark-ui inbox ack` return a `recalled` bucket and never `acked`). A
+claimed batch with a
 recalled member aborts before the webhook POST with zero calls and releases:
 recalled members become `recalled`, peers return to `received`. Outbound recall is
 `agent-lark-ui recall --message-id <id> [--json]`: it calls
@@ -1055,7 +1059,7 @@ paths resolve config with `requireCredentials: false` and fail
   `INBOX_LEASE_MISMATCH`, `INBOX_LEASE_EXPIRED` and `INBOX_CAS_CONFLICT`.
 - `ackInboundMessages` / `ack_inbound_messages` / CLI `inbox ack` deduplicates
   ids in order and returns `{ok, acked, already_acked, received, in_flight,
-  dead_letter, unknown, errors}` (plus `mode:'ack'` on CLI/MCP). Repeat calls
+  dead_letter, recalled, unknown, errors}` (plus `mode:'ack'` on CLI/MCP). Repeat calls
   report `already_acked`; `dead_letter` is a no-op; `dispatched` ACKs directly;
   `received` and lease-less/mismatched/expired `in_flight` stay in their bucket
   with typed errors and `ok: false`. CLI `ack` accepts repeatable
@@ -1202,6 +1206,17 @@ invalid arguments return `INVALID_TOOL_ARGUMENTS` with zero disk writes. MCP
 errors use the same vocabulary (including `EXECUTION_CONFLICT`) with
 single-line scrubbed messages.
 
+**MCP runtime-root path containment.** Every MCP tool argument accepting a
+local filesystem path (`store_path` on store-backed tools and
+`feed_dedup.file_path` on `send_decision_card`) is confined to the server's
+allowed runtime root: the parent directory of the server-configured store path
+(`serverOptions.storePath`, `configuredConfig.hitlStorePath`,
+`AGENT_HITL_STORE`, or `FEISHU_HITL_STORE`), or `<cwd>/.runtime` when none is
+configured. Path traversal (`..`), absolute paths outside the allowed runtime
+root, symlinks resolving outside the root, and non-regular files (such as FIFOs
+or device nodes) fail closed with `INVALID_TOOL_ARGUMENTS` before any store or
+filesystem side effect.
+
 **Opt-in MCP `feed_dedup`.** `send_decision_card` adds one optional property
 `feed_dedup` (`{ file_path, dedup_key?, cooldown_ms?, burst_window_ms?,
 burst_cap_per_window? }`; required `file_path` string 1..4096 chars, optional
@@ -1236,11 +1251,24 @@ configured `storePath` > `AGENT_HITL_STORE` > `FEISHU_HITL_STORE` > package
 default; unresolved/blank paths fail closed with `STORE_PATH_UNRESOLVED`),
 persist via `registerAndSupersede`, and verify a fresh readback (`status`,
 `message_id`, `chat_id`, `request_id`). Persist or readback failure returns
-`{ ok: false, persisted: false, delivery: "orphan", request_id, message_id,
-chat_id, orphan_card_patched, error: { code: "STORE_PERSIST_FAILED" |
-"STORE_READBACK_FAILED" | "STORE_PATH_UNRESOLVED", message, reason? } }` and
+`{ ok: false, code, message, persisted: false, delivery: "orphan", request_id,
+message_id, chat_id, orphan_card_patched, error: { code: "STORE_PERSIST_FAILED"
+| "STORE_READBACK_FAILED" | "STORE_PATH_UNRESOLVED", message, reason? } }` (MCP
+`send_decision_card` retains top-level `code` and `message` alongside nested
+`error` for backward compatibility) and
 best-effort patches the already-sent card to an invalidated state without
-marking the decision resolved or patching superseded cards. Subtracting
+marking the decision resolved or patching superseded cards.
+
+**Intentional CLI vs MCP surface differences.** `agent-lark-send` (CLI) and
+MCP `send_decision_card` share the same delivery and template-compilation core
+but intentionally expose surface-appropriate options: MCP `send_decision_card`
+accepts structured `feed_dedup` tuning (`cooldown_ms`, `burst_window_ms`,
+`burst_cap_per_window`, `dedup_key`) and `composer_adapter_name` (named
+programmatic adapter) while omitting process-level subcommands and template
+file loading; CLI `agent-lark-send` exposes `--feed-dedup-path`,
+`--template-file`/`--templates-dir`, `--capability-profile`,
+`--composer-timeout`, and standalone `--outbox-status`/`--outbox-drain`/
+`--outbox-path`/`--outbox-concurrency` and `--metrics` commands. Subtracting
 defaults stay identical across MCP dry-run/live paths,
 CLI and templates: omitted `allow_input` and template compilation across all
 eight built-ins, external templates and raw requests normalize to
@@ -1526,8 +1554,10 @@ exists, the CLI derives a clean fallback title from the first prose line
 scrubbed, UTF-16-safe truncated to ≤ 40 units with `…`; an exactly-40-unit
 candidate stays unchanged, only > 40 gets truncated to 39 + `…`; a fenced-code-block
 first line or `AGENT_LARK_DEFAULT_TITLE` (valid) / `通知` otherwise, with the
-configured default resolved from `--env-file` / `AGENT_ENV_FILE` / the package
-root `.env` in that precedence, process env overriding the file) and keeps
+configured default resolved via `resolveEnvFilePath` (`--env-file` >
+`AGENT_ENV_FILE` > `FEISHU_ENV_FILE` > `FEISHU_BRIDGE_ENV_FILE` >
+`<cwd>/.env` > `<package>/.env`, skipping missing optional candidates, with
+non-empty process env overriding the selected file)) and keeps
 the full body intact — delivery succeeds and the result carries
 `warnings: [{ code: 'IMPLICIT_TITLE_FALLBACK', message, suggestion }]`
 (printed as a non-fatal `[warn]` line on stderr, exit code unchanged). Pass

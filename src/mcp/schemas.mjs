@@ -99,13 +99,9 @@ export const SEND_DECISION_CARD_SCHEMA = Object.freeze({
       type: 'object',
       additionalProperties: false,
       required: ['file_path'],
+      description: `Optional opt-in feed-dedup guard. file_path ${RUNTIME_ROOT_CONTAINMENT_NOTE}`,
       properties: {
-        file_path: {
-          type: 'string',
-          minLength: 1,
-          maxLength: 4096,
-          description: `Feed-dedup state file path. ${RUNTIME_ROOT_CONTAINMENT_NOTE}`,
-        },
+        file_path: { type: 'string', minLength: 1, maxLength: 4096 },
         dedup_key: { type: 'string', minLength: 1, maxLength: 256 },
         cooldown_ms: { type: 'integer', minimum: 0, maximum: 86400000 },
         burst_window_ms: {

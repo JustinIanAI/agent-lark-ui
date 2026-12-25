@@ -1124,3 +1124,23 @@ test('scope (D2 research-only): no onboard command or module is exposed', async 
   assert.equal(unknownOut.text, '');
   assert.match(unknownErr.text, /unknown command: onboard/);
 });
+
+test('init strips C1 control characters from IO_ERROR messages via shared oneLine', async (t) => {
+  const dir = tmpDir(t);
+  const blocker = path.join(dir, 'not-a-dir');
+  fs.writeFileSync(blocker, 'file', 'utf8');
+  const target = path.join(blocker, 'bad\u009b\u0085.env');
+  const stdout = makeStream();
+  const stderr = makeStream();
+
+  const code = await runInit(
+    ['--env-file', target, '--app-id', 'cli_test_app', '--app-secret', 'sec_test_val', '--json'],
+    { env: {}, cwd: dir, stdout, stderr },
+  );
+  assert.equal(code, 1);
+  const payload = JSON.parse(stdout.text);
+  assert.equal(payload.ok, false);
+  assert.equal(payload.code, 'IO_ERROR');
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional assertion against C0/C1 control characters
+  assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(payload.message), false);
+});

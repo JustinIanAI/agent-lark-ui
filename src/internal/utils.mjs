@@ -138,3 +138,45 @@ export function oneLine(text, limit = 300, { collapseWhitespace = false } = {}) 
   if (collapseWhitespace) value = value.replace(/\s+/g, ' ');
   return value.trim().slice(0, limit);
 }
+
+/**
+ * Resolves after `ms` milliseconds.
+ *
+ * @param {number} ms
+ * @returns {Promise<void>}
+ */
+export function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Escapes RegExp metacharacters in `String(value)` for literal matching.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Truncates `value` to at most `maxChars` UTF-16 code units without splitting
+ * a surrogate pair (backing off past any trailing high surrogate).
+ *
+ * @param {string} value
+ * @param {number} maxChars
+ * @returns {string}
+ */
+export function safeSlice(value, maxChars) {
+  if (typeof value !== 'string' || value.length <= maxChars) return value;
+  let end = maxChars;
+  while (end > 0) {
+    const code = value.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      end -= 1;
+    } else {
+      break;
+    }
+  }
+  return end <= 0 ? '' : value.slice(0, end);
+}

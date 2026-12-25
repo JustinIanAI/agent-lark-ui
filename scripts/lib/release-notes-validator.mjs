@@ -5,6 +5,8 @@
  * source of truth.
  */
 
+import { escapeRegExp } from '../../src/internal/utils.mjs';
+
 export const PENDING_MARKER = '<!-- W4-T12:PENDING -->';
 
 const RELEASE_NOTES_HEADINGS_V100 = Object.freeze([
@@ -71,10 +73,6 @@ const GENERIC_HEADING_SPECS = Object.freeze([
 const ISO_RELEASE_DATE_RE = /^Release date:\s*\d{4}-\d{2}-\d{2}\s*$/m;
 const GENERIC_BASE_COMMIT_RE = /Base commit:[^\n]*\b[0-9a-f]{40}\b/i;
 const VALID_STATUS_RE = /^(PASS|SKIP|MANUAL_PENDING|PENDING)$/;
-
-function escapeRegExp(value) {
-  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
 
 export function headingIndex(text, heading) {
   return text.split(/\r?\n/).findIndex((line) => line.trim() === heading);

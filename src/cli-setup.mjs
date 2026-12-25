@@ -13,6 +13,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
+import { oneLine } from './cli-helpers.mjs';
 import { PACKAGE_ROOT, resolveEnvFilePath } from './config.mjs';
 
 const USAGE = [
@@ -55,16 +56,6 @@ class SetupError extends Error {
 
 function exitCodeFor(code) {
   return code === 'USAGE_ERROR' || code === 'MISSING_ENV_FILE' ? 2 : 1;
-}
-
-function oneLine(text) {
-  return (
-    String(text)
-      // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
-      .replace(/[\u0000-\u001f\u007f]+/g, ' ')
-      .trim()
-      .slice(0, 300)
-  );
 }
 
 // ── Argument parsing ───────────────────────────────────────────────────────

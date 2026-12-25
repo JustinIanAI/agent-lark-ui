@@ -11,6 +11,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
+import { escapeRegExp } from '../src/internal/utils.mjs';
 import { runGuardCli } from './lib/guard-cli.mjs';
 import { validateReleaseNotesHeaderAndSections } from './lib/release-notes-validator.mjs';
 
@@ -40,10 +41,6 @@ const CHANGELOG_VERSION_HEADING_RE = /^## \[(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\
 // 1.0.0 is both a universal semver baseline in template/mock fixtures and a
 // frozen historical contract tested directly in guard suites.
 const NON_STALE_BASELINE_VERSIONS = new Set(['1.0.0']);
-
-function escapeRegExp(value) {
-  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
 
 function extractPriorChangelogVersions(changelogText, currentVersion) {
   if (!changelogText) return [];

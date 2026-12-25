@@ -11,6 +11,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 import { runGuardCli } from './lib/guard-cli.mjs';
+import { listFilesRecursive } from './lib/guard-utils.mjs';
 import {
   FEISHU_ID_PATTERNS,
   SECRET_ASSIGNMENT_PATTERN,
@@ -235,19 +236,6 @@ function isForbiddenPackPath(p) {
   return false;
 }
 
-function listFilesRecursive(dir, prefix = '') {
-  if (!fs.existsSync(dir)) return [];
-  const out = [];
-  for (const name of fs.readdirSync(dir).sort()) {
-    const full = path.join(dir, name);
-    const rel = prefix ? `${prefix}/${name}` : name;
-    const st = fs.lstatSync(full);
-    if (st.isDirectory()) out.push(...listFilesRecursive(full, rel));
-    else out.push(rel);
-  }
-  return out;
-}
-
 function pushFinding(findings, code, filePath, message) {
   findings.push({ code, path: filePath, message });
 }
@@ -419,7 +407,8 @@ function checkPackage(root, findings) {
 
 function requiredEntriesFor(root) {
   const required = new Set(FIXED_REQUIRED_ENTRIES);
-  for (const rel of listFilesRecursive(path.join(root, 'examples'), 'examples')) required.add(rel);
+  for (const rel of listFilesRecursive(path.join(root, 'examples'), { prefix: 'examples', posix: true }))
+    required.add(rel);
   if (fs.existsSync(path.join(root, 'docs', 'release-process.md'))) {
     required.add('docs/release-process.md');
   }
@@ -520,10 +509,10 @@ function checkPackManifest(root, pkg, packJson, findings) {
       );
     }
   }
-  const treeRefs = listFilesRecursive(
-    path.join(root, 'skills', 'agent-lark-ui', 'references'),
-    'skills/agent-lark-ui/references',
-  )
+  const treeRefs = listFilesRecursive(path.join(root, 'skills', 'agent-lark-ui', 'references'), {
+    prefix: 'skills/agent-lark-ui/references',
+    posix: true,
+  })
     .map((rel) => rel.slice('skills/agent-lark-ui/references/'.length))
     .filter((name) => name.endsWith('.json'))
     .sort();

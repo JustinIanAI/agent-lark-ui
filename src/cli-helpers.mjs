@@ -9,7 +9,14 @@
  */
 
 import { isSoleVersionFlag, readPackageVersion, writeVersion } from './cli-meta.mjs';
-import { loadConfig, resolveReactionEmoji } from './config.mjs';
+import {
+  ConfigError,
+  isValidChatId,
+  loadConfig,
+  resolveDefaultChatId,
+  resolveEnvFilePath,
+  resolveReactionEmoji,
+} from './config.mjs';
 import { UsageError } from './internal/errors.mjs';
 import { oneLine } from './internal/utils.mjs';
 import { scrubConfiguredSecrets } from './security/redact.mjs';
@@ -265,4 +272,256 @@ export function collectConfigSecrets(config) {
   return [config.appSecret, config.webhookUrl, config.appId].filter(
     /** @returns {value is string} */ (value) => typeof value === 'string' && value.length > 0,
   );
+}
+
+/**
+ * @typedef {object} ValueFlagDescriptor
+ * @property {string} [key]
+ * @property {(value: string, opts: Record<string, any>) => any} [transform]
+ * @property {(value: string, opts: Record<string, any>) => void} [onValue]
+ * @property {() => Error} [missingError]
+ * @property {() => Error} [emptyError]
+ */
+
+/**
+ * Table-driven CLI flag parser built on `splitFlag`.
+ *
+ * Supports boolean flags, value flags (inline `--flag=value` or space-separated
+ * `--flag value`), optional value transformers or custom handlers, per-flag
+ * missing/empty `UsageError` factories, and a configurable flag-token boundary
+ * predicate.
+ *
+ * @template {Record<string, any>} T
+ * @param {string[]} argv
+ * @param {{
+ *   defaults: T,
+ *   booleanFlags?: Record<string, string>,
+ *   valueFlags?: Record<string, string | ValueFlagDescriptor>,
+ *   isFlagToken?: (token: unknown) => boolean,
+ * }} config
+ * @returns {T}
+ */
+export function parseCliFlags(
+  argv = [],
+  { defaults, booleanFlags = {}, valueFlags = {}, isFlagToken } = /** @type {any} */ ({}),
+) {
+  const opts = /** @type {Record<string, any>} */ ({ ...defaults });
+  const flagBoundary =
+    typeof isFlagToken === 'function'
+      ? isFlagToken
+      : (token) =>
+          typeof token === 'string' &&
+          (Object.hasOwn(booleanFlags, token) || Object.hasOwn(valueFlags, token.split('=')[0]));
+
+  const args = [...argv];
+  for (let index = 0; index < args.length; index += 1) {
+    const token = args[index];
+    if (typeof token !== 'string' || token === '') {
+      throw new UsageError('Unexpected empty argument.');
+    }
+
+    if (Object.hasOwn(booleanFlags, token)) {
+      opts[booleanFlags[token]] = true;
+      continue;
+    }
+
+    if (!token.startsWith('--')) {
+      throw new UsageError(`Unexpected argument: ${token}`);
+    }
+
+    const { flag: rawFlag, inlineValue, hasInline } = splitFlag(token);
+    const flag = /** @type {string} */ (rawFlag);
+    let value = hasInline ? inlineValue : undefined;
+
+    if (Object.hasOwn(booleanFlags, flag)) {
+      throw new UsageError(`Option ${flag} does not take a value.`);
+    }
+    if (!Object.hasOwn(valueFlags, flag)) {
+      throw new UsageError(`Unknown option: ${flag}`);
+    }
+
+    const rawDescriptor = valueFlags[flag];
+    const descriptor = typeof rawDescriptor === 'string' ? { key: rawDescriptor } : rawDescriptor;
+
+    if (value === undefined) {
+      index += 1;
+      value = args[index];
+      if (value === undefined || flagBoundary(value)) {
+        throw typeof descriptor.missingError === 'function'
+          ? descriptor.missingError()
+          : new UsageError(`Missing value for ${flag}.`);
+      }
+    }
+    if (value === '') {
+      throw typeof descriptor.emptyError === 'function'
+        ? descriptor.emptyError()
+        : new UsageError(`Empty value for ${flag}.`);
+    }
+
+    if (typeof descriptor.onValue === 'function') {
+      descriptor.onValue(value, opts);
+    } else if (descriptor.key) {
+      opts[descriptor.key] = typeof descriptor.transform === 'function' ? descriptor.transform(value, opts) : value;
+    }
+  }
+
+  return /** @type {T} */ (opts);
+}
+
+/**
+ * Apply `defaultChatId` on non-dry-run runs, validate `isValidChatId`, enforce
+ * mutual exclusivity between `--message-id` and `--chat-id`, optionally require
+ * a target on `--dry-run`, and validate target ID prefixes via `assertTargetShape`.
+ *
+ * @param {{ dryRun?: boolean, messageId?: string, chatId?: string }} opts
+ * @param {{ defaultChatId?: string, requireTargetOnDryRun?: boolean }} [options]
+ */
+export function resolveAndValidateTarget(opts, { defaultChatId, requireTargetOnDryRun = false } = {}) {
+  if (!opts.dryRun && !opts.messageId && !opts.chatId && defaultChatId) {
+    if (!isValidChatId(defaultChatId)) {
+      throw new UsageError('FEISHU_CHAT_ID/LARK_CHAT_ID must be a Feishu chat id (oc_...)');
+    }
+    opts.chatId = defaultChatId;
+  }
+  if ((requireTargetOnDryRun || !opts.dryRun) && !opts.messageId && !opts.chatId) {
+    throw new UsageError('One of --message-id or --chat-id is required.');
+  }
+  if (opts.messageId && opts.chatId) {
+    throw new UsageError('Use exactly one of --message-id or --chat-id.');
+  }
+  if (opts.messageId) assertTargetShape('message', opts.messageId);
+  if (opts.chatId) assertTargetShape('chat', opts.chatId);
+}
+
+/**
+ * Shared startup bootstrap for send/reply CLIs: sets up streams, resolves
+ * default chat ID (eagerly or lazily), parses CLI arguments with exit-2 error
+ * formatting, handles `--help`, and validates explicit `--env-file` on dry-run.
+ *
+ * @template T
+ * @param {string[]} argv
+ * @param {Record<string, any> | undefined} io
+ * @param {{
+ *   programName: string,
+ *   usage: string,
+ *   parseArgs: (argv: string[], parserOptions: Record<string, any>) => T,
+ *   defaultChatOptions?: {
+ *     skipFlags?: Iterable<string>,
+ *     requiredFlags?: Iterable<string> | null,
+ *     targetFlags?: Iterable<string>,
+ *   },
+ *   lazyDefaultChatId?: boolean,
+ *   validateDryRunEnvFile?: boolean,
+ * }} config
+ * @returns {
+ *   | { ok: true, opts: T, stdout: any, stderr: any, stderrWrite: (line: string) => void }
+ *   | { ok: false, exitCode: number, stdout: any, stderr: any, stderrWrite: (line: string) => void }
+ * }
+ */
+export function bootstrapSendCli(
+  argv,
+  io,
+  { programName, usage, parseArgs, defaultChatOptions = {}, lazyDefaultChatId = false, validateDryRunEnvFile = true },
+) {
+  const safeArgv = argv ?? [];
+  const safeIo = io ?? {};
+  const stdout = safeIo.stdout ?? process.stdout;
+  const stderr = safeIo.stderr ?? process.stderr;
+  const stderrWrite = (line) => stderr.write(`${line}\n`);
+
+  const resolveDefault = () => {
+    if (!shouldResolveDefaultChatId(safeArgv, defaultChatOptions)) {
+      return '';
+    }
+    return resolveDefaultChatId({
+      env: safeIo.env ?? process.env,
+      envFile: prescanEnvFileArg(safeArgv),
+      cwd: safeIo.cwd,
+      packageRoot: safeIo.packageRoot,
+      existsSync: safeIo.existsSync,
+      readFileSync: safeIo.readFileSync,
+    }).chat_id;
+  };
+
+  let opts;
+  try {
+    opts = lazyDefaultChatId
+      ? parseArgs(safeArgv, { resolveDefaultChatId: resolveDefault })
+      : parseArgs(safeArgv, { defaultChatId: resolveDefault() });
+  } catch (error) {
+    stderrWrite(`${programName}: ${error.message}`);
+    if (error instanceof UsageError) stderrWrite('Run with --help for usage.');
+    return { ok: false, exitCode: 2, stdout, stderr, stderrWrite };
+  }
+
+  if (/** @type {any} */ (opts)?.help) {
+    stdout.write(`${usage}\n`);
+    return { ok: false, exitCode: 0, stdout, stderr, stderrWrite };
+  }
+
+  if (validateDryRunEnvFile && /** @type {any} */ (opts)?.dryRun && /** @type {any} */ (opts)?.envFile !== undefined) {
+    try {
+      resolveEnvFilePath({
+        explicitPath: /** @type {any} */ (opts).envFile,
+        env: safeIo.env ?? process.env,
+        cwd: safeIo.cwd,
+        packageRoot: safeIo.packageRoot,
+        existsSync: safeIo.existsSync,
+      });
+    } catch (error) {
+      if (error instanceof ConfigError) {
+        stderrWrite(`${programName}: ${error.message}`);
+        return { ok: false, exitCode: 2, stdout, stderr, stderrWrite };
+      }
+      throw error;
+    }
+  }
+
+  return { ok: true, opts, stdout, stderr, stderrWrite };
+}
+
+/**
+ * Create a resilient inbox clock using the fallback chain
+ * `io.inboxNow -> io.now -> Date.now`, accepting only finite numbers.
+ *
+ * @param {Record<string, any>} [io]
+ * @returns {() => number}
+ */
+export function createInboxClock(io = {}) {
+  const source = io ?? {};
+  return () => {
+    if (typeof source.inboxNow === 'function') {
+      try {
+        const value = source.inboxNow();
+        if (typeof value === 'number' && Number.isFinite(value)) return value;
+      } catch {
+        // fall through
+      }
+    }
+    if (typeof source.now === 'function') {
+      try {
+        const value = source.now();
+        if (typeof value === 'number' && Number.isFinite(value)) return value;
+      } catch {
+        // fall through
+      }
+    }
+    return Date.now();
+  };
+}
+
+/**
+ * Resolve the injectable sleep function for inbound ACK waits
+ * (`io.sleep -> io.waitSleep -> undefined`).
+ *
+ * @param {Record<string, any>} [io]
+ * @returns {((ms: number) => Promise<void>) | undefined}
+ */
+export function resolveAckSleep(io = {}) {
+  const source = io ?? {};
+  return typeof source.sleep === 'function'
+    ? source.sleep
+    : typeof source.waitSleep === 'function'
+      ? source.waitSleep
+      : undefined;
 }

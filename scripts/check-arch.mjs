@@ -130,7 +130,7 @@ export const ALLOWED_LAYER_DEPS = Object.freeze({
     'sdk',
   ]),
   bin: Object.freeze(['cli', 'mcp']),
-  scripts: Object.freeze(['scripts']),
+  scripts: Object.freeze(['internal', 'scripts']),
 });
 
 /**
@@ -232,7 +232,8 @@ const LAYER_ALTERNATIVES = Object.freeze({
   mcp: 'resolve channels via ctx / createChannelRegistry and avoid CLI modules',
   cli: 'keep bin/ and scripts/ outside src/ imports',
   bin: 'keep bin/* as thin shims importing only CLI/MCP entrypoints (src/*-cli.mjs, src/cli.mjs, src/cli-meta.mjs, src/mcp-server.mjs)',
-  scripts: 'keep scripts/* self-contained without importing runtime src/ or bin/ modules',
+  scripts:
+    'keep scripts/* self-contained (scripts/* and zero-dependency src/internal/* only, without runtime src/ or bin/ modules)',
 });
 
 /**

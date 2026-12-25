@@ -367,27 +367,6 @@ export function createAuditLog({
   const scrub = typeof scrubber === 'function' ? scrubber : defaultScrubber;
   const clock = now;
 
-  function resolveSalt() {
-    if (typeof salt === 'string' && salt !== '') return salt;
-    const envSalt = process.env?.AGENT_LARK_AUDIT_SALT;
-    if (typeof envSalt === 'string' && envSalt !== '') return envSalt;
-    if (auditDir) {
-      const saltFile = path.join(auditDir, AUDIT_SALT_FILE);
-      try {
-        if (fs.existsSync(saltFile)) {
-          const persisted = fs.readFileSync(saltFile, 'utf8').trim();
-          if (persisted !== '') return persisted;
-        }
-      } catch {
-        // fall through to lazy generation
-      }
-      // B6: the salt file is created lazily on first record() — read-only
-      // --metrics must never write it.
-      return null;
-    }
-    return 'in-memory-salt';
-  }
-
   // Strict salt precedence (BLOCK-2): explicit opts.salt first, then
   // env.AGENT_LARK_AUDIT_SALT — both return DIRECTLY without reading or
   // writing .audit-salt. ONLY when both are absent do we read/generate.
@@ -677,29 +656,16 @@ export function createAuditLog({
   }
 
   function readEvents() {
-    if (!activePath()) {
-      // In-memory mode: return recorded events.
-      return memory.slice();
-    }
-    const events = [];
-    let corruptLinesSkipped = 0;
-    const files = [...rotatedPaths(), activePath()].filter(Boolean);
-    for (const file of files) {
-      const lines = readLines(file);
-      for (const line of lines) {
-        const parsed = parseLine(line);
-        if (parsed === undefined) {
-          corruptLinesSkipped += 1;
-          continue;
-        }
-        if (parsed === null) continue;
-        events.push(parsed);
-      }
-    }
-    return events.filter((event) => event && typeof event === 'object');
+    return readEventsWithStats().events;
   }
 
   function readEventsWithStats() {
+    if (!activePath()) {
+      return {
+        events: memory.slice(),
+        corrupt_lines_skipped: 0,
+      };
+    }
     const events = [];
     let corruptLinesSkipped = 0;
     const files = [...rotatedPaths(), activePath()].filter(Boolean);
@@ -886,7 +852,8 @@ export function createAuditLog({
       process.kill(claim.pid, 0);
       return false; // pid exists: live process on this host
     } catch (error) {
-      return error?.code === 'ESRCH' || error?.code === 'EPERM' ? true : false;
+      // On POSIX, EPERM proves the process exists under another UID.
+      return error?.code === 'ESRCH';
     }
   }
 
@@ -1042,9 +1009,12 @@ export function createAuditLog({
         activeIno = null;
       }
       const token = claim.token;
-      const stillOurs = () => {
+      const claimStillOurs = () => {
         const current = readRotateClaim(claimPath);
-        if (!current || current.token !== token) return false;
+        return Boolean(current && current.token === token);
+      };
+      const stillOurs = () => {
+        if (!claimStillOurs()) return false;
         try {
           return fs.statSync(resolvedPath).ino === activeIno;
         } catch {
@@ -1057,16 +1027,16 @@ export function createAuditLog({
         return;
       }
       shiftRename(resolvedPath, first);
-      if (!stillOurs()) return;
+      if (!claimStillOurs()) return;
+      let freshFlags = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY;
+      if (typeof fs.constants.O_NOFOLLOW === 'number') {
+        freshFlags |= fs.constants.O_NOFOLLOW;
+      }
       try {
-        const fd = fs.openSync(
-          resolvedPath,
-          fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_TRUNC,
-          0o600,
-        );
+        const fd = fs.openSync(resolvedPath, freshFlags, 0o600);
         fs.closeSync(fd);
       } catch {
-        // best-effort; append will surface real errors
+        // best-effort (e.g. EEXIST if a writer recreated it); append will surface real errors
       }
       fsyncDir(auditDir);
     } finally {
@@ -1078,7 +1048,7 @@ export function createAuditLog({
     let fd = null;
     for (let attempt = 0; attempt < SYNC_MAX_ATTEMPTS; attempt += 1) {
       try {
-        fd = fs.openSync(activePath(), 'a');
+        fd = fs.openSync(activePath(), 'a', 0o600);
         const fdIno = fs.fstatSync(fd).ino;
         const pathIno = fs.statSync(activePath()).ino;
         if (fdIno === pathIno) return fd;
@@ -1295,9 +1265,12 @@ export function createAuditLog({
         activeIno = null;
       }
       const token = claim.token;
-      const stillOurs = async () => {
+      const claimStillOurs = async () => {
         const current = await readRotateClaimAsync(claimPath);
-        if (!current || current.token !== token) return false;
+        return Boolean(current && current.token === token);
+      };
+      const stillOurs = async () => {
+        if (!(await claimStillOurs())) return false;
         try {
           return (await fsPromises.stat(resolvedPath)).ino === activeIno;
         } catch {
@@ -1308,16 +1281,16 @@ export function createAuditLog({
       await shiftRenameAsync(first, second);
       if (!(await stillOurs())) return;
       await shiftRenameAsync(resolvedPath, first);
-      if (!(await stillOurs())) return;
+      if (!(await claimStillOurs())) return;
+      let freshFlags = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY;
+      if (typeof fs.constants.O_NOFOLLOW === 'number') {
+        freshFlags |= fs.constants.O_NOFOLLOW;
+      }
       let freshHandle = null;
       try {
-        freshHandle = await fsPromises.open(
-          resolvedPath,
-          fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_TRUNC,
-          0o600,
-        );
+        freshHandle = await fsPromises.open(resolvedPath, freshFlags, 0o600);
       } catch {
-        // best-effort; append will surface real errors
+        // best-effort (e.g. EEXIST if a writer recreated it); append will surface real errors
       } finally {
         if (freshHandle !== null) {
           try {
@@ -1337,7 +1310,7 @@ export function createAuditLog({
     let handle = null;
     for (let attempt = 0; attempt < 100; attempt += 1) {
       try {
-        handle = await fsPromises.open(activePath(), 'a');
+        handle = await fsPromises.open(activePath(), 'a', 0o600);
         const fdIno = (await handle.stat()).ino;
         const pathIno = (await fsPromises.stat(activePath())).ino;
         if (fdIno === pathIno) return handle;
@@ -1407,6 +1380,7 @@ export function createAuditLog({
   }
 
   const pendingWrites = new Set();
+  let writeQueue = Promise.resolve();
 
   async function doRecordAsync(input) {
     await resolveSaltValueAsync();
@@ -1445,7 +1419,11 @@ export function createAuditLog({
   }
 
   function recordAsync(input) {
-    const task = doRecordAsync(input);
+    const task = writeQueue.then(() => doRecordAsync(input));
+    writeQueue = task.then(
+      () => undefined,
+      () => undefined,
+    );
     pendingWrites.add(task);
     task.then(
       () => pendingWrites.delete(task),

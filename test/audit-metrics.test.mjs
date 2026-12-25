@@ -1148,3 +1148,179 @@ test('async-audit: card callbacks meet Fast-ACK budget under rotation contention
   assert.ok(stats.events.some((e) => e.event === 'decision_resolved' && e.request_id === 'req_fast_ack'));
   assert.ok(stats.events.some((e) => e.event === 'unauthorized_attempt' && e.request_id === 'req_fast_ack'));
 });
+
+// ---------------------------------------------------------------------------
+// Audit durability, 0o600 permissions, in-memory stats, EPERM, and async queue
+// ---------------------------------------------------------------------------
+
+test('audit-bugs: active file stays mode 0o600 before and after sync and async rotation, and fsyncDir runs', async (t) => {
+  // 1. Sync rotation: mode 0o600 before and after rotation + directory fsync
+  const syncDir = tmpDir(t);
+  const syncFile = path.join(syncDir, 'audit.jsonl');
+  const syncLog = createAuditLog({ filePath: syncFile, now: () => NOW_ISO, maxFileBytes: 250, salt: 'perm-sync' });
+
+  syncLog.record({ event: 'decision_resolved', event_ts: NOW_ISO, request_id: 'perm-sync-0', data: {} });
+  assert.equal(fs.statSync(syncFile).mode & 0o777, 0o600, 'initial sync active file must be 0o600');
+
+  let syncDirOpened = false;
+  let syncDirFsynced = false;
+  let dirFd = null;
+  const origOpenSync = fs.openSync;
+  const origFsyncSync = fs.fsyncSync;
+  t.after(() => {
+    fs.openSync = origOpenSync;
+    fs.fsyncSync = origFsyncSync;
+  });
+  fs.openSync = (...args) => {
+    const fd = origOpenSync(...args);
+    if (args[0] === syncDir) {
+      syncDirOpened = true;
+      dirFd = fd;
+    }
+    return fd;
+  };
+  fs.fsyncSync = (fd) => {
+    if (fd === dirFd) syncDirFsynced = true;
+    return origFsyncSync(fd);
+  };
+
+  syncLog.record({ event: 'decision_resolved', event_ts: NOW_ISO, request_id: 'perm-sync-1', data: {} });
+  syncLog.record({ event: 'decision_resolved', event_ts: NOW_ISO, request_id: 'perm-sync-2', data: {} });
+  fs.openSync = origOpenSync;
+  fs.fsyncSync = origFsyncSync;
+
+  assert.ok(fs.existsSync(`${syncFile}.1`), 'sync rotation must create .1');
+  assert.equal(fs.statSync(syncFile).mode & 0o777, 0o600, 'post-rotation sync active file must be 0o600');
+  assert.equal(syncDirOpened, true, 'sync rotation must open auditDir for fsyncDir');
+  assert.equal(syncDirFsynced, true, 'sync rotation must call fsyncSync on auditDir');
+
+  // 2. Async rotation: mode 0o600 before and after rotation + directory fsync
+  const fsPromises = await import('node:fs/promises');
+  const asyncDir = tmpDir(t);
+  const asyncFile = path.join(asyncDir, 'audit.jsonl');
+  const asyncLog = createAuditLog({ filePath: asyncFile, now: () => NOW_ISO, maxFileBytes: 250, salt: 'perm-async' });
+
+  await asyncLog.recordAsync({ event: 'decision_resolved', event_ts: NOW_ISO, request_id: 'perm-async-0', data: {} });
+  assert.equal(fs.statSync(asyncFile).mode & 0o777, 0o600, 'initial async active file must be 0o600');
+
+  let asyncDirSynced = false;
+  const origOpenAsync = fsPromises.default.open;
+  t.after(() => {
+    fsPromises.default.open = origOpenAsync;
+  });
+  fsPromises.default.open = async (...args) => {
+    const handle = await origOpenAsync(...args);
+    if (args[0] === asyncDir) {
+      const origSync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        asyncDirSynced = true;
+        return origSync();
+      };
+    }
+    return handle;
+  };
+
+  await asyncLog.recordAsync({ event: 'decision_resolved', event_ts: NOW_ISO, request_id: 'perm-async-1', data: {} });
+  await asyncLog.recordAsync({ event: 'decision_resolved', event_ts: NOW_ISO, request_id: 'perm-async-2', data: {} });
+  fsPromises.default.open = origOpenAsync;
+
+  assert.ok(fs.existsSync(`${asyncFile}.1`), 'async rotation must create .1');
+  assert.equal(fs.statSync(asyncFile).mode & 0o777, 0o600, 'post-rotation async active file must be 0o600');
+  assert.equal(asyncDirSynced, true, 'async rotation must call fsyncDirAsync on auditDir');
+});
+
+test('audit-bugs: in-memory readEventsWithStats returns recorded events and readEvents delegates to it', () => {
+  const log = createAuditLog({ now: () => NOW_ISO, salt: 'mem-stats-salt' });
+  log.record({ event: 'decision_sent', event_ts: NOW_ISO, request_id: 'mem-s1', data: {} });
+  log.record({ event: 'decision_resolved', event_ts: NOW_ISO, request_id: 'mem-s1', data: {} });
+
+  const stats = log.readEventsWithStats();
+  assert.equal(stats.corrupt_lines_skipped, 0);
+  assert.deepEqual(
+    stats.events.map((e) => e.event),
+    ['decision_sent', 'decision_resolved'],
+  );
+  assert.deepEqual(log.readEvents(), stats.events);
+});
+
+test('audit-bugs: EPERM from process.kill(pid, 0) is treated as a live process, never stolen', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'audit.jsonl');
+  const otherUidPid = 424242;
+  // Older than ROTATE_CLAIM_TTL_MS (5s), younger than ROTATE_CLAIM_HARD_CAP_MS (60s)
+  const claimPath = seedClaim(t, file, { pid: otherUidPid, token: 'eperm-owner-token', ageMs: 15_000 });
+  const seedLine = `${JSON.stringify({ event: 'decision_resolved', event_ts: NOW_ISO, request_id: 'seed', data: {} })}\n`;
+  fs.writeFileSync(file, seedLine + seedLine + seedLine, { mode: 0o600 });
+
+  const origKill = process.kill;
+  t.after(() => {
+    process.kill = origKill;
+  });
+  process.kill = (pid, sig) => {
+    if (pid === otherUidPid && sig === 0) {
+      const err = new Error('Operation not permitted');
+      /** @type {any} */ (err).code = 'EPERM';
+      throw err;
+    }
+    return origKill.call(process, pid, sig);
+  };
+
+  const log = createAuditLog({ filePath: file, now: () => NOW_ISO, maxFileBytes: 100, salt: 'eperm-salt' });
+  log.record({ event: 'decision_resolved', event_ts: NOW_ISO, request_id: 'sync-after-eperm', data: {} });
+  assert.ok(fs.existsSync(claimPath), 'sync path must not steal EPERM-owned claim');
+  assert.ok(fs.readFileSync(claimPath, 'utf8').includes('eperm-owner-token'));
+  assert.equal(fs.existsSync(`${file}.1`), false, 'sync rotation must not proceed while EPERM owner holds claim');
+
+  await log.recordAsync({ event: 'decision_resolved', event_ts: NOW_ISO, request_id: 'async-after-eperm', data: {} });
+  assert.ok(fs.existsSync(claimPath), 'async path must not steal EPERM-owned claim');
+  assert.ok(fs.readFileSync(claimPath, 'utf8').includes('eperm-owner-token'));
+  assert.equal(fs.existsSync(`${file}.1`), false, 'async rotation must not proceed while EPERM owner holds claim');
+});
+
+test('audit-bugs: concurrent recordAsync calls serialize in FIFO order and recover after errors', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'audit.jsonl');
+  const log = createAuditLog({ filePath: file, now: () => NOW_ISO, maxFileBytes: 10_000, salt: 'queue-salt' });
+
+  const total = 25;
+  const promises = [];
+  for (let i = 0; i < total; i += 1) {
+    promises.push(
+      log.recordAsync({
+        event: 'decision_resolved',
+        event_ts: NOW_ISO,
+        request_id: `fifo-${i}`,
+        data: { seq: i },
+      }),
+    );
+  }
+  await Promise.all(promises);
+  await log.waitForIdle();
+
+  const stats = await log.readEventsWithStatsAsync();
+  assert.equal(stats.corrupt_lines_skipped, 0);
+  assert.deepEqual(
+    stats.events.map((e) => e.request_id),
+    Array.from({ length: total }, (_, i) => `fifo-${i}`),
+    'concurrent recordAsync calls must land in strict FIFO order',
+  );
+
+  // Queue must recover if one write fails.
+  const badDir = tmpDir(t);
+  const blockingFile = path.join(badDir, 'not-a-dir');
+  fs.writeFileSync(blockingFile, 'x', 'utf8');
+  const failLog = createAuditLog({
+    filePath: path.join(blockingFile, 'audit.jsonl'),
+    now: () => NOW_ISO,
+    salt: 'queue-err-salt',
+  });
+  await assert.rejects(() => failLog.recordAsync({ event: 'decision_sent', request_id: 'fail-1' }), AuditLogError);
+  // Remove blocking file so subsequent queued write succeeds.
+  fs.rmSync(blockingFile, { force: true });
+  await failLog.recordAsync({ event: 'decision_sent', request_id: 'recover-2' });
+  const recovered = await failLog.readEventsWithStatsAsync();
+  assert.deepEqual(
+    recovered.events.map((e) => e.request_id),
+    ['recover-2'],
+  );
+});

@@ -15,9 +15,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { DEFAULT_WEBHOOK_MAX_RETRIES, WEBHOOK_FORMATS } from './adapters/webhook.mjs';
-import { DEFAULT_MEDIA_STREAM_TIMEOUT_MS } from './media.mjs';
-import { DEFAULT_FEISHU_API_TIMEOUT_MS } from './sdk.mjs';
+import {
+  DEFAULT_FEISHU_API_TIMEOUT_MS,
+  DEFAULT_MEDIA_STREAM_TIMEOUT_MS,
+  DEFAULT_WEBHOOK_MAX_RETRIES,
+  WEBHOOK_FORMATS,
+} from './internal/defaults.mjs';
 
 /** Package root (`agent-lark-ui`). */
 export const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

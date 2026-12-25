@@ -2,20 +2,241 @@
 /**
  * Zero-dependency architecture & layering boundary guard.
  *
- * Enforces:
- *   1. Zero circular dependencies across `src/**\/*.mjs` (static + dynamic).
- *   2. Explicit one-way layering rules so cross-IM / cross-Agent changes
- *      cannot reintroduce reverse coupling.
+ * Enforces across `src/**\/*.mjs`, `bin/**\/*.mjs`, and `scripts/**\/*.mjs`:
+ *   1. Zero circular dependencies (static + dynamic imports).
+ *   2. Explicit layer-matrix boundaries with clear source/target layer
+ *      diagnostics and permitted alternatives.
+ *   3. Transitive-dependency bans so upper layers (e.g. `cli`) cannot leak
+ *      indirectly into `channels`, `delivery`, `protocol`, or `card-rendering`.
+ *   4. Bare package import guard rejecting direct `@larksuiteoapi/node-sdk`
+ *      (and unallowed external package) imports outside `src/sdk.mjs`.
+ *   5. Ratcheted allowlist for existing direct `src/sdk.mjs` callers so no new
+ *      module bypasses `src/channels/`.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SRC_DIR = path.join(ROOT, 'src');
+const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DEFAULT_SCAN_DIRS = Object.freeze(['src', 'bin', 'scripts']);
 
-const FORBIDDEN_EDGES = [
+/**
+ * Explicit layer classification for top-level `src/*.mjs` modules.
+ * Any new top-level `src/*.mjs` must be registered here so layering stays
+ * explicit and never silently drifts.
+ */
+export const SRC_TOP_LEVEL_LAYERS = Object.freeze({
+  // Stateless / storage / utility leaf modules
+  'src/audit-metrics.mjs': 'leaf',
+  'src/card-budget.mjs': 'leaf',
+  'src/card-primitives.mjs': 'leaf',
+  'src/context-hint.mjs': 'leaf',
+  'src/dedupe.mjs': 'leaf',
+  'src/error-redact.mjs': 'leaf',
+  'src/feed-dedup.mjs': 'leaf',
+  'src/hitl-store.mjs': 'leaf',
+  'src/im-capability.mjs': 'leaf',
+  'src/inbound-ack.mjs': 'leaf',
+  'src/inbound-inbox.mjs': 'leaf',
+  'src/inbox-consumer.mjs': 'leaf',
+  'src/logger.mjs': 'leaf',
+  'src/markdown-normalize.mjs': 'leaf',
+  'src/media.mjs': 'leaf',
+  'src/merge-forward.mjs': 'leaf',
+  'src/messages.mjs': 'leaf',
+  'src/outbox-store.mjs': 'leaf',
+  'src/outbox-worker.mjs': 'leaf',
+  'src/pkg-meta.mjs': 'leaf',
+  'src/reactions.mjs': 'leaf',
+  'src/secret-scrub.mjs': 'leaf',
+  'src/table-spec.mjs': 'leaf',
+
+  // IM transport SDK wrapper
+  'src/sdk.mjs': 'sdk',
+
+  // Core config & HITL protocol layer
+  'src/config.mjs': 'protocol',
+  'src/hitl-protocol.mjs': 'protocol',
+
+  // Card 2.0 rendering & compositional UI layer
+  'src/blocks.mjs': 'card-rendering',
+  'src/hitl-card.mjs': 'card-rendering',
+  'src/l4-pipeline.mjs': 'card-rendering',
+  'src/table-card.mjs': 'card-rendering',
+  'src/ui-composer.mjs': 'card-rendering',
+
+  // Domain delivery, pipelines, callbacks, and runtimes
+  'src/bridge.mjs': 'delivery',
+  'src/decision-delivery.mjs': 'delivery',
+  'src/decision-pipeline.mjs': 'delivery',
+  'src/decision-send.mjs': 'delivery',
+  'src/hitl-callback.mjs': 'delivery',
+  'src/image-send.mjs': 'delivery',
+  'src/mcp-wait.mjs': 'delivery',
+  'src/outbox-runtime.mjs': 'delivery',
+  'src/recall-delivery.mjs': 'delivery',
+  'src/reply-delivery.mjs': 'delivery',
+  'src/reply.mjs': 'delivery',
+  'src/table-send.mjs': 'delivery',
+
+  // MCP server layer
+  'src/mcp-server.mjs': 'mcp',
+
+  // CLI helpers, subcommands, and public barrel
+  'src/bridge-cli.mjs': 'cli',
+  'src/cli-doctor.mjs': 'cli',
+  'src/cli-helpers.mjs': 'cli',
+  'src/cli-inbox.mjs': 'cli',
+  'src/cli-init.mjs': 'cli',
+  'src/cli-meta.mjs': 'cli',
+  'src/cli-setup.mjs': 'cli',
+  'src/cli.mjs': 'cli',
+  'src/decision-send-cli.mjs': 'cli',
+  'src/image-send-cli.mjs': 'cli',
+  'src/index.mjs': 'cli',
+  'src/mcp-cli.mjs': 'cli',
+  'src/recall.mjs': 'cli',
+  'src/reply-cli.mjs': 'cli',
+  'src/table-send-cli.mjs': 'cli',
+});
+
+/**
+ * Permitted direct target layers for each source layer.
+ * Direct `sdk` imports are additionally gated by `SDK_DIRECT_IMPORT_ALLOWLIST`.
+ */
+export const ALLOWED_LAYER_DEPS = Object.freeze({
+  internal: Object.freeze([]),
+  leaf: Object.freeze(['internal', 'leaf']),
+  sdk: Object.freeze(['internal']),
+  protocol: Object.freeze(['internal', 'leaf', 'protocol']),
+  'card-rendering': Object.freeze(['internal', 'leaf', 'protocol', 'card-rendering']),
+  adapters: Object.freeze(['internal', 'leaf', 'adapters']),
+  delivery: Object.freeze(['internal', 'leaf', 'protocol', 'card-rendering', 'adapters', 'delivery', 'sdk']),
+  channels: Object.freeze(['internal', 'leaf', 'protocol', 'card-rendering', 'delivery', 'channels']),
+  mcp: Object.freeze(['internal', 'leaf', 'protocol', 'card-rendering', 'delivery', 'channels', 'mcp', 'sdk']),
+  cli: Object.freeze([
+    'internal',
+    'leaf',
+    'protocol',
+    'card-rendering',
+    'adapters',
+    'delivery',
+    'channels',
+    'mcp',
+    'cli',
+    'sdk',
+  ]),
+  bin: Object.freeze(['cli', 'mcp']),
+  scripts: Object.freeze(['scripts']),
+});
+
+/**
+ * Transitive target layers that a source layer must never reach even through
+ * intermediate modules.
+ */
+export const FORBIDDEN_TRANSITIVE_LAYERS = Object.freeze({
+  internal: Object.freeze([
+    'internal',
+    'leaf',
+    'sdk',
+    'protocol',
+    'card-rendering',
+    'adapters',
+    'delivery',
+    'channels',
+    'mcp',
+    'cli',
+    'bin',
+    'scripts',
+  ]),
+  leaf: Object.freeze([
+    'sdk',
+    'protocol',
+    'card-rendering',
+    'adapters',
+    'delivery',
+    'channels',
+    'mcp',
+    'cli',
+    'bin',
+    'scripts',
+  ]),
+  protocol: Object.freeze([
+    'card-rendering',
+    'delivery',
+    'channels',
+    'adapters',
+    'sdk',
+    'mcp',
+    'cli',
+    'bin',
+    'scripts',
+  ]),
+  'card-rendering': Object.freeze(['delivery', 'channels', 'adapters', 'sdk', 'mcp', 'cli', 'bin', 'scripts']),
+  adapters: Object.freeze([
+    'protocol',
+    'card-rendering',
+    'delivery',
+    'channels',
+    'sdk',
+    'mcp',
+    'cli',
+    'bin',
+    'scripts',
+  ]),
+  delivery: Object.freeze(['cli', 'bin', 'scripts', 'channels', 'mcp']),
+  channels: Object.freeze(['cli', 'bin', 'scripts', 'sdk', 'mcp', 'adapters']),
+  mcp: Object.freeze(['cli', 'bin', 'scripts']),
+});
+
+/**
+ * Ratcheted allowlist of existing modules permitted to import `src/sdk.mjs`
+ * directly. Only shrink this list as callers migrate to `src/channels/`.
+ */
+export const SDK_DIRECT_IMPORT_ALLOWLIST = Object.freeze(
+  new Set([
+    'src/bridge-cli.mjs',
+    'src/bridge.mjs',
+    'src/cli-doctor.mjs',
+    'src/decision-send-cli.mjs',
+    'src/image-send-cli.mjs',
+    'src/index.mjs',
+    'src/mcp-server.mjs',
+    'src/outbox-runtime.mjs',
+    'src/recall.mjs',
+    'src/reply-cli.mjs',
+    'src/table-send-cli.mjs',
+  ]),
+);
+
+/**
+ * Bare package imports permitted in specific modules. Any other bare package
+ * import (excluding `node:*` built-ins) fails `check:arch`.
+ */
+export const BARE_PACKAGE_ALLOWLIST = Object.freeze(
+  new Map([['@larksuiteoapi/node-sdk', Object.freeze(new Set(['src/sdk.mjs']))]]),
+);
+
+const LAYER_ALTERNATIVES = Object.freeze({
+  internal: 'keep src/internal/* zero-dependency with Node built-ins only',
+  leaf: 'depend only on src/internal/* or stateless leaf helpers',
+  sdk: 'depend only on src/internal/* defaults',
+  protocol: 'extract shared pure types/constants into src/internal/* or src/table-spec.mjs',
+  'card-rendering': 'depend only on protocol, capability, or card-primitives modules',
+  adapters: 'use src/pkg-meta.mjs, src/internal/defaults.mjs, or stateless leaves instead of config/CLI/SDK',
+  delivery: 'extract shared errors/helpers into src/internal/* or src/secret-scrub.mjs instead of CLI modules',
+  channels: 'import extracted delivery modules (not CLI helpers, SDK, or adapters)',
+  mcp: 'resolve channels via ctx / createChannelRegistry and avoid CLI modules',
+  cli: 'keep bin/ and scripts/ outside src/ imports',
+  bin: 'keep bin/* as thin shims importing only CLI/MCP entrypoints (src/*-cli.mjs, src/cli.mjs, src/cli-meta.mjs, src/mcp-server.mjs)',
+  scripts: 'keep scripts/* self-contained without importing runtime src/ or bin/ modules',
+});
+
+/**
+ * Fine-grained intra-layer invariants that refine the layer matrix.
+ */
+const FINE_GRAINED_RULES = Object.freeze([
   {
     from: (rel) => rel.startsWith('src/templates/'),
     to: (rel) => rel === 'src/hitl-store.mjs',
@@ -34,19 +255,9 @@ const FORBIDDEN_EDGES = [
     reason: 'src/security/* must stay a stateless leaf with no store or channel dependencies',
   },
   {
-    from: (rel) => rel === 'src/hitl-protocol.mjs',
-    to: (rel) => rel === 'src/hitl-card.mjs',
-    reason: 'HITL protocol layer must not depend on Feishu card rendering',
-  },
-  {
     from: (rel) => rel === 'src/table-card.mjs',
     to: (rel) => rel === 'src/hitl-card.mjs',
     reason: 'src/table-card.mjs must import shared helpers from src/card-primitives.mjs',
-  },
-  {
-    from: (rel) => rel === 'src/adapters/webhook.mjs',
-    to: (rel) => rel === 'src/cli-meta.mjs' || rel === 'src/config.mjs',
-    reason: 'src/adapters/webhook.mjs must use cached src/pkg-meta.mjs, not cli-meta/config',
   },
   {
     from: (rel) => rel === 'src/channels/feishu.mjs',
@@ -60,23 +271,13 @@ const FORBIDDEN_EDGES = [
   },
   {
     from: (rel) => rel === 'src/pkg-meta.mjs',
-    to: (rel) => rel === 'src/config.mjs',
-    reason: 'src/pkg-meta.mjs must remain a zero-dependency leaf',
+    to: () => true,
+    reason: 'src/pkg-meta.mjs must remain a zero-dependency leaf module',
   },
   {
     from: (rel) => rel === 'src/card-primitives.mjs',
-    to: (rel) => rel === 'src/hitl-protocol.mjs' || rel === 'src/hitl-card.mjs' || rel === 'src/table-card.mjs',
-    reason: 'src/card-primitives.mjs must remain a stateless leaf',
-  },
-  {
-    from: (rel) => rel.startsWith('src/channels/'),
-    to: (rel) =>
-      rel === 'src/reply.mjs' ||
-      rel === 'src/reply-cli.mjs' ||
-      rel === 'src/decision-send.mjs' ||
-      rel === 'src/decision-send-cli.mjs',
-    reason:
-      'Channel adapters must import extracted delivery modules, not CLI modules src/reply*.mjs or src/decision-send*.mjs',
+    to: () => true,
+    reason: 'src/card-primitives.mjs must remain a stateless zero-dependency leaf',
   },
   {
     from: (rel) => rel.startsWith('src/mcp/handlers/'),
@@ -84,14 +285,28 @@ const FORBIDDEN_EDGES = [
     reason:
       'MCP handlers must resolve channels via ctx / createChannelRegistry, not import src/sdk.mjs or src/channels/feishu.mjs directly',
   },
-  {
-    from: (rel) => rel.startsWith('src/internal/'),
-    to: (rel) => rel.startsWith('src/'),
-    reason: 'src/internal/* modules must remain zero-dependency leaves with no internal src/ imports',
-  },
-];
+]);
+
+/**
+ * Classify a repo-relative POSIX `.mjs` path into its architectural layer.
+ *
+ * @param {string} rel
+ * @returns {string | null}
+ */
+export function classifyLayer(rel) {
+  if (rel.startsWith('bin/')) return 'bin';
+  if (rel.startsWith('scripts/')) return 'scripts';
+  if (rel.startsWith('src/internal/')) return 'internal';
+  if (rel.startsWith('src/security/')) return 'leaf';
+  if (rel.startsWith('src/channels/')) return 'channels';
+  if (rel.startsWith('src/adapters/')) return 'adapters';
+  if (rel.startsWith('src/templates/')) return 'card-rendering';
+  if (rel.startsWith('src/mcp/')) return 'mcp';
+  return SRC_TOP_LEVEL_LAYERS[rel] ?? null;
+}
 
 function walkMjs(dir) {
+  if (!fs.existsSync(dir)) return [];
   const out = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
@@ -101,23 +316,47 @@ function walkMjs(dir) {
   return out;
 }
 
-function collectRelativeImports(filePath) {
+/**
+ * Collect both relative module imports and bare package imports from a file.
+ * Ignores `node:*` built-in specifiers.
+ *
+ * @param {string} filePath
+ * @param {string} [rootDir]
+ * @returns {{ relative: string[], bare: string[] }}
+ */
+export function collectImports(filePath, rootDir = DEFAULT_ROOT) {
   const text = fs.readFileSync(filePath, 'utf8');
   // Strip block and line comments to avoid matching regex/string snippets in comments.
   const stripped = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-  const targets = new Set();
-  const staticRe = /(?:^|\n)\s*(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?['"](\.[^'"]+)['"]/g;
-  const dynamicRe = /\bimport\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g;
+  const relative = new Set();
+  const bare = new Set();
+  const staticRe = /(?:^|\n)\s*(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/g;
+  const dynamicRe = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
   for (const re of [staticRe, dynamicRe]) {
     for (const match of stripped.matchAll(re)) {
-      const resolved = path.relative(ROOT, path.resolve(path.dirname(filePath), match[1]));
-      targets.add(resolved.split(path.sep).join('/'));
+      const specifier = match[1];
+      if (!specifier || specifier.startsWith('node:')) continue;
+      if (specifier.startsWith('.')) {
+        const resolved = path.relative(rootDir, path.resolve(path.dirname(filePath), specifier));
+        relative.add(resolved.split(path.sep).join('/'));
+      } else if (!specifier.startsWith('/')) {
+        bare.add(specifier);
+      }
     }
   }
-  return [...targets];
+  return {
+    relative: [...relative].sort(),
+    bare: [...bare].sort(),
+  };
 }
 
-function findCycles(graph) {
+/**
+ * Find all strongly connected components of size > 1 (import cycles).
+ *
+ * @param {Map<string, string[]>} graph
+ * @returns {string[][]}
+ */
+export function findCycles(graph) {
   let index = 0;
   const indices = new Map();
   const lowlink = new Map();
@@ -160,33 +399,171 @@ function findCycles(graph) {
   return cycles;
 }
 
-const files = walkMjs(SRC_DIR);
-const graph = new Map();
-for (const file of files) {
-  const rel = path.relative(ROOT, file).split(path.sep).join('/');
-  graph.set(rel, collectRelativeImports(file));
-}
+/**
+ * Find shortest transitive paths (length >= 2) from `start` to any module whose
+ * layer is in `forbiddenLayers`.
+ *
+ * @param {string} start
+ * @param {Map<string, string[]>} graph
+ * @param {Map<string, string | null>} layers
+ * @param {Set<string>} forbiddenLayers
+ * @returns {Array<{ target: string, targetLayer: string, path: string[] }>}
+ */
+function findTransitiveViolations(start, graph, layers, forbiddenLayers) {
+  const visited = new Set([start]);
+  const parent = new Map();
+  const queue = [];
+  for (const next of graph.get(start) ?? []) {
+    if (!visited.has(next)) {
+      visited.add(next);
+      parent.set(next, start);
+      queue.push({ node: next, depth: 1 });
+    }
+  }
 
-const errors = [];
-const cycles = findCycles(graph);
-for (const cycle of cycles) {
-  errors.push(`CIRCULAR_DEPENDENCY: ${cycle.join(' <-> ')}`);
-}
-
-for (const [from, tos] of graph.entries()) {
-  for (const to of tos) {
-    for (const rule of FORBIDDEN_EDGES) {
-      if (rule.from(from) && rule.to(to)) {
-        errors.push(`FORBIDDEN_EDGE: ${from} -> ${to} (${rule.reason})`);
+  const hits = [];
+  while (queue.length > 0) {
+    const { node, depth } = queue.shift();
+    const targetLayer = layers.get(node) ?? classifyLayer(node);
+    if (depth >= 2 && targetLayer && forbiddenLayers.has(targetLayer)) {
+      const chain = [node];
+      let cursor = node;
+      while (parent.has(cursor)) {
+        cursor = parent.get(cursor);
+        chain.push(cursor);
+      }
+      chain.reverse();
+      hits.push({ target: node, targetLayer, path: chain });
+      continue;
+    }
+    for (const next of graph.get(node) ?? []) {
+      if (!visited.has(next)) {
+        visited.add(next);
+        parent.set(next, node);
+        queue.push({ node: next, depth: depth + 1 });
       }
     }
   }
+  return hits;
 }
 
-if (errors.length > 0) {
-  console.error(`check:arch FAILED (${errors.length} violation(s)):`);
-  for (const err of errors) console.error(`  - ${err}`);
-  process.exit(1);
+/**
+ * Analyze architecture invariants across `src/`, `bin/`, and `scripts/`.
+ *
+ * @param {{ rootDir?: string, scanDirs?: readonly string[] }} [options]
+ * @returns {{
+ *   moduleCount: number,
+ *   cycles: string[][],
+ *   errors: string[],
+ *   graph: Map<string, string[]>,
+ *   bareImports: Map<string, string[]>,
+ * }}
+ */
+export function analyzeArchitecture({ rootDir = DEFAULT_ROOT, scanDirs = DEFAULT_SCAN_DIRS } = {}) {
+  const files = scanDirs.flatMap((dir) => walkMjs(path.join(rootDir, dir))).sort();
+  const graph = new Map();
+  const bareImports = new Map();
+  const layers = new Map();
+
+  for (const file of files) {
+    const rel = path.relative(rootDir, file).split(path.sep).join('/');
+    const collected = collectImports(file, rootDir);
+    graph.set(rel, collected.relative);
+    bareImports.set(rel, collected.bare);
+    layers.set(rel, classifyLayer(rel));
+  }
+
+  const errors = [];
+
+  // 1. Ensure every discovered module belongs to an explicit layer.
+  for (const [rel, layer] of layers.entries()) {
+    if (layer === null) {
+      errors.push(
+        `UNCLASSIFIED_MODULE: ${rel} has no assigned architecture layer (register it in SRC_TOP_LEVEL_LAYERS in scripts/check-arch.mjs)`,
+      );
+    }
+  }
+
+  // 2. Zero circular dependencies.
+  const cycles = findCycles(graph);
+  for (const cycle of cycles) {
+    errors.push(`CIRCULAR_DEPENDENCY: ${cycle.join(' <-> ')}`);
+  }
+
+  // 3. Bare package import guard (e.g. direct @larksuiteoapi/node-sdk imports).
+  for (const [from, pkgs] of bareImports.entries()) {
+    const fromLayer = layers.get(from) ?? 'unclassified';
+    for (const pkg of pkgs) {
+      const allowedFiles = BARE_PACKAGE_ALLOWLIST.get(pkg);
+      if (!allowedFiles || !allowedFiles.has(from)) {
+        const alternative =
+          pkg === '@larksuiteoapi/node-sdk'
+            ? 'route IM transport through src/channels/ (or src/sdk.mjs for allowlisted entrypoints)'
+            : 'use Node >= 22 built-in modules (node:*) with zero new runtime dependencies';
+        errors.push(`BARE_PACKAGE_VIOLATION: ${from} [${fromLayer}] -> "${pkg}" (${alternative})`);
+      }
+    }
+  }
+
+  // 4. Direct layer-matrix, SDK ratchet, and fine-grained intra-layer rules.
+  for (const [from, tos] of graph.entries()) {
+    const fromLayer = layers.get(from);
+    const allowedTargets = fromLayer ? ALLOWED_LAYER_DEPS[fromLayer] : null;
+    for (const to of tos) {
+      const toLayer = layers.get(to) ?? classifyLayer(to);
+
+      // Ratcheted allowlist for direct src/sdk.mjs imports.
+      if (to === 'src/sdk.mjs' && !SDK_DIRECT_IMPORT_ALLOWLIST.has(from)) {
+        errors.push(
+          `SDK_BOUNDARY_VIOLATION: ${from} [${fromLayer ?? 'unclassified'}] -> ${to} [sdk] (new direct src/sdk.mjs imports are forbidden; use src/channels/ adapters instead)`,
+        );
+      } else if (fromLayer && toLayer && allowedTargets && !allowedTargets.includes(toLayer)) {
+        const alternative = LAYER_ALTERNATIVES[fromLayer] ?? 'respect one-way layer boundaries';
+        errors.push(`LAYER_VIOLATION: ${from} [${fromLayer}] -> ${to} [${toLayer}] (permitted: ${alternative})`);
+      }
+
+      for (const rule of FINE_GRAINED_RULES) {
+        if (rule.from(from) && rule.to(to)) {
+          errors.push(`FORBIDDEN_EDGE: ${from} -> ${to} (${rule.reason})`);
+        }
+      }
+    }
+  }
+
+  // 5. Transitive-dependency checks for forbidden target layers.
+  for (const [from, fromLayer] of layers.entries()) {
+    if (!fromLayer) continue;
+    const forbidden = FORBIDDEN_TRANSITIVE_LAYERS[fromLayer];
+    if (!forbidden || forbidden.length === 0) continue;
+    const hits = findTransitiveViolations(from, graph, layers, new Set(forbidden));
+    for (const hit of hits) {
+      const alternative = LAYER_ALTERNATIVES[fromLayer] ?? 'respect one-way layer boundaries';
+      errors.push(
+        `TRANSITIVE_LAYER_VIOLATION: ${from} [${fromLayer}] -> ${hit.target} [${hit.targetLayer}] via ${hit.path.join(' -> ')} (permitted: ${alternative})`,
+      );
+    }
+  }
+
+  return {
+    moduleCount: graph.size,
+    cycles,
+    errors,
+    graph,
+    bareImports,
+  };
 }
 
-console.log(`check:arch: OK (${graph.size} modules, 0 cycles, 0 layering violations)`);
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  return import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+}
+
+if (isMainModule()) {
+  const result = analyzeArchitecture();
+  if (result.errors.length > 0) {
+    console.error(`check:arch FAILED (${result.errors.length} violation(s)):`);
+    for (const err of result.errors) console.error(`  - ${err}`);
+    process.exit(1);
+  }
+  console.log(`check:arch: OK (${result.moduleCount} modules, 0 cycles, 0 layering violations)`);
+}

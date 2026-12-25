@@ -8,7 +8,6 @@
  * process entrypoints.
  */
 
-import { UsageError, scrubSecrets } from './cli-helpers.mjs';
 import { defaultHitlStorePath, resolveHitlStorePath } from './config.mjs';
 import { decorateDecisionCard } from './decision-pipeline.mjs';
 import {
@@ -20,6 +19,8 @@ import {
 import { REQUEST_ID_RE, validateDecisionRequest } from './hitl-protocol.mjs';
 import { HitlRequestStore } from './hitl-store.mjs';
 import { headerTemplateForIntent } from './im-capability.mjs';
+import { UsageError } from './internal/errors.mjs';
+import { scrubConfiguredSecrets as scrubSecrets } from './secret-scrub.mjs';
 import { redactSensitiveText } from './security/redact.mjs';
 
 export { UsageError };

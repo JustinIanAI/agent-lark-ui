@@ -37,6 +37,8 @@ export const CHANNEL_REQUIRED_METHODS = Object.freeze([
   'completeReaction',
 ]);
 
+export const CHANNEL_OPTIONAL_METHODS = Object.freeze(['sendDecisionCard', 'recallMessage']);
+
 export const CHANNEL_REQUIRED_FEATURES = Object.freeze([
   'send_card',
   'patch_card',
@@ -176,6 +178,11 @@ export function defineChannelAdapter(definition) {
       fail(`Channel "${id}" must implement ${method}().`);
     }
   }
+  for (const method of CHANNEL_OPTIONAL_METHODS) {
+    if (definition[method] !== undefined && typeof definition[method] !== 'function') {
+      fail(`Channel "${id}" optional method ${method} must be a function when provided.`);
+    }
+  }
   const capabilities = normalizeCapabilities(id, definition.capabilities);
   const normalized = {};
   for (const key of Object.keys(definition)) {
@@ -184,7 +191,10 @@ export function defineChannelAdapter(definition) {
       continue;
     }
     const value = definition[key];
-    const safeValue = CHANNEL_REQUIRED_METHODS.includes(key) ? freezeMethod(value) : cloneFrozenValue(value);
+    const safeValue =
+      CHANNEL_REQUIRED_METHODS.includes(key) || CHANNEL_OPTIONAL_METHODS.includes(key)
+        ? freezeMethod(value)
+        : cloneFrozenValue(value);
     Object.defineProperty(normalized, key, {
       value: safeValue,
       enumerable: true,

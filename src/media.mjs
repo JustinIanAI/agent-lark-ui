@@ -18,13 +18,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { DEFAULT_MEDIA_STREAM_TIMEOUT_MS } from './internal/defaults.mjs';
 import { redactSensitiveText } from './security/redact.mjs';
 
+export { DEFAULT_MEDIA_STREAM_TIMEOUT_MS };
 export const DEFAULT_MEDIA_MAX_BYTES = 10 * 1024 * 1024;
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 export const DEFAULT_MEDIA_TTL_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_MEDIA_MAX_FILES = 200;
-export const DEFAULT_MEDIA_STREAM_TIMEOUT_MS = 30_000;
 
 export const SUPPORTED_IMAGE_EXTENSIONS = Object.freeze(['png', 'jpg', 'gif', 'webp', 'bmp']);
 

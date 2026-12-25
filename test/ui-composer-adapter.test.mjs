@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { composeDecisionSurface, composeDecisionSurfaceSync, registerComposerAdapter } from '../src/ui-composer.mjs';
+import { composeDecisionSurface, composeDecisionSurfaceSync, registerComposerAdapter } from '../src/index.mjs';
 
 const modulePath = fileURLToPath(new URL('../src/ui-composer.mjs', import.meta.url));
 
@@ -408,7 +408,7 @@ function requireProfile() {
 // ── Codex Round 1 review probes (P1-1, P1-2) ──
 
 test('P1-1: the adapter seam is live — an explicit adapter is invoked, not silently dropped', async () => {
-  const { registerComposerAdapter, composeDecisionSurface } = await import('../src/ui-composer.mjs');
+  const { registerComposerAdapter, composeDecisionSurface } = await import('../src/index.mjs');
   registerComposerAdapter({
     name: 'probe-live-seam',
     compose: () => [{ type: 'summary', markdown: 'ADAPTER-PROBE-MARKER' }],
@@ -422,7 +422,7 @@ test('P1-1: the adapter seam is live — an explicit adapter is invoked, not sil
 });
 
 test('P1-1: a throwing adapter falls back to core with exactly one COMPOSER_ADAPTER_FALLBACK warning', async () => {
-  const { registerComposerAdapter, composeDecisionSurface } = await import('../src/ui-composer.mjs');
+  const { registerComposerAdapter, composeDecisionSurface } = await import('../src/index.mjs');
   registerComposerAdapter({
     name: 'probe-throwing-seam',
     compose: () => {
@@ -443,7 +443,7 @@ test('P1-1: a throwing adapter falls back to core with exactly one COMPOSER_ADAP
 });
 
 test('P1-2: timeoutMs 0 / negative / NaN fall back to the default 250 ms guard (never a zero budget)', async () => {
-  const { registerComposerAdapter, composeDecisionSurface } = await import('../src/ui-composer.mjs');
+  const { registerComposerAdapter, composeDecisionSurface } = await import('../src/index.mjs');
   registerComposerAdapter({
     name: 'probe-slow-seam',
     compose: () => new Promise((resolve) => setTimeout(() => resolve([{ type: 'summary', markdown: 'LATE' }]), 330)),

@@ -8,14 +8,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import {
-  UsageError,
-  assertTargetShape,
-  prescanEnvFileArg,
-  scrubSecrets,
-  shouldResolveDefaultChatId,
-} from './cli-helpers.mjs';
-import { ConfigError, isValidChatId, loadConfig, resolveDefaultChatId, resolveEnvFilePath } from './config.mjs';
+import { UsageError, bootstrapSendCli, parseCliFlags, resolveAndValidateTarget, scrubSecrets } from './cli-helpers.mjs';
+import { loadConfig } from './config.mjs';
 import { createLogger } from './logger.mjs';
 import { MAX_UPLOAD_BYTES, inspectImageFile } from './media.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
@@ -48,8 +42,22 @@ Examples:
   node bin/agent-lark-table.mjs --table examples/table-wide-matrix.json --image ./matrix.png --chat-id oc_xxx --json
   node bin/agent-lark-table.mjs --table examples/table-long-comparison.json --message-id om_xxx --mode kv_cards --json`;
 
-const VALUE_FLAGS = new Set(['--table', '--chat-id', '--message-id', '--title', '--mode', '--image', '--env-file']);
-const BOOLEAN_FLAGS = new Set(['--dry-run', '--json', '--help', '-h']);
+const TABLE_BOOLEAN_FLAGS = {
+  '--dry-run': 'dryRun',
+  '--json': 'json',
+  '--help': 'help',
+  '-h': 'help',
+};
+
+const TABLE_VALUE_FLAGS = {
+  '--table': 'table',
+  '--chat-id': 'chatId',
+  '--message-id': 'messageId',
+  '--title': 'title',
+  '--mode': { key: 'mode', transform: (value) => value.toLowerCase() },
+  '--image': 'image',
+  '--env-file': 'envFile',
+};
 
 /**
  * Parse CLI arguments and validate required combinations.
@@ -59,101 +67,27 @@ const BOOLEAN_FLAGS = new Set(['--dry-run', '--json', '--help', '-h']);
  */
 export function parseTableSendArgs(argv = [], parserOptions = {}) {
   const { defaultChatId } = parserOptions ?? {};
-  const opts = {
-    table: '',
-    chatId: '',
-    messageId: '',
-    title: undefined,
-    mode: 'auto',
-    image: '',
-    envFile: undefined,
-    dryRun: false,
-    json: false,
-    help: false,
-  };
-
-  const args = [...argv];
-  for (let index = 0; index < args.length; index += 1) {
-    const token = args[index];
-    if (typeof token !== 'string' || token === '') {
-      throw new UsageError('Unexpected empty argument.');
-    }
-
-    if (BOOLEAN_FLAGS.has(token)) {
-      if (token === '--json') opts.json = true;
-      else if (token === '--dry-run') opts.dryRun = true;
-      else opts.help = true;
-      continue;
-    }
-
-    if (!token.startsWith('--')) {
-      throw new UsageError(`Unexpected argument: ${token}`);
-    }
-
-    const equals = token.indexOf('=');
-    const flag = equals === -1 ? token : token.slice(0, equals);
-    let value = equals === -1 ? undefined : token.slice(equals + 1);
-
-    if (BOOLEAN_FLAGS.has(flag)) {
-      throw new UsageError(`Option ${flag} does not take a value.`);
-    }
-    if (!VALUE_FLAGS.has(flag)) {
-      throw new UsageError(`Unknown option: ${flag}`);
-    }
-
-    if (value === undefined) {
-      index += 1;
-      value = args[index];
-      if (value === undefined || BOOLEAN_FLAGS.has(value) || VALUE_FLAGS.has(value.split('=')[0])) {
-        throw new UsageError(`Missing value for ${flag}.`);
-      }
-    }
-    if (value === '') throw new UsageError(`Empty value for ${flag}.`);
-
-    switch (flag) {
-      case '--table':
-        opts.table = value;
-        break;
-      case '--chat-id':
-        opts.chatId = value;
-        break;
-      case '--message-id':
-        opts.messageId = value;
-        break;
-      case '--title':
-        opts.title = value;
-        break;
-      case '--mode':
-        opts.mode = value.toLowerCase();
-        break;
-      case '--image':
-        opts.image = value;
-        break;
-      case '--env-file':
-        opts.envFile = value;
-        break;
-      default:
-        throw new UsageError(`Unknown option: ${flag}`);
-    }
-  }
+  const opts = parseCliFlags(argv, {
+    defaults: {
+      table: '',
+      chatId: '',
+      messageId: '',
+      title: undefined,
+      mode: 'auto',
+      image: '',
+      envFile: undefined,
+      dryRun: false,
+      json: false,
+      help: false,
+    },
+    booleanFlags: TABLE_BOOLEAN_FLAGS,
+    valueFlags: TABLE_VALUE_FLAGS,
+  });
 
   if (opts.help) return opts;
 
   if (!opts.table) throw new UsageError('--table <path|-> is required.');
-  if (opts.messageId && opts.chatId) {
-    throw new UsageError('Use exactly one of --message-id or --chat-id.');
-  }
-  if (!opts.dryRun && !opts.messageId && !opts.chatId && defaultChatId) {
-    if (!isValidChatId(defaultChatId)) {
-      throw new UsageError('FEISHU_CHAT_ID/LARK_CHAT_ID must be a Feishu chat id (oc_...)');
-    }
-    opts.chatId = defaultChatId;
-  }
-  if (!opts.dryRun && !opts.messageId && !opts.chatId) {
-    throw new UsageError('One of --message-id or --chat-id is required.');
-  }
-  if (opts.messageId) assertTargetShape('message', opts.messageId);
-  if (opts.chatId) assertTargetShape('chat', opts.chatId);
+  resolveAndValidateTarget(opts, { defaultChatId });
 
   if (!TABLE_MODES.includes(opts.mode)) {
     throw new UsageError(`--mode must be one of ${TABLE_MODES.join(', ')}.`);
@@ -214,52 +148,14 @@ function applyModeOverride(spec, mode) {
  * @param {object} [io] injectable streams/env/sdk/client for tests
  */
 export async function main(argv = process.argv.slice(2), io = {}) {
-  const stdout = io.stdout ?? process.stdout;
-  const stderr = io.stderr ?? process.stderr;
-  const stderrWrite = (line) => stderr.write(`${line}\n`);
-
-  let opts;
-  try {
-    let defaultChatId = '';
-    if (shouldResolveDefaultChatId(argv, { requiredFlags: ['--table'] })) {
-      defaultChatId = resolveDefaultChatId({
-        env: io.env ?? process.env,
-        envFile: prescanEnvFileArg(argv),
-        cwd: io.cwd,
-        packageRoot: io.packageRoot,
-        existsSync: io.existsSync,
-        readFileSync: io.readFileSync,
-      }).chat_id;
-    }
-    opts = parseTableSendArgs(argv, { defaultChatId });
-  } catch (error) {
-    stderrWrite(`agent-lark-table: ${error.message}`);
-    if (error instanceof UsageError) stderrWrite('Run with --help for usage.');
-    return 2;
-  }
-
-  if (opts.help) {
-    stdout.write(`${TABLE_SEND_USAGE}\n`);
-    return 0;
-  }
-
-  if (opts.dryRun && opts.envFile !== undefined) {
-    try {
-      resolveEnvFilePath({
-        explicitPath: opts.envFile,
-        env: io.env ?? process.env,
-        cwd: io.cwd,
-        packageRoot: io.packageRoot,
-        existsSync: io.existsSync,
-      });
-    } catch (error) {
-      if (error instanceof ConfigError) {
-        stderrWrite(`agent-lark-table: ${error.message}`);
-        return 2;
-      }
-      throw error;
-    }
-  }
+  const boot = bootstrapSendCli(argv, io, {
+    programName: 'agent-lark-table',
+    usage: TABLE_SEND_USAGE,
+    parseArgs: parseTableSendArgs,
+    defaultChatOptions: { requiredFlags: ['--table'] },
+  });
+  if (!boot.ok) return boot.exitCode;
+  const { opts, stdout, stderrWrite } = boot;
 
   let spec;
   try {

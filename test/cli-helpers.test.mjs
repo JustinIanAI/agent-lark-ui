@@ -5,20 +5,26 @@ import {
   UsageError,
   argFlagName,
   assertTargetShape,
+  bootstrapSendCli,
   collectConfigSecrets,
   consumeEnvFileFlag,
+  createInboxClock,
   loadCliConfig,
   oneLine,
+  parseCliFlags,
   parseDoneEmojiFlag,
   parseValueToken,
   parseWrapperMetaFlags,
   prescanEnvFileArg,
+  resolveAckSleep,
+  resolveAndValidateTarget,
   scrubSecrets,
   shouldResolveDefaultChatId,
   splitFlag,
   writeUsageError,
 } from '../src/cli-helpers.mjs';
 import { readPackageVersion, runVersionedCli } from '../src/cli-meta.mjs';
+import { ConfigError } from '../src/config.mjs';
 
 function makeStream() {
   let text = '';
@@ -331,4 +337,309 @@ test('runVersionedCli short-circuits sole version flags and delegates other args
   assert.equal(code, 2);
   assert.equal(exitCode, 2);
   assert.equal(stdout.text, '');
+});
+
+test('parseCliFlags parses boolean flags, inline and space value flags, transforms, and onValue', () => {
+  const result = parseCliFlags(['--mode=CARD', '--image', './a.png', '--store', '/tmp/s.json', '--json', '-h'], {
+    defaults: {
+      mode: 'image',
+      image: '',
+      store: 'default',
+      storeExplicit: false,
+      json: false,
+      help: false,
+    },
+    booleanFlags: { '--json': 'json', '-h': 'help', '--help': 'help' },
+    valueFlags: {
+      '--mode': { key: 'mode', transform: (v) => v.toLowerCase() },
+      '--image': 'image',
+      '--store': {
+        onValue: (v, opts) => {
+          opts.store = v;
+          opts.storeExplicit = true;
+        },
+      },
+    },
+  });
+
+  assert.deepEqual(result, {
+    mode: 'card',
+    image: './a.png',
+    store: '/tmp/s.json',
+    storeExplicit: true,
+    json: true,
+    help: true,
+  });
+});
+
+test('parseCliFlags enforces error branches, custom error factories, and configurable isFlagToken boundary', () => {
+  const customErr = () => new UsageError('CUSTOM_FLAG_ERROR');
+  const config = {
+    defaults: { text: '', intent: undefined, json: false },
+    booleanFlags: { '--json': 'json' },
+    valueFlags: {
+      '--text': 'text',
+      '--intent': { key: 'intent', missingError: customErr, emptyError: customErr },
+    },
+  };
+
+  assert.throws(
+    () => parseCliFlags([''], config),
+    (err) => err instanceof UsageError && err.message === 'Unexpected empty argument.',
+  );
+  assert.throws(
+    () => parseCliFlags([/** @type {any} */ (null)], config),
+    (err) => err instanceof UsageError && err.message === 'Unexpected empty argument.',
+  );
+  assert.throws(
+    () => parseCliFlags(['positional'], config),
+    (err) => err instanceof UsageError && err.message === 'Unexpected argument: positional',
+  );
+  assert.throws(
+    () => parseCliFlags(['--json=true'], config),
+    (err) => err instanceof UsageError && err.message === 'Option --json does not take a value.',
+  );
+  assert.throws(
+    () => parseCliFlags(['--unknown', '1'], config),
+    (err) => err instanceof UsageError && err.message === 'Unknown option: --unknown',
+  );
+  assert.throws(
+    () => parseCliFlags(['--text'], config),
+    (err) => err instanceof UsageError && err.message === 'Missing value for --text.',
+  );
+  assert.throws(
+    () => parseCliFlags(['--text', '--json'], config),
+    (err) => err instanceof UsageError && err.message === 'Missing value for --text.',
+  );
+  assert.throws(
+    () => parseCliFlags(['--text='], config),
+    (err) => err instanceof UsageError && err.message === 'Empty value for --text.',
+  );
+  assert.throws(
+    () => parseCliFlags(['--intent'], config),
+    (err) => err instanceof UsageError && err.message === 'CUSTOM_FLAG_ERROR',
+  );
+  assert.throws(
+    () => parseCliFlags(['--intent', '--json'], config),
+    (err) => err instanceof UsageError && err.message === 'CUSTOM_FLAG_ERROR',
+  );
+  assert.throws(
+    () => parseCliFlags(['--intent='], config),
+    (err) => err instanceof UsageError && err.message === 'CUSTOM_FLAG_ERROR',
+  );
+
+  // Default boundary allows unknown --foo strings as values (flag-set membership check)
+  const withDefaultBoundary = parseCliFlags(['--text', '--not-a-known-flag'], config);
+  assert.equal(withDefaultBoundary.text, '--not-a-known-flag');
+
+  // Custom -- prefix boundary rejects any --* token as a value
+  assert.throws(
+    () =>
+      parseCliFlags(['--text', '--not-a-known-flag'], {
+        ...config,
+        isFlagToken: (token) => typeof token === 'string' && token.startsWith('--'),
+      }),
+    (err) => err instanceof UsageError && err.message === 'Missing value for --text.',
+  );
+});
+
+test('resolveAndValidateTarget applies defaultChatId, checks exclusivity, dry-run requirement, and target shape', () => {
+  // Applies valid defaultChatId on live run
+  const liveOpts = { dryRun: false, messageId: '', chatId: '' };
+  resolveAndValidateTarget(liveOpts, { defaultChatId: 'oc_default123' });
+  assert.equal(liveOpts.chatId, 'oc_default123');
+
+  // Rejects invalid defaultChatId
+  assert.throws(
+    () => resolveAndValidateTarget({ dryRun: false, messageId: '', chatId: '' }, { defaultChatId: 'bad_id' }),
+    (err) =>
+      err instanceof UsageError && err.message === 'FEISHU_CHAT_ID/LARK_CHAT_ID must be a Feishu chat id (oc_...)',
+  );
+
+  // Ignores defaultChatId on dry-run and allows missing target when requireTargetOnDryRun is false
+  const dryOpts = { dryRun: true, messageId: '', chatId: '' };
+  resolveAndValidateTarget(dryOpts, { defaultChatId: 'oc_default123' });
+  assert.equal(dryOpts.chatId, '');
+
+  // Requires target on dry-run when requireTargetOnDryRun is true
+  assert.throws(
+    () => resolveAndValidateTarget({ dryRun: true, messageId: '', chatId: '' }, { requireTargetOnDryRun: true }),
+    (err) => err instanceof UsageError && err.message === 'One of --message-id or --chat-id is required.',
+  );
+
+  // Requires target on live run when no defaultChatId
+  assert.throws(
+    () => resolveAndValidateTarget({ dryRun: false, messageId: '', chatId: '' }),
+    (err) => err instanceof UsageError && err.message === 'One of --message-id or --chat-id is required.',
+  );
+
+  // Enforces mutual exclusivity
+  assert.throws(
+    () => resolveAndValidateTarget({ dryRun: false, messageId: 'om_123', chatId: 'oc_456' }),
+    (err) => err instanceof UsageError && err.message === 'Use exactly one of --message-id or --chat-id.',
+  );
+
+  // Validates prefixes via assertTargetShape
+  assert.throws(
+    () => resolveAndValidateTarget({ dryRun: false, messageId: 'bad_msg', chatId: '' }),
+    (err) => err instanceof UsageError && err.message === '--message-id must start with "om_" (got "bad_msg").',
+  );
+  assert.throws(
+    () => resolveAndValidateTarget({ dryRun: false, messageId: '', chatId: 'bad_chat' }),
+    (err) => err instanceof UsageError && err.message === '--chat-id must start with "oc_" (got "bad_chat").',
+  );
+});
+
+test('bootstrapSendCli handles eager/lazy defaultChatId, UsageError, --help, and dry-run env-file validation', () => {
+  // --help returns exitCode 0 and prints usage
+  const helpOut = makeStream();
+  const helpErr = makeStream();
+  const helpBoot = bootstrapSendCli(
+    ['--help'],
+    { stdout: helpOut, stderr: helpErr },
+    {
+      programName: 'test-cli',
+      usage: 'USAGE TEXT',
+      parseArgs: () => ({ help: true }),
+    },
+  );
+  assert.equal(helpBoot.ok, false);
+  if (!helpBoot.ok) assert.equal(helpBoot.exitCode, 0);
+  assert.equal(helpOut.text, 'USAGE TEXT\n');
+  assert.equal(helpErr.text, '');
+
+  // UsageError prints message + help hint and returns exitCode 2
+  const errOut = makeStream();
+  const errErr = makeStream();
+  const errBoot = bootstrapSendCli(
+    ['--bad'],
+    { stdout: errOut, stderr: errErr },
+    {
+      programName: 'test-cli',
+      usage: 'USAGE TEXT',
+      parseArgs: () => {
+        throw new UsageError('Unknown option: --bad');
+      },
+    },
+  );
+  assert.equal(errBoot.ok, false);
+  if (!errBoot.ok) assert.equal(errBoot.exitCode, 2);
+  assert.equal(errErr.text, 'test-cli: Unknown option: --bad\nRun with --help for usage.\n');
+
+  // Non-UsageError (e.g. ConfigError) prints message without help hint and returns exitCode 2
+  const cfgErr = makeStream();
+  const cfgBoot = bootstrapSendCli(
+    [],
+    { stdout: makeStream(), stderr: cfgErr },
+    {
+      programName: 'test-cli',
+      usage: 'USAGE TEXT',
+      parseArgs: () => {
+        throw new ConfigError('Bad config');
+      },
+    },
+  );
+  assert.equal(cfgBoot.ok, false);
+  if (!cfgBoot.ok) assert.equal(cfgBoot.exitCode, 2);
+  assert.equal(cfgErr.text, 'test-cli: Bad config\n');
+
+  // Eager defaultChatId resolution passes resolved chat_id
+  let receivedParserOpts = /** @type {any} */ (undefined);
+  const eagerBoot = bootstrapSendCli(
+    ['--table', 't.json'],
+    { stdout: makeStream(), stderr: makeStream(), env: { FEISHU_CHAT_ID: 'oc_eager123' }, existsSync: () => false },
+    {
+      programName: 'test-cli',
+      usage: 'USAGE TEXT',
+      defaultChatOptions: { requiredFlags: ['--table'] },
+      parseArgs: (_argv, parserOpts) => {
+        receivedParserOpts = parserOpts;
+        return { help: false, dryRun: false };
+      },
+    },
+  );
+  assert.equal(eagerBoot.ok, true);
+  assert.equal(receivedParserOpts.defaultChatId, 'oc_eager123');
+
+  // Lazy defaultChatId resolution only resolves when callback is invoked
+  let lazyCalls = 0;
+  const lazyBoot = bootstrapSendCli(
+    ['--request', 'r.json'],
+    {
+      stdout: makeStream(),
+      stderr: makeStream(),
+      env: { FEISHU_CHAT_ID: 'oc_lazy456' },
+      existsSync: () => {
+        lazyCalls += 1;
+        return false;
+      },
+    },
+    {
+      programName: 'test-cli',
+      usage: 'USAGE TEXT',
+      defaultChatOptions: { requiredFlags: ['--request'], targetFlags: ['--chat-id'] },
+      lazyDefaultChatId: true,
+      validateDryRunEnvFile: false,
+      parseArgs: (_argv, parserOpts) => {
+        assert.equal(typeof parserOpts.resolveDefaultChatId, 'function');
+        assert.equal(lazyCalls, 0);
+        return { help: false, dryRun: false, chatId: parserOpts.resolveDefaultChatId() };
+      },
+    },
+  );
+  assert.equal(lazyBoot.ok, true);
+  if (lazyBoot.ok) assert.equal(lazyBoot.opts.chatId, 'oc_lazy456');
+
+  // Dry-run explicit missing --env-file returns exitCode 2
+  const envErr = makeStream();
+  const envBoot = bootstrapSendCli(
+    ['--dry-run', '--env-file', '/nonexistent/.env'],
+    { stdout: makeStream(), stderr: envErr, env: {}, existsSync: () => false },
+    {
+      programName: 'test-cli',
+      usage: 'USAGE TEXT',
+      parseArgs: () => ({ help: false, dryRun: true, envFile: '/nonexistent/.env' }),
+    },
+  );
+  assert.equal(envBoot.ok, false);
+  if (!envBoot.ok) assert.equal(envBoot.exitCode, 2);
+  assert.match(envErr.text, /^test-cli: /);
+});
+
+test('createInboxClock follows io.inboxNow -> io.now -> Date.now finite-number fallback chain', () => {
+  assert.equal(createInboxClock({ inboxNow: () => 1000, now: () => 2000 })(), 1000);
+  assert.equal(
+    createInboxClock({
+      inboxNow: () => Number.NaN,
+      now: () => 2000,
+    })(),
+    2000,
+  );
+  assert.equal(
+    createInboxClock({
+      inboxNow: () => {
+        throw new Error('boom');
+      },
+      now: () => 3000,
+    })(),
+    3000,
+  );
+  const before = Date.now();
+  const fallbackVal = createInboxClock({
+    inboxNow: () => Number.POSITIVE_INFINITY,
+    now: () => {
+      throw new Error('boom');
+    },
+  })();
+  const after = Date.now();
+  assert.ok(fallbackVal >= before && fallbackVal <= after);
+});
+
+test('resolveAckSleep prefers io.sleep, falls back to io.waitSleep, else returns undefined', () => {
+  const sleepA = async () => {};
+  const sleepB = async () => {};
+  assert.equal(resolveAckSleep({ sleep: sleepA, waitSleep: sleepB }), sleepA);
+  assert.equal(resolveAckSleep({ waitSleep: sleepB }), sleepB);
+  assert.equal(resolveAckSleep({}), undefined);
+  assert.equal(resolveAckSleep(undefined), undefined);
 });

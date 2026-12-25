@@ -625,3 +625,65 @@ test('createOutboxScheduler forwards concurrency option to worker and preserves 
   assert.equal(store.status().delivered, 4);
   assert.equal(maxActive, 2, 'scheduler must forward concurrency: 2 to the outbox worker');
 });
+
+test('createOutboxDeliverer passes logLevel silent (levels.fatal) and feishuApiTimeoutMs to createFeishuClient', async () => {
+  /** @type {any} */
+  let capturedClientOptions = null;
+  /** @type {any} */
+  let capturedRequestOpts = null;
+  const fakeSdk = {
+    LoggerLevel: {
+      fatal: 0,
+      error: 1,
+      warn: 2,
+      info: 3,
+      debug: 4,
+    },
+    Domain: {
+      Feishu: 'feishu_domain_enum',
+    },
+    defaultHttpInstance: {
+      request: async (opts) => {
+        capturedRequestOpts = opts;
+        return { code: 0 };
+      },
+    },
+    Client: class FakeClient {
+      constructor(options) {
+        capturedClientOptions = options;
+        this.im = {
+          message: {
+            patch: async () => {
+              await options.httpInstance.request({ url: '/im/v1/messages/patch' });
+              return { code: 0 };
+            },
+          },
+        };
+      }
+    },
+  };
+
+  const deliver = createOutboxDeliverer({
+    config: {
+      appId: 'cli_test_app',
+      appSecret: 'cli_test_secret',
+      feishuDomain: 'feishu',
+      feishuApiTimeoutMs: 7_500,
+    },
+    sdk: fakeSdk,
+  });
+
+  const result = await deliver({
+    kind: 'card_patch',
+    payload: { messageId: 'om_timeout_1', card: { schema: '2.0' } },
+  });
+
+  assert.deepEqual(result, { ok: true });
+  assert.ok(capturedClientOptions, 'createFeishuClient must construct sdk.Client');
+  assert.equal(
+    capturedClientOptions.loggerLevel,
+    fakeSdk.LoggerLevel.fatal,
+    'logLevel must be mapped from "silent" to LoggerLevel.fatal (0), not info (3)',
+  );
+  assert.equal(capturedRequestOpts?.timeout, 7_500, 'feishuApiTimeoutMs must be forwarded to timeout HttpInstance');
+});

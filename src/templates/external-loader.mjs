@@ -13,6 +13,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { containedRelative, hasPathControl, rejectTraversal } from '../internal/path-containment.mjs';
 import {
   MAX_EXTERNAL_BLOCKS as EXT_MAX_BLOCKS,
   MAX_EXTERNAL_FIELDS as EXT_MAX_FIELDS,
@@ -55,8 +56,6 @@ export const FORBIDDEN_KEYS = Object.freeze([...EXTERNAL_FORBIDDEN_KEYS]);
 export const RESERVED_FIELD_NAMES = Object.freeze([...EXTERNAL_RESERVED_FIELD_NAMES]);
 
 const SAFE_BASENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
-const PATH_CONTROL_RE = /[\u0000-\u001f\u007f]/;
 const COMPARE_FALLBACK = 0;
 
 const WHY_PATH_UNSAFE = 'template path is unsafe';
@@ -74,15 +73,6 @@ const WHY_DIR_EMPTY = 'template directory contains no matching .json template fi
 const HINT_DIR_EMPTY = 'Add at least one regular .json file matching the template filename pattern.';
 const WHY_CONFLICT = 'template name collides with an existing or reserved template';
 const HINT_CONFLICT = 'Use a unique lowercase template name that does not shadow built-in templates.';
-
-function hasPathControl(value) {
-  return typeof value === 'string' && PATH_CONTROL_RE.test(value);
-}
-
-function rejectTraversal(rawPath) {
-  const segments = rawPath.split(/[\\/]+/);
-  return !segments.some((segment) => segment === '..');
-}
 
 function lockedFlagsAvailable() {
   /** @type {Record<string, any>} */
@@ -111,25 +101,6 @@ function safeBasename(filePath, secrets) {
   if (!SAFE_BASENAME_RE.test(base)) return null;
   base = base.slice(0, TEMPLATE_BASENAME_DIAG_MAX);
   return sanitizeTemplateText(base, secrets);
-}
-
-function containedRelative(root, candidate) {
-  let rel;
-  try {
-    rel = path.relative(root, candidate);
-  } catch {
-    return null;
-  }
-  if (
-    typeof rel !== 'string' ||
-    rel.length === 0 ||
-    rel === '..' ||
-    rel.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(rel)
-  ) {
-    return null;
-  }
-  return rel;
 }
 
 function sanitizeErrorEntry(entry, secrets) {

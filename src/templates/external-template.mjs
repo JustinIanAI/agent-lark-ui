@@ -135,7 +135,6 @@ const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const MULTILINE_DISALLOWED_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 
-const REDACTED = '[REDACTED]';
 const ACCESSOR_SENTINEL = Object.freeze({ code: 'ACCESSOR' });
 const VALIDATED_DEFINITIONS = new WeakSet();
 const PREPARED_BY_DEFINITION = new WeakMap();
@@ -467,7 +466,6 @@ function topProtocolField(field) {
 
 function validateExternalDeclaration(rawInput, secrets) {
   const errors = [];
-  const rawTemplateName = safeRawTemplateName(rawInput);
   if (!isPlainObject(rawInput)) {
     errors.push(
       issue(
@@ -1044,7 +1042,6 @@ function validateExternalDeclaration(rawInput, secrets) {
         const field = diag.field === '$' ? 'options' : diag.field;
         errors.push(issue(field, 'INVALID_OPTION', diag.why, protocolHint('options')));
       }
-      optionsValid = false;
     }
   }
 
@@ -1589,7 +1586,7 @@ function renderTokens(tokens, values, leafMax, path, state, secrets, mode) {
  * of failing the template. Callers wire folded[] into collapsible_panel
  * elements downstream.
  */
-function renderBlockMarkdown(tokens, values, leafMax, path, state, secrets, folded, profile = FEISHU_CARD_V2_PROFILE) {
+function renderBlockMarkdown(tokens, values, leafMax, path, state, folded, profile = FEISHU_CARD_V2_PROFILE) {
   // R2 P1-2: each block normalizes ONCE per block. A shared sink passed to
   // both this function and canFoldRendered (which normalizes again for the
   // probe) would receive duplicate entries; instead this function owns the
@@ -1618,7 +1615,7 @@ function renderBlockMarkdown(tokens, values, leafMax, path, state, secrets, fold
     profile,
     folded,
   });
-  if (predicted > leafMax && !canFoldRendered(tokens, values, leafMax, folded, profile)) {
+  if (predicted > leafMax && !canFoldRendered(tokens, values, leafMax, profile)) {
     return {
       ok: false,
       error: errorEntry(
@@ -1642,7 +1639,7 @@ function renderBlockMarkdown(tokens, values, leafMax, path, state, secrets, fold
  * ONE string field value qualifies — list amplification and repeated
  * placeholders still fail closed (pre-existing budget behavior preserved).
  */
-function canFoldRendered(tokens, values, leafMax, folded = [], profile = FEISHU_CARD_V2_PROFILE) {
+function canFoldRendered(tokens, values, leafMax, profile = FEISHU_CARD_V2_PROFILE) {
   const fieldTokens = tokens.filter((token) => token.kind === 'field');
   if (fieldTokens.length !== 1) return false;
   const value = values[fieldTokens[0].name];
@@ -2306,7 +2303,6 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
         MAX_BLOCK_MARKDOWN,
         `${path}.markdown`,
         renderState,
-        secrets,
         externalFolded,
         profile,
       );
@@ -2364,7 +2360,6 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
         MAX_BLOCK_MARKDOWN,
         `${path}.markdown`,
         renderState,
-        secrets,
         externalFolded,
         profile,
       );
@@ -2420,7 +2415,6 @@ function compileWithPrepared(prepared, input, secrets, profile = FEISHU_CARD_V2_
         MAX_BLOCK_MARKDOWN,
         `${path}.markdown`,
         renderState,
-        secrets,
         externalFolded,
         profile,
       );

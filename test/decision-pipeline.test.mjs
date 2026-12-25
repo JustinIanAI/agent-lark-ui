@@ -623,6 +623,7 @@ test('MCP and CLI parity for compileTemplateAsync, feed_dedup metadata, and inbo
     const inbox = createInboundInbox({
       dir: inboxDir,
       now: () => nowMs,
+      coalesceMs: 0,
       scrubber: (text) => String(text ?? ''),
     });
     inbox.enqueue({

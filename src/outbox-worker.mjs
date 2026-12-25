@@ -41,7 +41,6 @@ export function createOutboxWorker({
   store,
   deliver,
   now = () => new Date().toISOString(),
-  nowMs,
   maxAttempts = 8,
   baseBackoffMs = 1000,
   maxBackoffMs = 60_000,
@@ -85,12 +84,6 @@ export function createOutboxWorker({
   }
 
   const nowFn = now;
-  const nowMsFn =
-    nowMs ??
-    (() => {
-      const value = nowFn();
-      return typeof value === 'number' ? value : Date.parse(value);
-    });
 
   const backoffFn =
     typeof backoffOverride === 'function'

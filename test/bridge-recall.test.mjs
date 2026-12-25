@@ -23,6 +23,7 @@ function makeInbox(t, overrides = {}) {
   return createInboundInbox({
     dir: tempDir(t),
     now: () => T0,
+    coalesceMs: 0,
     scrubber: (text) =>
       String(text)
         .split(APP_SECRET)

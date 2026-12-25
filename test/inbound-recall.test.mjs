@@ -57,16 +57,24 @@ function makeInbox(t, options = {}) {
       dir,
       now: options.now ?? fixedNow(),
       scrubber,
+      coalesceMs: 0,
       ...options,
     }),
   };
 }
 
 function recordFiles(dir) {
-  return fs
-    .readdirSync(dir)
-    .filter((name) => /^i-[0-9a-f]{64}\.r\d{6}\.json$/.test(name))
-    .sort();
+  const dirs = [path.join(dir, 'active'), path.join(dir, 'terminal'), dir];
+  const out = [];
+  for (const d of dirs) {
+    if (!fs.existsSync(d)) continue;
+    for (const name of fs.readdirSync(d)) {
+      if (/^i-[0-9a-f]{64}\.r\d{6}\.json$/.test(name)) {
+        out.push(path.relative(dir, path.join(d, name)));
+      }
+    }
+  }
+  return out.sort();
 }
 
 function markReady(inbox, messageId) {
@@ -143,12 +151,13 @@ test('V11-T2 recall: received -> recalled and repeat is already_recalled without
   assert.equal(result.record.recall_source, 'inbound_event');
   assert.equal(result.record.recalled_after_dispatch, false);
   assert.equal(result.record.state_version, 2);
-  assert.equal(recordFiles(dir).length, before + 1);
+  // Transitioning received -> recalled moves the record from active/ to terminal/ and unlinks superseded active/ r1.
+  assert.equal(recordFiles(dir).length, 1);
 
   const repeat = inbox.markRecalled('om_1', { at: 1_800_000_000_000 });
   assert.equal(repeat.outcome, 'already_recalled');
   assert.equal(repeat.record.state_version, 2);
-  assert.equal(recordFiles(dir).length, before + 1);
+  assert.equal(recordFiles(dir).length, 1);
   assert.equal(inbox.recordFor('om_1').state_version, 2);
 });
 
@@ -487,6 +496,7 @@ test('V11-T2 recall: markDispatched is all-or-nothing on member publish failure'
     dir,
     now: fixedNow(),
     scrubber,
+    coalesceMs: 0,
     linkSync: (existingPath, newPath) => {
       publishCalls += 1;
       if (failNext && publishCalls > 1) {
@@ -700,6 +710,7 @@ test('V11-T2 recall: post-2xx afterDelivery retries a recall CAS race without ro
     dir,
     now: () => 1_000,
     scrubber,
+    coalesceMs: 0,
     linkSync: (src, dest) => {
       if (armed) {
         calls += 1;
@@ -811,6 +822,7 @@ test('V11-T2 recall: claim rollback turns a concurrently annotated member into r
     dir,
     now: () => state.t,
     scrubber,
+    coalesceMs: 0,
     linkSync: (src, dest) => {
       if (armed) {
         calls += 1;
@@ -855,6 +867,7 @@ test('V11-T2 recall: bulk ACK CAS race with recall maps to recalled bucket, not 
       dir,
       now: () => 1_000,
       scrubber,
+      coalesceMs: 0,
       linkSync: (src, dest) => {
         if (armed && !triggered) {
           triggered = true;
@@ -889,6 +902,7 @@ test('V11-T2 recall: bulk ACK CAS race with recall maps to recalled bucket, not 
       dir,
       now: () => 1_000,
       scrubber,
+      coalesceMs: 0,
       linkSync: (src, dest) => {
         if (armed && !triggered) {
           triggered = true;
@@ -928,6 +942,7 @@ test('V11-T2 recall: existing group batch_id is preserved across batchByRoot con
     dir,
     now: () => 1_000,
     scrubber,
+    coalesceMs: 0,
     batchByRoot: false,
   });
   enqueueReady(legacy, { message_id: 'om_a', root_id: 'root-r' });
@@ -945,6 +960,7 @@ test('V11-T2 recall: existing group batch_id is preserved across batchByRoot con
     dir,
     now: () => 2_000,
     scrubber,
+    coalesceMs: 0,
     batchByRoot: true,
   });
   const candidates = upgraded.listClaimCandidates('oc_1');
@@ -1028,6 +1044,7 @@ test('V11-T2 recall: releaseClaim retries a concurrent recall CAS race into reca
     dir,
     now: () => 1_000,
     scrubber,
+    coalesceMs: 0,
     linkSync: (src, dest) => {
       if (armed && !triggered) {
         triggered = true;

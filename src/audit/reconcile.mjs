@@ -84,15 +84,17 @@ export function reconcileFromStore({ store, auditLog, now } = {}) {
  * @param {{ store?: any, auditLog?: any, now?: () => string, existingEvents?: any[] }} [options]
  */
 export async function reconcileFromStoreAsync({ store, auditLog, now, existingEvents } = {}) {
-  if (!store || typeof store.list !== 'function') {
-    throw new AuditLogError('store must expose list().');
+  const hasListAsync = store && typeof store.listAsync === 'function';
+  const hasListSync = store && typeof store.list === 'function';
+  if (!hasListAsync && !hasListSync) {
+    throw new AuditLogError('store must expose listAsync() or list().');
   }
   const hasRecordAsync = auditLog && typeof auditLog.recordAsync === 'function';
   const hasRecordSync = auditLog && typeof auditLog.record === 'function';
   if (!hasRecordAsync && !hasRecordSync) {
     throw new AuditLogError('auditLog must expose recordAsync() or record().');
   }
-  const records = store.list();
+  const records = hasListAsync ? await store.listAsync() : store.list();
   let priorEvents;
   if (Array.isArray(existingEvents)) {
     priorEvents = existingEvents;

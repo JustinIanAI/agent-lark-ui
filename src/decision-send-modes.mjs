@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { computeDecisionMetrics, createAuditLog } from './audit-metrics.mjs';
+import { computeDecisionMetrics } from './audit-metrics.mjs';
 import { BLOCKS_SCHEMA } from './blocks.mjs';
 import { resolveFeishuChannel } from './channels/feishu-runtime.mjs';
 import { UsageError, createInboxClock, resolveAckSleep, scrubSecrets } from './cli-helpers.mjs';
@@ -26,6 +26,7 @@ import {
   collectServiceSecrets,
   getDecisionStatus,
   normalizeServicePatchError,
+  resolveDecisionAuditStore,
   updateDecisionExecution,
   updateDecisionLifecycle,
   validateDecisionExecutionInput,
@@ -52,21 +53,6 @@ import {
   sanitizeTemplatePayload,
 } from './templates/sanitize.mjs';
 import { getHostRegisteredComposerAdapter } from './ui-composer.mjs';
-
-function resolveAuditLog({ options, env, config = null, now = undefined }) {
-  const auditPath =
-    options.auditPath ??
-    (typeof env.AGENT_LARK_AUDIT_PATH === 'string' && env.AGENT_LARK_AUDIT_PATH.trim() !== ''
-      ? env.AGENT_LARK_AUDIT_PATH
-      : (config?.auditPath ?? null));
-  if (!auditPath) return null;
-  const auditSecrets = collectServiceSecrets(env, config);
-  return createAuditLog({
-    filePath: auditPath,
-    ...(now ? { now } : {}),
-    scrubber: (text) => scrubConfiguredSecrets(text, auditSecrets),
-  });
-}
 
 async function readRequestFile(file, stdin) {
   if (file === '-') {
@@ -169,7 +155,15 @@ export async function runOutboxAndMetricsMode({ options, storePath, io, stdout, 
       ? env.AGENT_OUTBOX_PATH
       : (config?.outboxPath ?? storePath.replace(/\.json$/, '.outbox.json')));
   const auditSecrets = collectServiceSecrets(env, config);
-  const auditLog = resolveAuditLog({ options, env, config, now });
+  const auditLog = resolveDecisionAuditStore({
+    dryRun: Boolean(options.dryRun),
+    auditPath: options.auditPath,
+    env,
+    config,
+    envFile: options.envFile,
+    now,
+    secrets: auditSecrets,
+  });
 
   if (options.dryRun) {
     stdout.write(`${JSON.stringify({ dry_run: true })}\n`);
@@ -290,7 +284,6 @@ export async function runExecutionReceiptMode({ options, storePath, io, stdout, 
   const requestId = action === 'apply' ? options.apply : options.fail;
   const now = io.now ?? (() => new Date().toISOString());
   const env = io.env ?? process.env;
-  const auditStore = resolveAuditLog({ options, env });
 
   if (options.dryRun) {
     const secrets = collectServiceSecrets(env, null);
@@ -306,7 +299,6 @@ export async function runExecutionReceiptMode({ options, storePath, io, stdout, 
         dryRun: true,
         now,
         secrets,
-        auditStore,
       });
       if (options.json) stdout.write(`${JSON.stringify(preview)}\n`);
       else if (preview.ok) {
@@ -377,7 +369,10 @@ export async function runExecutionReceiptMode({ options, storePath, io, stdout, 
       now,
       secrets,
       patchUnavailableError: initError,
-      auditStore,
+      auditPath: options.auditPath,
+      env,
+      config,
+      envFile: options.envFile,
     });
   } catch (error) {
     stderrWrite(`agent-lark-send: ${normalizeServicePatchError(error?.message ?? error, secrets)}`);
@@ -415,7 +410,6 @@ export async function runLifecycleMode({ options, storePath, io, stdout, stderrW
   const requestId = action === 'cancel' ? options.cancel : options.invalidate;
   const now = io.now ?? (() => new Date().toISOString());
   const env = io.env ?? process.env;
-  const auditStore = resolveAuditLog({ options, env });
 
   if (options.dryRun) {
     let preview;
@@ -428,7 +422,6 @@ export async function runLifecycleMode({ options, storePath, io, stdout, stderrW
         reason: options.reason,
         dryRun: true,
         now,
-        auditStore,
       });
     } catch (error) {
       stderrWrite(`agent-lark-send: ${error?.message ?? error}`);
@@ -452,9 +445,9 @@ export async function runLifecycleMode({ options, storePath, io, stdout, stderrW
     secrets.push(io.env.LARK_APP_SECRET);
   }
   let channel = null;
+  let config = null;
   let initError = null;
   try {
-    let config = null;
     if (!io.client) {
       config = loadConfig({
         env,
@@ -483,7 +476,11 @@ export async function runLifecycleMode({ options, storePath, io, stdout, stderrW
       reason: options.reason,
       dryRun: false,
       now,
-      auditStore,
+      auditPath: options.auditPath,
+      env,
+      config,
+      envFile: options.envFile,
+      secrets,
     });
   } catch (error) {
     stderrWrite(`agent-lark-send: ${scrubSecrets(error?.message ?? error, secrets)}`);
@@ -886,7 +883,6 @@ export async function runDecisionSendMode({
       config,
       secrets: liveSecrets,
     });
-    const auditStore = resolveAuditLog({ options, env, config });
     const feedDedupPath =
       options.feedDedupPath ??
       (typeof env.AGENT_LARK_FEED_DEDUP_PATH === 'string' && env.AGENT_LARK_FEED_DEDUP_PATH.trim() !== ''
@@ -908,7 +904,10 @@ export async function runDecisionSendMode({
       storePath,
       now,
       intent: options.intent,
-      auditStore,
+      auditPath: options.auditPath,
+      env,
+      envFile: options.envFile,
+      secrets: liveSecrets,
       feedContext,
       compiledWarnings: compiled?.warnings,
       ackMessageId,

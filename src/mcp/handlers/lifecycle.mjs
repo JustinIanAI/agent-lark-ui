@@ -22,6 +22,9 @@ const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 export function createLifecycleHandlers(ctx) {
   const {
+    env,
+    configuredConfig,
+    serverOptions,
     clock,
     resolveStorePath,
     resolveChannel,
@@ -103,6 +106,14 @@ export function createLifecycleHandlers(ctx) {
         reason,
         dryRun: false,
         now: clock,
+        env,
+        config: config ?? configuredConfig,
+        envFile: serverOptions.envFile,
+        cwd: serverOptions.cwd,
+        packageRoot: serverOptions.packageRoot,
+        existsSync: serverOptions.existsSync,
+        readFileSync: serverOptions.readFileSync,
+        secrets,
       });
       if (typeof result?.patch_error === 'string') {
         result.patch_error = scrubConfiguredSecrets(result.patch_error, secrets).split(/\r?\n/)[0];
@@ -211,6 +222,13 @@ export function createLifecycleHandlers(ctx) {
         dryRun: false,
         now: clock,
         secrets,
+        env,
+        config: config ?? configuredConfig,
+        envFile: serverOptions.envFile,
+        cwd: serverOptions.cwd,
+        packageRoot: serverOptions.packageRoot,
+        existsSync: serverOptions.existsSync,
+        readFileSync: serverOptions.readFileSync,
       });
       if (typeof result?.patch_error === 'string') {
         result.patch_error = scrubConfiguredSecrets(result.patch_error, secrets).split(/\r?\n/)[0];

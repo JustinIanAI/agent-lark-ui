@@ -8,6 +8,7 @@
  * MCP handlers can depend on it without violating layering rules.
  */
 
+import { resolveDecisionAuditStore } from './decision-delivery.mjs';
 import { finalizeInboundAck } from './decision-pipeline.mjs';
 import {
   CONTROL_CHAR_RE,
@@ -350,6 +351,15 @@ export function sanitizeReactionOutcome(outcome, { secrets = [], sanitizeValue =
  * @param {(() => string)|undefined} [params.now]
  * @param {string|undefined} [params.intent]
  * @param {any} [params.auditStore]
+ * @param {string|null|undefined} [params.auditPath]
+ * @param {Record<string, string|undefined>|null|undefined} [params.env]
+ * @param {string|undefined} [params.envFile]
+ * @param {string|undefined} [params.cwd]
+ * @param {string|undefined} [params.packageRoot]
+ * @param {any} [params.existsSync]
+ * @param {any} [params.readFileSync]
+ * @param {string[]|undefined} [params.secrets]
+ * @param {boolean} [params.dryRun]
  * @param {any} [params.feedContext]
  * @param {any[]} [params.compiledWarnings]
  * @param {string|undefined} [params.ackMessageId]
@@ -379,6 +389,15 @@ export async function executeLiveDecisionSend({
   now,
   intent,
   auditStore,
+  auditPath,
+  env,
+  envFile,
+  cwd,
+  packageRoot,
+  existsSync,
+  readFileSync,
+  secrets,
+  dryRun = false,
   feedContext = {},
   compiledWarnings = [],
   ackMessageId,
@@ -390,6 +409,21 @@ export async function executeLiveDecisionSend({
   skipReaction = false,
   sanitizeReaction,
 }) {
+  const resolvedAuditStore = resolveDecisionAuditStore({
+    auditStore,
+    dryRun,
+    auditPath,
+    env,
+    config,
+    envFile,
+    cwd,
+    packageRoot,
+    existsSync,
+    readFileSync,
+    now,
+    secrets,
+  });
+
   // Stage 1: deliver via channel adapter
   const result = await channel.sendDecisionCard({
     request,
@@ -398,7 +432,7 @@ export async function executeLiveDecisionSend({
     card,
     ...(typeof now === 'function' ? { now } : {}),
     ...(intent !== undefined ? { intent } : {}),
-    ...(auditStore !== undefined ? { auditStore } : {}),
+    ...(resolvedAuditStore !== null ? { auditStore: resolvedAuditStore } : {}),
     ...feedContext,
   });
 

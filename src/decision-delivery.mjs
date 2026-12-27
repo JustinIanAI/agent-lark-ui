@@ -8,7 +8,10 @@
  * process entrypoints.
  */
 
-import { defaultHitlStorePath, resolveHitlStorePath } from './config.mjs';
+import path from 'node:path';
+
+import { createAuditLog } from './audit-metrics.mjs';
+import { defaultHitlStorePath, resolveAuditPath, resolveHitlStorePath } from './config.mjs';
 import { decorateDecisionCard } from './decision-pipeline.mjs';
 import {
   renderAppliedDecisionCard,
@@ -114,7 +117,16 @@ export async function updateDecisionLifecycle({
   reason,
   dryRun = false,
   now = () => new Date().toISOString(),
-  auditStore = null,
+  auditStore = undefined,
+  auditPath = undefined,
+  env = undefined,
+  config = null,
+  envFile = undefined,
+  cwd = undefined,
+  packageRoot = undefined,
+  existsSync = undefined,
+  readFileSync = undefined,
+  secrets = [],
 }) {
   if (action !== 'invalidate' && action !== 'cancel') {
     throw new UsageError('action must be "invalidate" or "cancel".');
@@ -251,9 +263,23 @@ export async function updateDecisionLifecycle({
   };
   if (patchError !== null) outcome.patch_error = patchError;
   // v0.8.0: audit the lifecycle transition when configured.
-  if (auditStore && typeof auditStore.record === 'function') {
+  const resolvedAuditStore = resolveDecisionAuditStore({
+    auditStore,
+    dryRun,
+    auditPath,
+    env,
+    config,
+    envFile,
+    cwd,
+    packageRoot,
+    existsSync,
+    readFileSync,
+    now,
+    secrets,
+  });
+  if (resolvedAuditStore && typeof resolvedAuditStore.record === 'function') {
     try {
-      auditStore.record({
+      resolvedAuditStore.record({
         event: action === 'cancel' ? 'decision_cancelled' : 'decision_invalidated',
         event_ts: at,
         request_id: requestId,
@@ -273,6 +299,147 @@ export async function updateDecisionLifecycle({
     }
   }
   return outcome;
+}
+
+/**
+ * Resolve the canonical audit log file path using one shared precedence across
+ * CLI, MCP, and delivery callers:
+ *   explicit `auditPath` > `env.AGENT_LARK_AUDIT_PATH` >
+ *   `env.FEISHU_AUDIT_PATH` > `config.auditPath` > `.env` / `envFile` fallback
+ *   (delegated to `resolveAuditPath` in `src/config.mjs`).
+ *
+ * Returns `null` when unset or when env-file lookup fails.
+ *
+ * @param {object} [options]
+ * @param {string|null|undefined} [options.auditPath]
+ * @param {Record<string, string|undefined>|null|undefined} [options.env]
+ * @param {any} [options.config]
+ * @param {string|undefined} [options.envFile]
+ * @param {string|undefined} [options.cwd]
+ * @param {string|undefined} [options.packageRoot]
+ * @param {any} [options.existsSync]
+ * @param {any} [options.readFileSync]
+ * @returns {string|null}
+ */
+export function resolveDecisionAuditPath({
+  auditPath = undefined,
+  env = undefined,
+  config = null,
+  envFile = undefined,
+  cwd = undefined,
+  packageRoot = undefined,
+  existsSync = undefined,
+  readFileSync = undefined,
+} = {}) {
+  const baseCwd = cwd ?? process.cwd();
+  if (typeof auditPath === 'string' && auditPath.trim() !== '') {
+    return path.resolve(baseCwd, auditPath.trim());
+  }
+  const envMap = env && typeof env === 'object' ? env : null;
+  if (envMap) {
+    const primary = typeof envMap.AGENT_LARK_AUDIT_PATH === 'string' ? envMap.AGENT_LARK_AUDIT_PATH.trim() : '';
+    if (primary !== '') return path.resolve(baseCwd, primary);
+    const alias = typeof envMap.FEISHU_AUDIT_PATH === 'string' ? envMap.FEISHU_AUDIT_PATH.trim() : '';
+    if (alias !== '') return path.resolve(baseCwd, alias);
+  }
+  if (typeof config?.auditPath === 'string' && config.auditPath.trim() !== '') {
+    return path.resolve(baseCwd, config.auditPath.trim());
+  }
+  try {
+    return resolveAuditPath({
+      env: envMap ?? {},
+      envFile,
+      ...(packageRoot !== undefined ? { packageRoot } : {}),
+      cwd: baseCwd,
+      ...(existsSync !== undefined ? { existsSync } : {}),
+      ...(readFileSync !== undefined ? { readFileSync } : {}),
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve and construct an audit log store from delivery context.
+ *
+ * - Returns `null` when `dryRun` is `true` (never creates or writes audit files).
+ * - Treats explicit `auditStore: null` as a deterministic opt-out.
+ * - Passes through a pre-constructed `auditStore` unchanged.
+ * - Resolves the configured audit path when `auditStore === undefined` and
+ *   context (`auditPath`, `env`, `config`, or `envFile`) is provided.
+ * - Scrubs active secrets via `collectServiceSecrets(env, config, secrets)`.
+ * - Keeps initialization best-effort by default (`bestEffort = true`) so audit
+ *   I/O errors never break live delivery or lifecycle transitions.
+ *
+ * @param {object} [options]
+ * @param {any} [options.auditStore]
+ * @param {boolean} [options.dryRun]
+ * @param {string|null|undefined} [options.auditPath]
+ * @param {Record<string, string|undefined>|null|undefined} [options.env]
+ * @param {any} [options.config]
+ * @param {string|undefined} [options.envFile]
+ * @param {string|undefined} [options.cwd]
+ * @param {string|undefined} [options.packageRoot]
+ * @param {any} [options.existsSync]
+ * @param {any} [options.readFileSync]
+ * @param {(() => string)|undefined} [options.now]
+ * @param {string[]|undefined} [options.secrets]
+ * @param {boolean} [options.bestEffort]
+ * @returns {any}
+ */
+export function resolveDecisionAuditStore({
+  auditStore = undefined,
+  dryRun = false,
+  auditPath = undefined,
+  env = undefined,
+  config = null,
+  envFile = undefined,
+  cwd = undefined,
+  packageRoot = undefined,
+  existsSync = undefined,
+  readFileSync = undefined,
+  now = undefined,
+  secrets = undefined,
+  bestEffort = true,
+} = {}) {
+  if (dryRun) return null;
+  if (auditStore === null) return null;
+  if (auditStore !== undefined) return auditStore;
+
+  const hasContext =
+    (typeof auditPath === 'string' && auditPath.trim() !== '') ||
+    (env !== undefined && env !== null) ||
+    (config !== undefined && config !== null) ||
+    (typeof envFile === 'string' && envFile.trim() !== '');
+  if (!hasContext) return null;
+
+  const resolvedPath = resolveDecisionAuditPath({
+    auditPath,
+    env,
+    config,
+    envFile,
+    cwd,
+    packageRoot,
+    existsSync,
+    readFileSync,
+  });
+  if (!resolvedPath) return null;
+
+  const auditSecrets = collectServiceSecrets(env, config, secrets ?? []);
+  const init = () =>
+    createAuditLog({
+      filePath: resolvedPath,
+      ...(typeof now === 'function' ? { now } : {}),
+      scrubber: (text) => scrubSecrets(text, auditSecrets),
+    });
+  if (!bestEffort) {
+    return init();
+  }
+  try {
+    return init();
+  } catch {
+    return null;
+  }
 }
 
 export function collectServiceSecrets(env, config, extra = []) {
@@ -417,7 +584,15 @@ export async function updateDecisionExecution({
   now = () => new Date().toISOString(),
   secrets = [],
   patchUnavailableError = null,
-  auditStore = null,
+  auditStore = undefined,
+  auditPath = undefined,
+  env = undefined,
+  config = null,
+  envFile = undefined,
+  cwd = undefined,
+  packageRoot = undefined,
+  existsSync = undefined,
+  readFileSync = undefined,
 } = {}) {
   if (action !== 'apply' && action !== 'fail') {
     throw new UsageError('action must be "apply" or "fail".');
@@ -634,9 +809,25 @@ export async function updateDecisionExecution({
   if (patchError !== null) result.patch_error = patchError;
   result.execution = record.execution ?? null;
   // v0.8.0: audit the execution receipt outcome when configured.
-  if (auditStore && typeof auditStore.record === 'function' && changed) {
+  const resolvedAuditStore = changed
+    ? resolveDecisionAuditStore({
+        auditStore,
+        dryRun,
+        auditPath,
+        env,
+        config,
+        envFile,
+        cwd,
+        packageRoot,
+        existsSync,
+        readFileSync,
+        now,
+        secrets,
+      })
+    : null;
+  if (resolvedAuditStore && typeof resolvedAuditStore.record === 'function' && changed) {
     try {
-      auditStore.record({
+      resolvedAuditStore.record({
         event: outcome === 'applied' ? 'decision_applied' : 'decision_failed',
         event_ts: now(),
         request_id: requestId,

@@ -16,6 +16,8 @@ export {
   CONTROL_CHAR_RE,
   UsageError,
   collectServiceSecrets,
+  resolveDecisionAuditPath,
+  resolveDecisionAuditStore,
   normalizeServicePatchError,
   validateDecisionExecutionInput,
   updateDecisionLifecycle,

@@ -761,15 +761,6 @@ export function createCardActionHandler({
         ),
       };
     }
-    if (record.status === 'expired' || hitlStore.isExpired(record, now())) {
-      let current = record;
-      if (record.status !== 'expired') {
-        const marked = hitlStore.markExpired(recordId, '该决策已超过有效期');
-        if (marked.record) current = marked.record;
-      }
-      auditTerminal(current, 'decision_expired', 'expired');
-      return expiredResponse(current, '该决策已处理或已失效', now());
-    }
     if (record.status === 'processing') {
       const checkNow = now();
       if (hitlStore.isProcessingStale(record, checkNow, processingLeaseMs)) {
@@ -781,6 +772,23 @@ export function createCardActionHandler({
     }
     if (record.status === 'processing') {
       return processingResponse(record.request, record.processing, '⏳ 正在处理中，请勿重复点击', targetLabel);
+    }
+    if (record.status === 'expired' || (record.status === 'pending' && hitlStore.isExpired(record, now()))) {
+      let current = record;
+      if (record.status !== 'expired') {
+        const marked = hitlStore.markExpired(recordId, '该决策已超过有效期', now());
+        if (marked.reason === 'processing' && marked.record) {
+          return processingResponse(
+            marked.record.request,
+            marked.record.processing,
+            '⏳ 正在处理中，请勿重复点击',
+            targetLabel,
+          );
+        }
+        if (marked.record) current = marked.record;
+      }
+      auditTerminal(current, 'decision_expired', 'expired');
+      return expiredResponse(current, '该决策已处理或已失效', now());
     }
     if (duplicate) {
       return toast('warning', '该操作正在处理中，请稍候');

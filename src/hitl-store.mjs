@@ -2390,9 +2390,19 @@ export class HitlRequestStore {
         }
         const terminal = terminalGuard('resolve', state.record);
         if (terminal) return { result: terminal };
+        if (state.record.status === 'processing' && !this.#isStaleInternal(state.record, opNow)) {
+          return {
+            result: {
+              ok: false,
+              reason: 'processing',
+              record: normalizeRecord(state.record),
+            },
+          };
+        }
         if (this.isExpired(state.record, opNow)) {
           const next = structuredClone(state.record);
           next.status = 'expired';
+          next.processing = null;
           next.expired_reason = 'expires_at passed before resolution';
           next.updated_at = nowIso(opNow);
           return {
@@ -2407,6 +2417,7 @@ export class HitlRequestStore {
         const next = structuredClone(state.record);
         next.status = 'resolved';
         next.resolution = resolution ?? null;
+        next.processing = null;
         next.updated_at = nowIso(opNow);
         return { nextRecord: next };
       }),
@@ -2575,9 +2586,19 @@ export class HitlRequestStore {
         }
         const terminal = terminalGuard('beginProcessing', state.record);
         if (terminal) return { result: terminal };
+        if (state.record.status === 'processing' && !this.#isStaleInternal(state.record, opNow)) {
+          return {
+            result: {
+              ok: false,
+              reason: 'already_processing',
+              record: normalizeRecord(state.record),
+            },
+          };
+        }
         if (state.record.status === 'expired' || this.isExpired(state.record, opNow)) {
           const next = structuredClone(state.record);
           next.status = 'expired';
+          next.processing = null;
           next.expired_reason = 'expires_at passed before processing';
           next.updated_at = nowIso(opNow);
           return {
@@ -2587,15 +2608,6 @@ export class HitlRequestStore {
               reason: 'expired',
               record: structuredClone(record),
             }),
-          };
-        }
-        if (state.record.status === 'processing' && !this.#isStaleInternal(state.record, opNow)) {
-          return {
-            result: {
-              ok: false,
-              reason: 'already_processing',
-              record: normalizeRecord(state.record),
-            },
           };
         }
         const startedAt = processing.started_at ? nowIso(processing.started_at) : nowIso(opNow);
@@ -2740,8 +2752,18 @@ export class HitlRequestStore {
         }
         const terminal = terminalGuard('markExpired', state.record);
         if (terminal) return { result: terminal };
+        if (state.record.status === 'processing' && !this.#isStaleInternal(state.record, opNow)) {
+          return {
+            result: {
+              ok: false,
+              reason: 'processing',
+              record: normalizeRecord(state.record),
+            },
+          };
+        }
         const next = structuredClone(state.record);
         next.status = 'expired';
+        next.processing = null;
         next.expired_reason = reason;
         next.updated_at = nowIso(opNow);
         return { nextRecord: next };

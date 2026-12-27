@@ -432,14 +432,18 @@ missing it surfaces as error **`200672`**. The handler therefore uses a
      `该决策已取消`.
    - `subject_revision` mismatch between button value and stored request →
      fail closed with a locked invalidated card, zero webhook calls.
-   - expired → record marked expired; returns expired card + warning.
-   - `processing` → stale reservations (older than `processingLeaseMs`, default
+   - `processing` → evaluated **before** `expires_at` deadline expiry: stale
+     reservations (older than `processingLeaseMs`, default
      `DEFAULT_PROCESSING_LEASE_MS = 120000`) are reclaimed to `pending` first so a
-     bridge crash never strands a card; active ones return idempotent fast ACK
-     `⏳ 正在处理中，请勿重复点击` + processing card. Concurrent clicks never start a second logical delivery;
+     bridge crash never strands a card (and then expire normally if `expires_at`
+     has passed); active leases return idempotent fast ACK
+     `⏳ 正在处理中，请勿重复点击` + processing card even after `expires_at`. Concurrent clicks never start a second logical delivery;
      transport-level retries of the already-started background delivery may
      resend the same logical event with the same `Idempotency-Key`
      (at-least-once, see §5).
+   - expired → record marked expired (clearing `processing: null`); returns
+     expired card + warning. If `markExpired` is refused with `reason: 'processing'`
+     due to a concurrent active lease, returns the processing fast ACK instead.
    - duplicate `event_id` while pending → warning toast only.
    - unknown request / choice / protocol → error toast.
 4. **Atomic reservation**: `hitlStore.beginProcessing(...)` moves
@@ -618,22 +622,30 @@ A `processing` record holds the reservation inline:
 with `lease_expires_at = started_at + processingLeaseMs` (default
 `DEFAULT_PROCESSING_LEASE_MS = 120000`). There is no separate claim/lock file.
 `beginProcessing` is a kernel CAS on the next revision: one concurrent caller
-wins; active leases return `already_processing`, while a stale lease (now past
-`lease_expires_at`) is taken over by publishing a new revision with a fresh
-lease. `commitResolved` / `rollbackPending` require the current lease id (strict
-fencing); legacy records without `lease_id` remain readable.
+wins; active leases take precedence over `expires_at` and return
+`already_processing` without mutating the record, while a stale lease (now past
+`lease_expires_at`) is either transitioned to `expired` with `processing: null`
+if `expires_at` has passed or taken over by publishing a new revision with a
+fresh lease. Likewise, `markExpired` and `resolve` refuse an active `processing`
+lease with `{ ok: false, reason: 'processing', record }` even after `expires_at`,
+and clear `processing: null` whenever they write a terminal `expired` or
+`resolved` record. `commitResolved` / `rollbackPending` require the current
+lease id (strict fencing); legacy records without `lease_id` remain readable.
 
 #### Terminal guards
 
 Terminal statuses are `resolved`, `applied`, `failed`, `expired`,
 `invalidated`, `cancelled` (plus the compacted tombstone). The terminal guard
-runs **before** expiry or lease checks: `resolve` / `beginProcessing` /
+runs **before** active-lease or `expires_at` checks (full precedence: terminal
+guards → active processing lease guard → `expires_at` deadline expiry):
+`resolve` / `beginProcessing` /
 `commitResolved` / `rollbackPending` on a terminal record return the
 state-derived reason (`already_resolved`, `already_applied`, `already_failed`,
 `expired`, `invalidated`, `cancelled`); `markExpired` on `expired` returns
 `already_expired`; `invalidate` on `invalidated` and `cancel` on `cancelled`
 return an idempotent `{ ok: true }` no-op with zero writes. Other terminal
-statuses map per the same table. A compacted tombstone rejects every method
+statuses map per the same table. Every transition that writes a terminal status
+clears `processing: null`. A compacted tombstone rejects every method
 with `{ ok: false, reason: 'compacted' }` and zero writes. The only terminal
 mutation exceptions are: (a) `recordExecution` advances `resolved` to
 `applied` or `failed`; (b) an idempotent replay with the same outcome and

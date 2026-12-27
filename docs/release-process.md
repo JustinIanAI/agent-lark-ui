@@ -113,8 +113,9 @@ insufficient: protected roots under the real home (such as `~/.claude`,
      `c10`, and `release-docs`) and uploads the JSON gate report artifact
      (`release-gate-report-<run_id>-<run_attempt>`) even when a stage fails.
    - `attest` (`id-token: write`, `attestations: write`,
-     `needs: [verify-and-pack, release-gate]`) downloads the verified artifact,
-     checks `SHA256SUMS.txt`, and generates a GitHub build provenance
+     `needs: [verify-and-pack, release-gate]`) runs only on semver tag pushes
+     (skipped on `workflow_dispatch` dry runs); it downloads the verified
+     artifact, checks `SHA256SUMS.txt`, and generates a GitHub build provenance
      attestation via `actions/attest-build-provenance`.
    - `publish-npm` (`id-token: write`,
      `needs: [verify-and-pack, release-gate, attest]`) pauses at the protected

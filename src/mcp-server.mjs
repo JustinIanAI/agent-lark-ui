@@ -24,8 +24,9 @@
 
 import path from 'node:path';
 
+import { createAuditLog } from './audit-metrics.mjs';
 import { ChannelAdapterError, createChannelRegistry, createFeishuChannel } from './channels/index.mjs';
-import { resolveConfigValues, resolveHitlStorePath } from './config.mjs';
+import { resolveAuditPath, resolveConfigValues, resolveHitlStorePath } from './config.mjs';
 import { createFeishuClient, loadSdk } from './sdk.mjs';
 import { normalizeSecrets, scrubConfiguredSecrets } from './secret-scrub.mjs';
 import { redactSensitiveText } from './security/redact.mjs';
@@ -248,6 +249,52 @@ export function createMcpServer(options = {}) {
     }
   };
 
+  const resolveConfiguredAuditPath = (config = undefined) => {
+    const baseCwd = serverOptions.cwd ?? process.cwd();
+    const envObj = env ?? {};
+    for (const key of ['AGENT_LARK_AUDIT_PATH', 'FEISHU_AUDIT_PATH']) {
+      if (typeof envObj[key] === 'string' && envObj[key].trim() !== '') {
+        return path.resolve(baseCwd, envObj[key].trim());
+      }
+    }
+    const configAuditPath =
+      typeof config?.auditPath === 'string' && config.auditPath.trim() !== ''
+        ? config.auditPath.trim()
+        : typeof configuredConfig?.auditPath === 'string' && configuredConfig.auditPath.trim() !== ''
+          ? configuredConfig.auditPath.trim()
+          : null;
+    if (configAuditPath !== null) {
+      return path.resolve(baseCwd, configAuditPath);
+    }
+    try {
+      return resolveAuditPath({
+        env,
+        envFile: serverOptions.envFile,
+        packageRoot: serverOptions.packageRoot,
+        cwd: serverOptions.cwd,
+        existsSync: serverOptions.existsSync,
+        readFileSync: serverOptions.readFileSync,
+      });
+    } catch {
+      return null;
+    }
+  };
+
+  const resolveAuditStore = ({ config = undefined, throwOnError = false } = {}) => {
+    const auditPath = resolveConfiguredAuditPath(config);
+    if (!auditPath) return null;
+    try {
+      return createAuditLog({
+        filePath: auditPath,
+        scrubber: (text) => scrubConfiguredSecrets(text, activeSecrets()),
+        now: clock,
+      });
+    } catch (error) {
+      if (throwOnError) throw error;
+      return null;
+    }
+  };
+
   const ctx = {
     env,
     configuredConfig,
@@ -257,6 +304,7 @@ export function createMcpServer(options = {}) {
     inboxNow,
     resolveAllowedRuntimeRoot,
     resolveStorePath,
+    resolveAuditStore,
     channelRegistry,
     hasChannel,
     resolveChannel,

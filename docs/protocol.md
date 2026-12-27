@@ -411,7 +411,8 @@ missing it surfaces as error **`200672`**. The handler therefore uses a
    when the stored request carries `allowed_approvers` and the actor's
    `open_id` is missing or not in the list, the handler fails closed BEFORE
    any state read: exactly one `unauthorized_attempt` audit event (actor
-   HMAC-hashed, raw open_id never persisted), zero store writes, zero card
+   HMAC-hashed using explicit `salt`, `AGENT_LARK_AUDIT_SALT`, or the sibling
+   `.audit-salt` file; raw open_id never persisted), zero store writes, zero card
    patches, zero webhook forwards, dedupe cache untouched, and the fixed
    toast `{ type: "warning", content: "仅指定审批人可操作此决策" }` (never echoes
    the allowlist contents, ids, or count). Requests without the field keep
@@ -919,6 +920,13 @@ the decision loop without a webhook.
   `code: "NOT_FOUND"` (with `expired: false`); store read/construct
   failures return a sanitized `code: "STORE_ERROR"`; an internal abort signal
   returns `code: "CANCELLED"`.
+- Concurrency cap: each MCP server instance bounds concurrent
+  `wait_for_decision` calls to `serverOptions.maxConcurrentWaiters` (positive
+  integer) or `AGENT_LARK_MCP_MAX_CONCURRENT_WAITERS` (positive integer,
+  default `128`). When `active_waiters >= max_concurrent_waiters`, additional
+  calls fail fast with `ok: false`, `code: "TOO_MANY_WAITERS"`,
+  `tool: "wait_for_decision"`, `max_concurrent_waiters`, and `active_waiters`
+  (with `timed_out: false`, `waited_ms: 0`, `poll_count: 0`).
 - `runMcpStdio` (`src/mcp/stdio.mjs`) dispatches newline-delimited JSON-RPC
   messages concurrently (tracking in-flight promises in a pending set) so a
   long-running `wait_for_decision` call does not block `ping`, other tool
@@ -1652,7 +1660,11 @@ Inbound messages with downloaded images include
 `forwardWebhook()` retries transient failures — network/transport errors, HTTP
 `429` and HTTP `5xx` — up to `WEBHOOK_MAX_RETRIES` times (default `2` → up to
 3 total attempts; `0` disables retries; accepted values are the single digits
-`0..5`, enforced fail-closed at config load without trimming). Other `4xx`
+`0..5`, enforced fail-closed at config load without trimming; outbox runtime
+delivery also honors `AGENT_WEBHOOK_MAX_RETRIES` before `WEBHOOK_MAX_RETRIES`).
+Per-request HTTP timeout defaults to `15000` ms and is configurable in outbox
+runtime delivery via `AGENT_WEBHOOK_TIMEOUT_MS` (with legacy fallback
+`WEBHOOK_TIMEOUT_MS`). Other `4xx`
 responses fail immediately without retry. Backoff is bounded exponential
 (`500ms * 2^attempt`, capped at `8s`).
 

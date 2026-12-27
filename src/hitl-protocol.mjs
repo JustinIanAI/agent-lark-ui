@@ -360,9 +360,10 @@ function normalizeSubjectField(errors, value, path, max) {
  *
  * @param {object[]} errors
  * @param {unknown} value
+ * @param {((approverId: string) => boolean) | null} [validateApproverId]
  * @returns {string[] | undefined} normalized array, or undefined when absent
  */
-function normalizeAllowedApprovers(errors, value) {
+function normalizeAllowedApprovers(errors, value, validateApproverId = null) {
   // BLOCK-2 (Codex R1): ONLY `undefined` is omitted. Explicit `null`,
   // non-arrays and empty arrays fail closed — never silently fall back to
   // open-chat approval.
@@ -382,6 +383,7 @@ function normalizeAllowedApprovers(errors, value) {
       issue('INVALID_LENGTH', '$.allowed_approvers', `must contain at most ${MAX_ALLOWED_APPROVERS} open ids`),
     );
   }
+  const hasCustomValidator = typeof validateApproverId === 'function';
   const normalized = [];
   const seen = new Set();
   for (let index = 0; index < value.length; index += 1) {
@@ -396,7 +398,30 @@ function normalizeAllowedApprovers(errors, value) {
       continue;
     }
     const trimmed = item.trim();
-    if (!OPEN_ID_RE.test(trimmed) || CONTROL_CHAR_RE.test(trimmed)) {
+    if (SINGLE_LINE_CONTROL_CHAR_RE.test(item) || trimmed === '') {
+      errors.push(
+        issue(
+          'INVALID_CONTENT',
+          path,
+          hasCustomValidator
+            ? 'must be a non-blank approver id without control characters'
+            : 'must be a Feishu open_id matching ^ou_[A-Za-z0-9_-]{6,64}$',
+        ),
+      );
+      continue;
+    }
+    if (hasCustomValidator) {
+      let valid = false;
+      try {
+        valid = validateApproverId(trimmed) === true;
+      } catch {
+        valid = false;
+      }
+      if (!valid) {
+        errors.push(issue('INVALID_CONTENT', path, 'is not a valid approver id for the active channel'));
+        continue;
+      }
+    } else if (!OPEN_ID_RE.test(trimmed)) {
       errors.push(issue('INVALID_CONTENT', path, 'must be a Feishu open_id matching ^ou_[A-Za-z0-9_-]{6,64}$'));
       continue;
     }
@@ -414,9 +439,11 @@ function normalizeAllowedApprovers(errors, value) {
  * other kind requires an explicit non-empty options array.
  *
  * @param {unknown} input
+ * @param {{ validateApproverId?: ((approverId: string) => boolean) | null }} [options]
  * @returns {{ok: boolean, errors: object[], request: object|null}}
  */
-export function validateDecisionRequest(input) {
+export function validateDecisionRequest(input, options = {}) {
+  const validateApproverId = typeof options?.validateApproverId === 'function' ? options.validateApproverId : null;
   const errors = [];
   if (!isPlainObject(input, { allowNullPrototype: false })) {
     return {
@@ -524,7 +551,7 @@ export function validateDecisionRequest(input) {
     LIMITS.subjectRevision,
   );
 
-  const allowedApprovers = normalizeAllowedApprovers(errors, input.allowed_approvers);
+  const allowedApprovers = normalizeAllowedApprovers(errors, input.allowed_approvers, validateApproverId);
 
   if (errors.length > 0) {
     errors.sort((left, right) => left.path.localeCompare(right.path) || left.code.localeCompare(right.code));
@@ -562,21 +589,23 @@ export function validateDecisionRequest(input) {
 
 /**
  * @param {unknown} input
+ * @param {{ validateApproverId?: ((approverId: string) => boolean) | null }} [options]
  * @returns {object} normalized DecisionRequest
  * @throws {HitlProtocolError}
  */
-export function assertValidDecisionRequest(input) {
-  const result = validateDecisionRequest(input);
+export function assertValidDecisionRequest(input, options) {
+  const result = validateDecisionRequest(input, options);
   if (!result.ok) throw new HitlProtocolError(result.errors);
   return result.request;
 }
 
 /**
  * @param {unknown} input
+ * @param {{ validateApproverId?: ((approverId: string) => boolean) | null }} [options]
  * @returns {object} normalized DecisionRequest
  */
-export function normalizeDecisionRequest(input) {
-  return assertValidDecisionRequest(input);
+export function normalizeDecisionRequest(input, options) {
+  return assertValidDecisionRequest(input, options);
 }
 
 /**

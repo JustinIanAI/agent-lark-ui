@@ -103,7 +103,12 @@ test('channel contract validates capabilities, freezes descriptors and reserves 
     'removeReaction',
     'completeReaction',
   ]);
-  assert.deepEqual(CHANNEL_OPTIONAL_METHODS, ['sendDecisionCard', 'recallMessage']);
+  assert.deepEqual(CHANNEL_OPTIONAL_METHODS, [
+    'sendDecisionCard',
+    'recallMessage',
+    'validateChatId',
+    'validateApproverId',
+  ]);
   assert.equal(Object.isFrozen(CHANNEL_SLOTS), true);
   assert.equal(CHANNEL_SLOTS.feishu.implemented, true);
   assert.equal(CHANNEL_SLOTS.wecom.implemented, false);
@@ -122,6 +127,27 @@ test('channel contract validates capabilities, freezes descriptors and reserves 
   assert.equal(Object.isFrozen(defined.capabilities.features), true);
   assert.equal(Object.isFrozen(defined.capabilities.protocols), true);
   assert.equal(assertChannelAdapter(defined), defined);
+
+  const definedWithValidators = defineChannelAdapter({
+    ...makeDefinition('custom-id'),
+    validateChatId: (chatId) => typeof chatId === 'string' && chatId.startsWith('wc_'),
+    validateApproverId: (approverId) => typeof approverId === 'string' && approverId.startsWith('wm_'),
+  });
+  assert.equal(Object.isFrozen(definedWithValidators.validateChatId), true);
+  assert.equal(Object.isFrozen(definedWithValidators.validateApproverId), true);
+  assert.equal(definedWithValidators.validateChatId('wc_room_1'), true);
+  assert.equal(definedWithValidators.validateChatId('oc_room_1'), false);
+  assert.equal(definedWithValidators.validateApproverId('wm_user_1'), true);
+  assert.equal(definedWithValidators.validateApproverId('ou_user_1'), false);
+
+  assert.throws(
+    () => defineChannelAdapter({ ...makeDefinition('bad-chat-val'), validateChatId: 'not-a-fn' }),
+    ChannelAdapterError,
+  );
+  assert.throws(
+    () => defineChannelAdapter({ ...makeDefinition('bad-approver-val'), validateApproverId: 123 }),
+    ChannelAdapterError,
+  );
 
   assert.throws(() => defineChannelAdapter(null), ChannelAdapterError);
   assert.throws(
@@ -267,6 +293,11 @@ test('createFeishuChannel wraps send, patch, reply and reaction capabilities', a
   assert.equal(calls.reactionCreate[1].data.reaction_type.emoji_type, 'DONE');
 
   assert.equal(channel.capabilities.features.recall, true);
+  assert.equal(channel.validateChatId('oc_test_chat'), true);
+  assert.equal(channel.validateChatId('wc_other_chat'), false);
+  assert.equal(channel.validateApproverId('ou_abcdef1'), true);
+  assert.equal(channel.validateApproverId('wm_user_1'), false);
+  assert.equal(channel.validateApproverId('ou_abcdef1\n'), false);
   const recalled = await channel.recallMessage({ messageId: 'om_create_1' });
   assert.deepEqual(recalled, { ok: true, message_id: 'om_create_1' });
   assert.deepEqual(calls.delete[0], { path: { message_id: 'om_create_1' } });

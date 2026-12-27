@@ -247,8 +247,8 @@ const LAYER_ALTERNATIVES = Object.freeze({
 const FINE_GRAINED_RULES = Object.freeze([
   {
     from: (rel) => rel.startsWith('src/templates/'),
-    to: (rel) => rel === 'src/hitl-store.mjs',
-    reason: 'Templates must import redaction helpers from src/security/redact.mjs, not src/hitl-store.mjs',
+    to: (rel) => rel === 'src/hitl-store.mjs' || rel.startsWith('src/hitl-store/'),
+    reason: 'Templates must import redaction helpers from src/security/redact.mjs, not src/hitl-store*',
   },
   {
     from: (rel) =>
@@ -259,7 +259,7 @@ const FINE_GRAINED_RULES = Object.freeze([
   },
   {
     from: (rel) => rel.startsWith('src/security/'),
-    to: (rel) => rel === 'src/hitl-store.mjs' || rel.startsWith('src/channels/'),
+    to: (rel) => rel === 'src/hitl-store.mjs' || rel.startsWith('src/hitl-store/') || rel.startsWith('src/channels/'),
     reason: 'src/security/* must stay a stateless leaf with no store or channel dependencies',
   },
   {
@@ -322,6 +322,55 @@ const FINE_GRAINED_RULES = Object.freeze([
       rel === 'src/audit/rotation.mjs' ||
       rel === 'src/audit/storage.mjs',
     reason: 'src/audit/policy.mjs must remain a one-way leaf within the audit domain',
+  },
+  {
+    from: (rel) => rel === 'src/hitl-store/policy.mjs',
+    to: (rel) =>
+      rel === 'src/hitl-store.mjs' || (rel.startsWith('src/hitl-store/') && rel !== 'src/hitl-store/policy.mjs'),
+    reason: 'src/hitl-store/policy.mjs must remain a one-way leaf within the hitl-store domain',
+  },
+  {
+    from: (rel) => rel === 'src/hitl-store/storage.mjs' || rel === 'src/hitl-store/storage-async.mjs',
+    to: (rel) =>
+      rel === 'src/hitl-store.mjs' ||
+      rel === 'src/hitl-store/store.mjs' ||
+      rel === 'src/hitl-store/generations.mjs' ||
+      rel === 'src/hitl-store/maintenance.mjs' ||
+      rel === 'src/hitl-store/supersession.mjs' ||
+      rel === 'src/hitl-store/leases.mjs' ||
+      rel === 'src/hitl-store/receipts.mjs',
+    reason: 'src/hitl-store/storage*.mjs must stay below domain modules and the store facade',
+  },
+  {
+    from: (rel) => rel.startsWith('src/hitl-store/') && rel !== 'src/hitl-store/store.mjs',
+    to: (rel) => rel === 'src/hitl-store.mjs' || rel === 'src/hitl-store/store.mjs',
+    reason: 'src/hitl-store/* submodules must not import the facade src/hitl-store.mjs or composition root store.mjs',
+  },
+  {
+    from: (rel) => rel === 'src/inbound-inbox/policy.mjs',
+    to: (rel) =>
+      rel === 'src/inbound-inbox.mjs' ||
+      (rel.startsWith('src/inbound-inbox/') && rel !== 'src/inbound-inbox/policy.mjs'),
+    reason: 'src/inbound-inbox/policy.mjs must remain a one-way leaf within the inbound-inbox domain',
+  },
+  {
+    from: (rel) => rel === 'src/inbound-inbox/storage.mjs',
+    to: (rel) =>
+      rel === 'src/inbound-inbox.mjs' ||
+      rel === 'src/inbound-inbox/inbox.mjs' ||
+      rel === 'src/inbound-inbox/batching.mjs' ||
+      rel === 'src/inbound-inbox/lifecycle.mjs' ||
+      rel === 'src/inbound-inbox/recall.mjs' ||
+      rel === 'src/inbound-inbox/ack.mjs' ||
+      rel === 'src/inbound-inbox/enrichment.mjs' ||
+      rel === 'src/inbound-inbox/maintenance.mjs',
+    reason: 'src/inbound-inbox/storage.mjs must stay below domain modules and the inbox facade',
+  },
+  {
+    from: (rel) => rel.startsWith('src/inbound-inbox/') && rel !== 'src/inbound-inbox/inbox.mjs',
+    to: (rel) => rel === 'src/inbound-inbox.mjs' || rel === 'src/inbound-inbox/inbox.mjs',
+    reason:
+      'src/inbound-inbox/* submodules must not import the facade src/inbound-inbox.mjs or composition root inbox.mjs',
   },
   {
     from: (rel) => rel === 'src/reply/errors.mjs',
@@ -418,6 +467,8 @@ export function classifyLayer(rel) {
   if (rel.startsWith('scripts/')) return 'scripts';
   if (rel.startsWith('src/internal/')) return 'internal';
   if (rel.startsWith('src/audit/')) return 'leaf';
+  if (rel.startsWith('src/hitl-store/')) return 'leaf';
+  if (rel.startsWith('src/inbound-inbox/')) return 'leaf';
   if (rel.startsWith('src/security/')) return 'leaf';
   if (rel.startsWith('src/channels/')) return 'channels';
   if (rel.startsWith('src/adapters/')) return 'adapters';

@@ -42,6 +42,10 @@ test('real repository passes check:arch across src/, bin/, and scripts/ (126+ mo
   assert.equal(result.graph.get('src/reply-delivery.mjs')?.includes('src/cli-helpers.mjs'), false);
   assert.equal(result.graph.get('src/recall-delivery.mjs')?.includes('src/sdk.mjs'), false);
   assert.equal(SDK_DIRECT_IMPORT_ALLOWLIST.has('src/config.mjs'), false);
+  assert.equal(SDK_DIRECT_IMPORT_ALLOWLIST.has('src/cli-helpers.mjs'), false);
+  assert.equal(SDK_DIRECT_IMPORT_ALLOWLIST.has('src/image-send-cli.mjs'), false);
+  assert.equal(SDK_DIRECT_IMPORT_ALLOWLIST.has('src/table-send-cli.mjs'), false);
+  assert.equal(SDK_DIRECT_IMPORT_ALLOWLIST.has('src/reply-cli.mjs'), false);
 });
 
 test('shared default constants stay in sync across leaf defaults and re-exporters', async () => {

@@ -353,6 +353,106 @@ export async function startBridge({
     if (typeof hitlMaintainTimer.unref === 'function') hitlMaintainTimer.unref();
   }
 
+  const DEFAULT_BRIDGE_SHUTDOWN_TIMEOUT_MS = 5_000;
+  /** @type {Promise<{ timedOut: boolean }> | null} */
+  let shutdownPromise = null;
+  /**
+   * Gracefully shut down the bridge: stop timers & WebSocket, drain active
+   * card callbacks, inbound work, and outbox tasks, then flush audit writes
+   * within a bounded timeout. Idempotent across repeated calls.
+   *
+   * @param {{ timeoutMs?: number }} [options]
+   * @returns {Promise<{ timedOut: boolean }>}
+   */
+  const shutdown = ({ timeoutMs = DEFAULT_BRIDGE_SHUTDOWN_TIMEOUT_MS } = {}) => {
+    if (shutdownPromise) return shutdownPromise;
+
+    const resolvedTimeoutMs =
+      timeoutMs !== undefined && Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) >= 0
+        ? Number(timeoutMs)
+        : DEFAULT_BRIDGE_SHUTDOWN_TIMEOUT_MS;
+
+    shutdownPromise = (async () => {
+      try {
+        stopBackgroundTimers();
+      } catch (error) {
+        logger.warn('Error while stopping bridge background timers', {
+          error: sanitizeError(error, { secrets: configuredSecrets }),
+        });
+      }
+
+      try {
+        wsClient.close();
+      } catch (error) {
+        logger.warn('Error while closing Feishu WebSocket', {
+          error: sanitizeError(error, { secrets: configuredSecrets }),
+        });
+      }
+
+      const drain = async () => {
+        const activeDrains = [
+          { name: 'cardActionHandler.waitForIdle', fn: cardActionHandler?.waitForIdle },
+          { name: 'handler.flush', fn: handler?.flush },
+          { name: 'outboxScheduler.waitForIdle', fn: outboxScheduler?.waitForIdle },
+        ];
+        const results = await Promise.allSettled(
+          activeDrains.map(async ({ name, fn }) => {
+            if (typeof fn !== 'function') return;
+            try {
+              await fn();
+            } catch (error) {
+              logger.warn(`Error while draining ${name} during bridge shutdown`, {
+                error: sanitizeError(error, { secrets: configuredSecrets }),
+              });
+            }
+          }),
+        );
+        for (const item of results) {
+          if (item.status === 'rejected') {
+            logger.warn('Error while draining active bridge work during shutdown', {
+              error: sanitizeError(item.reason, { secrets: configuredSecrets }),
+            });
+          }
+        }
+
+        if (typeof auditLog?.waitForIdle === 'function') {
+          try {
+            await auditLog.waitForIdle();
+          } catch (error) {
+            logger.warn('Error while flushing audit log during bridge shutdown', {
+              error: sanitizeError(error, { secrets: configuredSecrets }),
+            });
+          }
+        }
+      };
+
+      const drainPromise = drain();
+      drainPromise.catch(() => {});
+
+      let timedOut = false;
+      /** @type {ReturnType<typeof setTimeout> | null} */
+      let timer = null;
+      const timeoutPromise = new Promise((resolve) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          logger.warn('Feishu bridge shutdown timed out before all work drained', {
+            timeout_ms: resolvedTimeoutMs,
+          });
+          resolve(undefined);
+        }, resolvedTimeoutMs);
+      });
+
+      await Promise.race([drainPromise, timeoutPromise]);
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      return { timedOut };
+    })();
+
+    return shutdownPromise;
+  };
+
   return {
     wsClient,
     client,
@@ -364,5 +464,6 @@ export async function startBridge({
     auditLog,
     inbox,
     stopBackgroundTimers,
+    shutdown,
   };
 }

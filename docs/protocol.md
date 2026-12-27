@@ -48,7 +48,7 @@ working; new cards, action values and forwarded events emit `agent_hitl_v1`.
 | `tables` | no | Optional `Array<TableSpec>`, max 3 (staying well under Feishu's 5-table card limit). Each `TableSpec` is validated fail-closed via `normalizeTableSpec()` (unknown fields rejected). Rendered with the three-tier adaptive table renderer after `summary` / `images` and above the decision controls; locked cards render the same tables with zero interactive components. |
 | `subject_id` | no | Optional trimmed non-empty single-line string (≤ 200 chars) identifying the logical subject/object being decided on (e.g. a PR or release identifier); used for subject-scoped superseding/invalidation and forwarded on webhooks. |
 | `subject_revision` | no | Optional trimmed non-empty single-line string (≤ 200 chars) identifying the specific revision/version of `subject_id`; embedded in button `action.value` and forwarded on webhooks so upstream agents can correlate decisions with a revision. |
-| `allowed_approvers` | no | Optional `Array<open_id>` (max 32, each `^ou_[A-Za-z0-9_-]{6,64}$`, trimmed + deduped). Only `undefined`/omitted means open-chat approval; explicit `null`, non-arrays, and empty `[]` are rejected fail-closed. When present, ONLY listed users may act on the card. Attached orthogonally post-compilation (CLI `--allowed-approvers`, MCP `send_decision_card.allowed_approvers`, `sendDecisionRequest({ allowedApprovers })`) before rendering/persistence; every revision declares its own value and a superseding card that omits it reverts to open-chat (no silent inheritance). |
+| `allowed_approvers` | no | Optional `Array<approver_id>` (max 32, non-blank, control-character-free, trimmed + deduped). Validated by the active channel adapter's `validateApproverId(id)` hook when provided, defaulting to Feishu `open_id` (`^ou_[A-Za-z0-9_-]{6,64}$`); target `chat_id` validation is likewise channel-scoped via `validateChatId(chatId)` with Feishu `oc_...` (`^oc_[A-Za-z0-9_-]{3,}$`) as the default. Only `undefined`/omitted means open-chat approval; explicit `null`, non-arrays, and empty `[]` are rejected fail-closed. When present, ONLY listed users may act on the card. Attached orthogonally post-compilation (CLI `--allowed-approvers`, MCP `send_decision_card.allowed_approvers`, `sendDecisionRequest({ allowedApprovers })`) before rendering/persistence; every revision declares its own value and a superseding card that omits it reverts to open-chat (no silent inheritance). |
 Compile-context knobs (NOT request JSON fields — BLOCK-4 lock):
 `layout_hint` (`compact` \| `executive` \| `detailed`, default `detailed`)
 arrives via CLI `--layout-hint` / MCP `send_decision_card.layout_hint` and
@@ -411,7 +411,8 @@ missing it surfaces as error **`200672`**. The handler therefore uses a
    when the stored request carries `allowed_approvers` and the actor's
    `open_id` is missing or not in the list, the handler fails closed BEFORE
    any state read: exactly one `unauthorized_attempt` audit event (actor
-   HMAC-hashed, raw open_id never persisted), zero store writes, zero card
+   HMAC-hashed using explicit `salt`, `AGENT_LARK_AUDIT_SALT`, or the sibling
+   `.audit-salt` file; raw open_id never persisted), zero store writes, zero card
    patches, zero webhook forwards, dedupe cache untouched, and the fixed
    toast `{ type: "warning", content: "仅指定审批人可操作此决策" }` (never echoes
    the allowlist contents, ids, or count). Requests without the field keep
@@ -432,14 +433,18 @@ missing it surfaces as error **`200672`**. The handler therefore uses a
      `该决策已取消`.
    - `subject_revision` mismatch between button value and stored request →
      fail closed with a locked invalidated card, zero webhook calls.
-   - expired → record marked expired; returns expired card + warning.
-   - `processing` → stale reservations (older than `processingLeaseMs`, default
+   - `processing` → evaluated **before** `expires_at` deadline expiry: stale
+     reservations (older than `processingLeaseMs`, default
      `DEFAULT_PROCESSING_LEASE_MS = 120000`) are reclaimed to `pending` first so a
-     bridge crash never strands a card; active ones return idempotent fast ACK
-     `⏳ 正在处理中，请勿重复点击` + processing card. Concurrent clicks never start a second logical delivery;
+     bridge crash never strands a card (and then expire normally if `expires_at`
+     has passed); active leases return idempotent fast ACK
+     `⏳ 正在处理中，请勿重复点击` + processing card even after `expires_at`. Concurrent clicks never start a second logical delivery;
      transport-level retries of the already-started background delivery may
      resend the same logical event with the same `Idempotency-Key`
      (at-least-once, see §5).
+   - expired → record marked expired (clearing `processing: null`); returns
+     expired card + warning. If `markExpired` is refused with `reason: 'processing'`
+     due to a concurrent active lease, returns the processing fast ACK instead.
    - duplicate `event_id` while pending → warning toast only.
    - unknown request / choice / protocol → error toast.
 4. **Atomic reservation**: `hitlStore.beginProcessing(...)` moves
@@ -618,22 +623,30 @@ A `processing` record holds the reservation inline:
 with `lease_expires_at = started_at + processingLeaseMs` (default
 `DEFAULT_PROCESSING_LEASE_MS = 120000`). There is no separate claim/lock file.
 `beginProcessing` is a kernel CAS on the next revision: one concurrent caller
-wins; active leases return `already_processing`, while a stale lease (now past
-`lease_expires_at`) is taken over by publishing a new revision with a fresh
-lease. `commitResolved` / `rollbackPending` require the current lease id (strict
-fencing); legacy records without `lease_id` remain readable.
+wins; active leases take precedence over `expires_at` and return
+`already_processing` without mutating the record, while a stale lease (now past
+`lease_expires_at`) is either transitioned to `expired` with `processing: null`
+if `expires_at` has passed or taken over by publishing a new revision with a
+fresh lease. Likewise, `markExpired` and `resolve` refuse an active `processing`
+lease with `{ ok: false, reason: 'processing', record }` even after `expires_at`,
+and clear `processing: null` whenever they write a terminal `expired` or
+`resolved` record. `commitResolved` / `rollbackPending` require the current
+lease id (strict fencing); legacy records without `lease_id` remain readable.
 
 #### Terminal guards
 
 Terminal statuses are `resolved`, `applied`, `failed`, `expired`,
 `invalidated`, `cancelled` (plus the compacted tombstone). The terminal guard
-runs **before** expiry or lease checks: `resolve` / `beginProcessing` /
+runs **before** active-lease or `expires_at` checks (full precedence: terminal
+guards → active processing lease guard → `expires_at` deadline expiry):
+`resolve` / `beginProcessing` /
 `commitResolved` / `rollbackPending` on a terminal record return the
 state-derived reason (`already_resolved`, `already_applied`, `already_failed`,
 `expired`, `invalidated`, `cancelled`); `markExpired` on `expired` returns
 `already_expired`; `invalidate` on `invalidated` and `cancel` on `cancelled`
 return an idempotent `{ ok: true }` no-op with zero writes. Other terminal
-statuses map per the same table. A compacted tombstone rejects every method
+statuses map per the same table. Every transition that writes a terminal status
+clears `processing: null`. A compacted tombstone rejects every method
 with `{ ok: false, reason: 'compacted' }` and zero writes. The only terminal
 mutation exceptions are: (a) `recordExecution` advances `resolved` to
 `applied` or `failed`; (b) an idempotent replay with the same outcome and
@@ -919,6 +932,13 @@ the decision loop without a webhook.
   `code: "NOT_FOUND"` (with `expired: false`); store read/construct
   failures return a sanitized `code: "STORE_ERROR"`; an internal abort signal
   returns `code: "CANCELLED"`.
+- Concurrency cap: each MCP server instance bounds concurrent
+  `wait_for_decision` calls to `serverOptions.maxConcurrentWaiters` (positive
+  integer) or `AGENT_LARK_MCP_MAX_CONCURRENT_WAITERS` (positive integer,
+  default `128`). When `active_waiters >= max_concurrent_waiters`, additional
+  calls fail fast with `ok: false`, `code: "TOO_MANY_WAITERS"`,
+  `tool: "wait_for_decision"`, `max_concurrent_waiters`, and `active_waiters`
+  (with `timed_out: false`, `waited_ms: 0`, `poll_count: 0`).
 - `runMcpStdio` (`src/mcp/stdio.mjs`) dispatches newline-delimited JSON-RPC
   messages concurrently (tracking in-flight promises in a pending set) so a
   long-running `wait_for_decision` call does not block `ping`, other tool
@@ -1266,8 +1286,15 @@ effects; invalid values return `INVALID_TOOL_ARGUMENTS` at
 `arguments.intent`). Live sends resolve the Store canonically (`store_path` >
 configured `storePath` > `AGENT_HITL_STORE` > `FEISHU_HITL_STORE` > package
 default; unresolved/blank paths fail closed with `STORE_PATH_UNRESOLVED`),
-persist via `registerAndSupersede`, and verify a fresh readback (`status`,
-`message_id`, `chat_id`, `request_id`). Persist or readback failure returns
+persist via `registerAndSupersede`, and verify a fresh readback confirming
+strict identity binding (`message_id`, `chat_id`, `request_id`) and a valid
+post-registration lifecycle `status` (`pending`, `processing`, `resolved`,
+`applied`, `failed`, `invalidated`, `cancelled`, `expired`) rather than
+requiring `pending` exclusively (so concurrent operator clicks or concurrent
+supersession do not trigger false orphan overwrites; when readback observes
+`invalidated` with `superseded_by`, the sender best-effort patches the newly
+sent card with the recorded supersession reason instead of writing a readback
+error). Persist rejection (`ok: false` or thrown error) or readback failure returns
 `{ ok: false, code, message, persisted: false, delivery: "orphan", request_id,
 message_id, chat_id, orphan_card_patched, error: { code: "STORE_PERSIST_FAILED"
 | "STORE_READBACK_FAILED" | "STORE_PATH_UNRESOLVED", message, reason? } }` (MCP
@@ -1652,7 +1679,11 @@ Inbound messages with downloaded images include
 `forwardWebhook()` retries transient failures — network/transport errors, HTTP
 `429` and HTTP `5xx` — up to `WEBHOOK_MAX_RETRIES` times (default `2` → up to
 3 total attempts; `0` disables retries; accepted values are the single digits
-`0..5`, enforced fail-closed at config load without trimming). Other `4xx`
+`0..5`, enforced fail-closed at config load without trimming; outbox runtime
+delivery also honors `AGENT_WEBHOOK_MAX_RETRIES` before `WEBHOOK_MAX_RETRIES`).
+Per-request HTTP timeout defaults to `15000` ms and is configurable in outbox
+runtime delivery via `AGENT_WEBHOOK_TIMEOUT_MS` (with legacy fallback
+`WEBHOOK_TIMEOUT_MS`). Other `4xx`
 responses fail immediately without retry. Backoff is bounded exponential
 (`500ms * 2^attempt`, capped at `8s`).
 

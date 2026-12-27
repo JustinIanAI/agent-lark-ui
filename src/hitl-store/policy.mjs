@@ -22,6 +22,7 @@ export const COMPACTED_STATUS = 'compacted';
 export const DEFAULT_MAX_KNOWN_COMPACTED_HASHES = 10_000;
 
 export const TERMINAL_STATUSES = new Set(['resolved', 'applied', 'failed', 'expired', 'invalidated', 'cancelled']);
+export const VALID_DECISION_LIFECYCLE_STATUSES = new Set(['pending', 'processing', ...TERMINAL_STATUSES]);
 export const COMPACTION_STATUSES = new Set(['applied', 'failed', 'invalidated', 'cancelled', 'expired', 'resolved']);
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 export const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;

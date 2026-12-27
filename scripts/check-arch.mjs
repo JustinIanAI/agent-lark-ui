@@ -203,17 +203,18 @@ export const FORBIDDEN_TRANSITIVE_LAYERS = Object.freeze({
 export const SDK_DIRECT_IMPORT_ALLOWLIST = Object.freeze(
   new Set([
     'src/bridge-cli.mjs',
-    'src/bridge.mjs',
+    'src/bridge/runtime.mjs',
     'src/channels/feishu-runtime.mjs',
     'src/cli-doctor.mjs',
-    'src/image-send-cli.mjs',
     'src/index.mjs',
     'src/mcp-server.mjs',
     'src/outbox-runtime.mjs',
     'src/recall.mjs',
-    'src/reply-cli.mjs',
-    'src/table-send-cli.mjs',
   ]),
+);
+
+export const PURE_REPLY_RENDERING_MODULES = Object.freeze(
+  new Set(['src/reply/errors.mjs', 'src/reply/markdown.mjs', 'src/reply/card-builder.mjs']),
 );
 
 /**
@@ -370,6 +371,88 @@ const FINE_GRAINED_RULES = Object.freeze([
     reason:
       'src/inbound-inbox/* submodules must not import the facade src/inbound-inbox.mjs or composition root inbox.mjs',
   },
+  {
+    from: (rel) => rel === 'src/reply/errors.mjs',
+    to: () => true,
+    reason: 'src/reply/errors.mjs must remain a zero-dependency leaf module',
+  },
+  {
+    from: (rel) => PURE_REPLY_RENDERING_MODULES.has(rel),
+    to: (rel) =>
+      rel === 'src/config.mjs' ||
+      rel === 'src/cli-helpers.mjs' ||
+      rel === 'src/reply/env-title.mjs' ||
+      rel === 'src/reply/delivery.mjs' ||
+      rel === 'src/reply-delivery.mjs' ||
+      rel === 'src/reply.mjs' ||
+      rel === 'src/sdk.mjs',
+    reason:
+      'Pure src/reply/ rendering modules must not import src/config.mjs, src/cli-helpers.mjs, env-title, or transport modules',
+  },
+  {
+    from: (rel) => rel === 'src/reply/markdown.mjs',
+    to: (rel) => rel === 'src/reply/card-builder.mjs',
+    reason: 'src/reply/markdown.mjs must remain a one-way dependency below src/reply/card-builder.mjs',
+  },
+  {
+    from: (rel) => rel === 'src/reply/env-title.mjs',
+    to: (rel) =>
+      rel === 'src/reply/delivery.mjs' ||
+      rel === 'src/reply-delivery.mjs' ||
+      rel === 'src/reply.mjs' ||
+      rel === 'src/cli-helpers.mjs',
+    reason: 'src/reply/env-title.mjs must stay a one-way helper below src/reply/delivery.mjs',
+  },
+  {
+    from: (rel) => rel === 'src/reply/delivery.mjs',
+    to: (rel) => rel === 'src/reply-delivery.mjs' || rel === 'src/reply.mjs',
+    reason: 'src/reply/delivery.mjs must not import the outer facade src/reply-delivery.mjs or src/reply.mjs',
+  },
+  {
+    from: (rel) => rel === 'src/bridge/gating.mjs',
+    to: (rel) =>
+      rel === 'src/bridge/enrichment.mjs' ||
+      rel === 'src/bridge/dispatch.mjs' ||
+      rel === 'src/bridge/handler.mjs' ||
+      rel === 'src/bridge/sweep.mjs' ||
+      rel === 'src/bridge/runtime.mjs' ||
+      rel === 'src/bridge.mjs',
+    reason: 'src/bridge/gating.mjs must remain a one-way leaf within src/bridge/',
+  },
+  {
+    from: (rel) => rel === 'src/bridge/enrichment.mjs',
+    to: (rel) =>
+      rel === 'src/bridge/dispatch.mjs' ||
+      rel === 'src/bridge/handler.mjs' ||
+      rel === 'src/bridge/sweep.mjs' ||
+      rel === 'src/bridge/runtime.mjs' ||
+      rel === 'src/bridge.mjs',
+    reason: 'src/bridge/enrichment.mjs must stay below dispatch, handler, sweep, and runtime',
+  },
+  {
+    from: (rel) => rel === 'src/bridge/dispatch.mjs',
+    to: (rel) =>
+      rel === 'src/bridge/handler.mjs' ||
+      rel === 'src/bridge/sweep.mjs' ||
+      rel === 'src/bridge/runtime.mjs' ||
+      rel === 'src/bridge.mjs',
+    reason: 'src/bridge/dispatch.mjs must stay below handler, sweep, and runtime',
+  },
+  {
+    from: (rel) => rel === 'src/bridge/handler.mjs',
+    to: (rel) => rel === 'src/bridge/sweep.mjs' || rel === 'src/bridge/runtime.mjs' || rel === 'src/bridge.mjs',
+    reason: 'src/bridge/handler.mjs must stay below sweep, runtime, and the src/bridge.mjs facade',
+  },
+  {
+    from: (rel) => rel === 'src/bridge/sweep.mjs',
+    to: (rel) => rel === 'src/bridge/handler.mjs' || rel === 'src/bridge/runtime.mjs' || rel === 'src/bridge.mjs',
+    reason: 'src/bridge/sweep.mjs must stay independent of handler, runtime, and the src/bridge.mjs facade',
+  },
+  {
+    from: (rel) => rel === 'src/bridge/runtime.mjs',
+    to: (rel) => rel === 'src/bridge.mjs',
+    reason: 'src/bridge/runtime.mjs must not import the outer facade src/bridge.mjs',
+  },
 ]);
 
 /**
@@ -389,6 +472,9 @@ export function classifyLayer(rel) {
   if (rel.startsWith('src/channels/')) return 'channels';
   if (rel.startsWith('src/adapters/')) return 'adapters';
   if (rel.startsWith('src/templates/')) return 'card-rendering';
+  if (PURE_REPLY_RENDERING_MODULES.has(rel)) return 'card-rendering';
+  if (rel.startsWith('src/reply/')) return 'delivery';
+  if (rel.startsWith('src/bridge/')) return 'delivery';
   if (rel.startsWith('src/mcp/')) return 'mcp';
   return SRC_TOP_LEVEL_LAYERS[rel] ?? null;
 }
@@ -562,6 +648,23 @@ export function analyzeArchitecture({ rootDir = DEFAULT_ROOT, scanDirs = DEFAULT
   }
 
   const errors = [];
+
+  // 0. Pure reply rendering modules must not import node:fs (or fs).
+  const nodeFsImportRe =
+    /(?:^|\n)\s*import\s+[\s\S]*?\s+from\s+['"](?:node:)?fs(?:\/promises)?['"]|\bimport\s*\(\s*['"](?:node:)?fs(?:\/promises)?['"]\s*\)/;
+  for (const file of files) {
+    const rel = path.relative(rootDir, file).split(path.sep).join('/');
+    if (!PURE_REPLY_RENDERING_MODULES.has(rel)) continue;
+    const stripped = fs
+      .readFileSync(file, 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '');
+    if (nodeFsImportRe.test(stripped)) {
+      errors.push(
+        `FORBIDDEN_BUILTIN: ${rel} [card-rendering] -> "node:fs" (pure src/reply/ rendering modules must stay filesystem-free; inject defaultTitle from src/reply/delivery.mjs)`,
+      );
+    }
+  }
 
   // 1. Ensure every discovered module belongs to an explicit layer.
   for (const [rel, layer] of layers.entries()) {

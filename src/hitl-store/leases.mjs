@@ -31,9 +31,22 @@ export function createHitlLeases(ctx, storage, generations, maintenance) {
         }
         const terminal = terminalGuard('resolve', state.record);
         if (terminal) return { result: terminal };
+        if (
+          state.record.status === 'processing' &&
+          !isStaleProcessingRecord(state.record, opNow, ctx.processingLeaseMs)
+        ) {
+          return {
+            result: {
+              ok: false,
+              reason: 'processing',
+              record: normalizeRecord(state.record),
+            },
+          };
+        }
         if (isExpiredRecord(state.record, opNow)) {
           const next = structuredClone(state.record);
           next.status = 'expired';
+          next.processing = null;
           next.expired_reason = 'expires_at passed before resolution';
           next.updated_at = nowIso(opNow);
           return {
@@ -48,6 +61,7 @@ export function createHitlLeases(ctx, storage, generations, maintenance) {
         const next = structuredClone(state.record);
         next.status = 'resolved';
         next.resolution = resolution ?? null;
+        next.processing = null;
         next.updated_at = nowIso(opNow);
         return { nextRecord: next };
       }),
@@ -221,20 +235,6 @@ export function createHitlLeases(ctx, storage, generations, maintenance) {
         }
         const terminal = terminalGuard('beginProcessing', state.record);
         if (terminal) return { result: terminal };
-        if (state.record.status === 'expired' || isExpiredRecord(state.record, opNow)) {
-          const next = structuredClone(state.record);
-          next.status = 'expired';
-          next.expired_reason = 'expires_at passed before processing';
-          next.updated_at = nowIso(opNow);
-          return {
-            nextRecord: next,
-            afterSuccess: (record) => ({
-              ok: false,
-              reason: 'expired',
-              record: structuredClone(record),
-            }),
-          };
-        }
         if (
           state.record.status === 'processing' &&
           !isStaleProcessingRecord(state.record, opNow, ctx.processingLeaseMs)
@@ -245,6 +245,21 @@ export function createHitlLeases(ctx, storage, generations, maintenance) {
               reason: 'already_processing',
               record: normalizeRecord(state.record),
             },
+          };
+        }
+        if (state.record.status === 'expired' || isExpiredRecord(state.record, opNow)) {
+          const next = structuredClone(state.record);
+          next.status = 'expired';
+          next.processing = null;
+          next.expired_reason = 'expires_at passed before processing';
+          next.updated_at = nowIso(opNow);
+          return {
+            nextRecord: next,
+            afterSuccess: (record) => ({
+              ok: false,
+              reason: 'expired',
+              record: structuredClone(record),
+            }),
           };
         }
         const startedAt = processing.started_at ? nowIso(processing.started_at) : nowIso(opNow);
@@ -381,8 +396,21 @@ export function createHitlLeases(ctx, storage, generations, maintenance) {
         }
         const terminal = terminalGuard('markExpired', state.record);
         if (terminal) return { result: terminal };
+        if (
+          state.record.status === 'processing' &&
+          !isStaleProcessingRecord(state.record, opNow, ctx.processingLeaseMs)
+        ) {
+          return {
+            result: {
+              ok: false,
+              reason: 'processing',
+              record: normalizeRecord(state.record),
+            },
+          };
+        }
         const next = structuredClone(state.record);
         next.status = 'expired';
+        next.processing = null;
         next.expired_reason = reason;
         next.updated_at = nowIso(opNow);
         return { nextRecord: next };

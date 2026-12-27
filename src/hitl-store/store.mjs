@@ -112,6 +112,18 @@ export class HitlRequestStore {
     return this.#storage.get(requestId);
   }
 
+  /**
+   * Pure-read revision inspection that distinguishes `compacted` tombstones
+   * from untracked `not_found` requests and exposes the monotonic envelope
+   * revision without performing any disk writes.
+   *
+   * @param {string} requestId
+   * @returns {{ found: boolean, compacted: boolean, revision: number, record: any }}
+   */
+  getRevisionState(requestId) {
+    return this.#storage.getRevisionState(requestId);
+  }
+
   async getAsync(requestId) {
     return this.#asyncStorage.getAsync(requestId);
   }

@@ -2573,3 +2573,80 @@ test('HitlRequestStore.listAsync matches list() for in-memory, sharded active, f
   fs.symlinkSync(ext, path.join(symStoreDir, `r-${sha256('req_sym')}.r000001.json`), 'file');
   await assert.rejects(() => symStore.listAsync(), /corrupt/i);
 });
+
+test('getRevisionState exposes revision and distinguishes compacted tombstones from not_found with zero disk writes', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'hitl.json');
+  let clockMs = Date.parse(NOW_ISO);
+  const store = new HitlRequestStore({
+    filePath: file,
+    now: () => new Date(clockMs).toISOString(),
+  });
+
+  // 1. Not found & invalid inputs
+  assert.deepEqual(store.getRevisionState(''), { found: false, compacted: false, revision: 0, record: null });
+  assert.deepEqual(store.getRevisionState('req_missing'), {
+    found: false,
+    compacted: false,
+    revision: 0,
+    record: null,
+  });
+
+  // 2. Monotonic revisions across transitions
+  store.register(normalized({ request_id: 'req_rev_state' }), {
+    message_id: 'om_rev_state_1',
+    chat_id: 'oc_1',
+  });
+  const rev1 = store.getRevisionState('req_rev_state');
+  assert.equal(rev1.found, true);
+  assert.equal(rev1.compacted, false);
+  assert.equal(rev1.revision, 1);
+  assert.equal(rev1.record.status, 'pending');
+  assert.equal(rev1.record.message_id, 'om_rev_state_1');
+
+  store.cancel('req_rev_state', { reason: 'cancelled' });
+  const rev2 = store.getRevisionState('req_rev_state');
+  assert.equal(rev2.found, true);
+  assert.equal(rev2.compacted, false);
+  assert.equal(rev2.revision, 2);
+  assert.equal(rev2.record.status, 'cancelled');
+
+  // 3. Compacted tombstone is distinguished from not_found
+  const compHash = sha256('req_rev_state');
+  const compTombDir = path.join(storeDir(file), 'tombstones', compHash.slice(0, 2));
+  fs.mkdirSync(compTombDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(compTombDir, `r-${compHash}.r000003.json`),
+    JSON.stringify({
+      store_version: 2,
+      revision: 3,
+      write_id: 'w-tomb-rev-state',
+      record: { request_id: 'req_rev_state', status: COMPACTED_STATUS, compacted_at: new Date(clockMs).toISOString() },
+    }),
+    'utf8',
+  );
+  assert.equal(store.get('req_rev_state'), null);
+
+  const treeBefore = snapshotTree(dir);
+  const revCompacted = store.getRevisionState('req_rev_state');
+  assert.equal(revCompacted.found, true);
+  assert.equal(revCompacted.compacted, true);
+  assert.equal(revCompacted.revision, 3);
+  assert.equal(revCompacted.record, null);
+  assert.deepEqual(snapshotTree(dir), treeBefore, 'getRevisionState() must perform zero disk writes');
+
+  // 4. In-memory mode behaves identically
+  const memStore = new HitlRequestStore({ now: () => new Date(clockMs).toISOString() });
+  assert.deepEqual(memStore.getRevisionState('req_mem'), {
+    found: false,
+    compacted: false,
+    revision: 0,
+    record: null,
+  });
+  memStore.register(normalized({ request_id: 'req_mem' }), { message_id: 'om_mem_1', chat_id: 'oc_1' });
+  const memState = memStore.getRevisionState('req_mem');
+  assert.equal(memState.found, true);
+  assert.equal(memState.compacted, false);
+  assert.equal(memState.revision, 1);
+  assert.equal(memState.record.status, 'pending');
+});

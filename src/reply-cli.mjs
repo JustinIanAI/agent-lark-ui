@@ -11,6 +11,7 @@ import {
   assertTargetShape,
   bootstrapSendCli,
   createInboxClock,
+  createLiveFeishuContext,
   parseCliFlags,
   parseDoneEmojiFlag,
   resolveAckSleep,
@@ -22,10 +23,8 @@ import { headerTemplateForIntent } from './im-capability.mjs';
 import { waitForDispatchedAck } from './inbound-ack.mjs';
 import { ackInboundMessages, createInboundInbox } from './inbound-inbox.mjs';
 import { MAX_LEASE_ID_LENGTH, validateLeaseId } from './internal/inbound-validation.mjs';
-import { createLogger } from './logger.mjs';
 import { completeMessageReaction } from './reactions.mjs';
 import { ReplyError, buildReplyPayloads, deliverReply, validateHeaderTemplate, validateReplyTitle } from './reply.mjs';
-import { createFeishuClient, loadSdk } from './sdk.mjs';
 
 export { UsageError };
 
@@ -392,28 +391,13 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     }
   }
 
-  let config;
-  try {
-    config = loadConfig({
-      env: io.env ?? process.env,
-      envFile: opts.envFile,
-      requireWebhook: false,
-    });
-  } catch (error) {
-    stderrWrite(`agent-lark-reply: ${error.message}`);
-    return 2;
-  }
-
-  const logger = createLogger({
-    level: config.logLevel,
-    secrets: [config.appSecret],
-    sink: {
-      debug: stderrWrite,
-      info: stderrWrite,
-      warn: stderrWrite,
-      error: stderrWrite,
-    },
+  const live = createLiveFeishuContext(io, {
+    programName: 'agent-lark-reply',
+    envFile: opts.envFile,
+    stderrWrite,
   });
+  if (!live.ok) return live.exitCode;
+  const { config, logger, resolveClient } = live;
 
   try {
     const text = await resolveReplyText(opts, {
@@ -421,8 +405,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       readFile: io.readFile,
     });
 
-    const sdk = io.sdk ?? (await loadSdk());
-    const client = io.client ?? createFeishuClient(sdk, config);
+    const client = await resolveClient();
     const target = opts.messageId ? { type: 'message', id: opts.messageId } : { type: 'chat', id: opts.chatId };
 
     const result = await deliverReply({

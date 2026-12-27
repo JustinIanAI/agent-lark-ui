@@ -37,7 +37,12 @@ export const CHANNEL_REQUIRED_METHODS = Object.freeze([
   'completeReaction',
 ]);
 
-export const CHANNEL_OPTIONAL_METHODS = Object.freeze(['sendDecisionCard', 'recallMessage']);
+export const CHANNEL_OPTIONAL_METHODS = Object.freeze([
+  'sendDecisionCard',
+  'recallMessage',
+  'validateChatId',
+  'validateApproverId',
+]);
 
 export const CHANNEL_REQUIRED_FEATURES = Object.freeze([
   'send_card',

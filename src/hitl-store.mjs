@@ -16,6 +16,7 @@ export {
   HitlStoreError,
   RESOLVED_COMPACT_MIN_AGE_MS,
   STORE_VERSION,
+  VALID_DECISION_LIFECYCLE_STATUSES,
   isDecisionResolved,
 } from './hitl-store/policy.mjs';
 export { HitlRequestStore } from './hitl-store/store.mjs';

@@ -15,6 +15,28 @@ import { recallOutboundMessage } from '../recall-delivery.mjs';
 import { normalizeSecrets, scrubConfiguredSecrets } from '../secret-scrub.mjs';
 import { CHANNEL_INTERFACE_VERSION, ChannelAdapterError, defineChannelAdapter } from './contract.mjs';
 
+const FEISHU_CHAT_ID_RE = /^oc_[A-Za-z0-9_-]{3,}$/;
+const FEISHU_OPEN_ID_RE = /^ou_[A-Za-z0-9_-]{6,64}$/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
+
+const SEND_DECISION_CARD_KEYS = Object.freeze([
+  'request',
+  'chatId',
+  'storePath',
+  'card',
+  'now',
+  'feedDedup',
+  'feedChatId',
+  'feedDedupKey',
+  'feedPriority',
+  'feedUrgency',
+  'feedSubjectId',
+  'feedEventType',
+  'intent',
+  'auditStore',
+]);
+
 function fail(message) {
   throw new ChannelAdapterError(message);
 }
@@ -166,44 +188,15 @@ export function createFeishuChannel({ client = undefined, secrets = [], config =
     return { ok: true, channel: 'feishu', message_id: messageId };
   };
 
+  const validateChatId = (chatId) => typeof chatId === 'string' && FEISHU_CHAT_ID_RE.test(chatId);
+
+  const validateApproverId = (approverId) =>
+    typeof approverId === 'string' && !CONTROL_CHAR_RE.test(approverId) && FEISHU_OPEN_ID_RE.test(approverId.trim());
+
   const sendDecisionCard = async (options) => {
     assertOptionsObject(options, 'sendDecisionCard');
-    assertAllowedKeys(
-      options,
-      [
-        'request',
-        'chatId',
-        'storePath',
-        'card',
-        'now',
-        'feedDedup',
-        'feedChatId',
-        'feedDedupKey',
-        'feedPriority',
-        'feedUrgency',
-        'feedSubjectId',
-        'feedEventType',
-        'intent',
-        'auditStore',
-      ],
-      'sendDecisionCard',
-    );
-    const {
-      request,
-      chatId,
-      storePath,
-      card,
-      now,
-      feedDedup,
-      feedChatId,
-      feedDedupKey,
-      feedPriority,
-      feedUrgency,
-      feedSubjectId,
-      feedEventType,
-      intent,
-      auditStore,
-    } = options;
+    assertAllowedKeys(options, SEND_DECISION_CARD_KEYS, 'sendDecisionCard');
+    const { request, chatId, storePath, card, now, ...rest } = options;
     if (!isPlainObject(request, { allowNullPrototype: true })) {
       fail('Feishu channel sendDecisionCard request must be a plain object.');
     }
@@ -212,33 +205,25 @@ export function createFeishuChannel({ client = undefined, secrets = [], config =
     if (card !== null && card !== undefined && !isPlainObject(card, { allowNullPrototype: true })) {
       fail('Feishu channel sendDecisionCard card must be a plain object.');
     }
-    let result;
     try {
-      result = await sendDecisionRequest({
+      const result = await sendDecisionRequest({
         client,
         request,
         chatId,
         storePath,
         card: card ?? null,
         ...(typeof now === 'function' ? { now } : {}),
-        ...(feedDedup !== undefined ? { feedDedup } : {}),
-        ...(feedChatId !== undefined ? { feedChatId } : {}),
-        ...(feedDedupKey !== undefined ? { feedDedupKey } : {}),
-        ...(feedPriority !== undefined ? { feedPriority } : {}),
-        ...(feedUrgency !== undefined ? { feedUrgency } : {}),
-        ...(feedSubjectId !== undefined ? { feedSubjectId } : {}),
-        ...(feedEventType !== undefined ? { feedEventType } : {}),
-        ...(intent !== undefined ? { intent } : {}),
-        ...(auditStore !== undefined ? { auditStore } : {}),
+        ...rest,
         secrets: secretList,
       });
+      if (!result || typeof result !== 'object') {
+        throw new ChannelAdapterError('Feishu sendDecisionCard returned no result.');
+      }
+      return scrubDeep(result);
     } catch (error) {
+      if (error instanceof ChannelAdapterError) throw error;
       throw wrapActionError('sendDecisionCard', error);
     }
-    if (!result || typeof result !== 'object') {
-      throw new ChannelAdapterError('Feishu sendDecisionCard returned no result.');
-    }
-    return scrubDeep(result);
   };
 
   const reply = async (options) => {
@@ -349,5 +334,7 @@ export function createFeishuChannel({ client = undefined, secrets = [], config =
     addReaction,
     removeReaction,
     completeReaction,
+    validateChatId,
+    validateApproverId,
   });
 }

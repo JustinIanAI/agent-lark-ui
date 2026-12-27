@@ -27,6 +27,7 @@ import {
   missingEntry,
   normalizeMultiline,
   resolveDefaultHeaderTemplate,
+  safeTechIdentifier,
 } from './shared.mjs';
 
 export { TemplateValidationError };
@@ -1400,24 +1401,6 @@ export const PR_REVIEW_MINIMAL_EXAMPLE = deepFreeze({
   },
 });
 
-function safePrIdentifier(secrets, seeds, pattern, maxLength, prefix) {
-  return (
-    pickCandidate(seeds, secrets, { pattern, maxLength }) ??
-    generateCandidate(
-      {
-        pattern,
-        alphabet: 'abcdefghijklmnopqrstuvwxyz0123456789',
-        length: Math.min(24, maxLength),
-        minLength: 1,
-        maxLength,
-        prefix,
-      },
-      secrets,
-    ) ??
-    seeds[0]
-  );
-}
-
 function safePrHeadSha(secrets) {
   const pattern = HEAD_SHA_RE;
   return (
@@ -1462,7 +1445,7 @@ function safePrCiState(secrets) {
 function buildFallbackPrExample(secrets) {
   const safeUrl = pickSafeUrl(secrets);
   return {
-    request_id: safePrIdentifier(
+    request_id: safeTechIdentifier(
       secrets,
       ['req_safe_example', 'req_example_001', 'req_pr_example'],
       REQUEST_ID_RE,
@@ -1498,7 +1481,7 @@ function repairPrReviewExample(sanitized, secrets) {
     !REQUEST_ID_RE.test(sanitized.request_id) ||
     SINGLE_LINE_CONTROL_RE.test(sanitized.request_id)
   ) {
-    sanitized.request_id = safePrIdentifier(
+    sanitized.request_id = safeTechIdentifier(
       secrets,
       ['req_safe_example', 'req_example_001', 'req_pr_example'],
       REQUEST_ID_RE,

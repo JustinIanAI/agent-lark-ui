@@ -327,20 +327,39 @@ export function createHitlStorage(ctx) {
     return merged;
   }
 
-  function get(requestId) {
-    if (typeof requestId !== 'string' || requestId === '') return null;
+  function getRevisionState(requestId) {
+    if (typeof requestId !== 'string' || requestId === '') {
+      return { found: false, compacted: false, revision: 0, record: null };
+    }
     if (!ctx.filePath) {
       const state = readMemoryState(requestId);
-      return state.found && !state.compacted ? normalizeRecord(state.record) : null;
+      return {
+        found: state.found,
+        compacted: state.compacted,
+        revision: state.revision,
+        record: state.found && !state.compacted ? normalizeRecord(state.record) : null,
+      };
     }
     const state = readState(requestId);
-    if (state.compacted) return null;
-    if (state.found) return normalizeRecord(state.record);
+    if (state.compacted) {
+      return { found: true, compacted: true, revision: state.revision, record: null };
+    }
+    if (state.found) {
+      return { found: true, compacted: false, revision: state.revision, record: normalizeRecord(state.record) };
+    }
     const legacy = ctx.legacyAbsent ? null : readLegacyFile();
-    if (!legacy) return null;
+    if (!legacy) {
+      return { found: false, compacted: false, revision: 0, record: null };
+    }
     const raw = legacy.requests.get(requestId);
-    if (!raw || typeof raw !== 'object') return null;
-    return normalizeLegacyRecord(raw, requestId);
+    if (!raw || typeof raw !== 'object') {
+      return { found: false, compacted: false, revision: 0, record: null };
+    }
+    return { found: true, compacted: false, revision: 0, record: normalizeLegacyRecord(raw, requestId) };
+  }
+
+  function get(requestId) {
+    return getRevisionState(requestId).record;
   }
 
   function list() {
@@ -559,6 +578,7 @@ export function createHitlStorage(ctx) {
     readAllActiveStates,
     mergedReadMap,
     get,
+    getRevisionState,
     list,
     getStatus,
     ensureStoreDir,

@@ -42,6 +42,10 @@ test('real repository passes check:arch across src/, bin/, and scripts/ (126+ mo
   assert.equal(result.graph.get('src/reply-delivery.mjs')?.includes('src/cli-helpers.mjs'), false);
   assert.equal(result.graph.get('src/recall-delivery.mjs')?.includes('src/sdk.mjs'), false);
   assert.equal(SDK_DIRECT_IMPORT_ALLOWLIST.has('src/config.mjs'), false);
+  assert.equal(SDK_DIRECT_IMPORT_ALLOWLIST.has('src/cli-helpers.mjs'), false);
+  assert.equal(SDK_DIRECT_IMPORT_ALLOWLIST.has('src/image-send-cli.mjs'), false);
+  assert.equal(SDK_DIRECT_IMPORT_ALLOWLIST.has('src/table-send-cli.mjs'), false);
+  assert.equal(SDK_DIRECT_IMPORT_ALLOWLIST.has('src/reply-cli.mjs'), false);
 });
 
 test('shared default constants stay in sync across leaf defaults and re-exporters', async () => {
@@ -211,5 +215,38 @@ test('check:arch enforces one-way layering for src/hitl-store/* and src/inbound-
       err.includes('FORBIDDEN_EDGE: src/inbound-inbox/storage.mjs -> src/inbound-inbox/batching.mjs'),
     ),
     `Expected inbound-inbox storage layering violation, got: ${JSON.stringify(result.errors)}`,
+  );
+});
+
+test('check:arch enforces one-way boundaries and zero node:fs in pure src/reply/ modules and src/bridge/ leaves', (t) => {
+  const rootDir = makeTempFixture(t, {
+    'src/config.mjs': `export const x = 1;\n`,
+    'src/reply/markdown.mjs': `import fs from 'node:fs';\nimport { x } from '../config.mjs';\nexport const y = [fs, x];\n`,
+    'src/bridge/enrichment.mjs': `export const enrich = () => {};\n`,
+    'src/bridge/gating.mjs': `import { enrich } from './enrichment.mjs';\nexport const gate = enrich;\n`,
+  });
+
+  assert.equal(classifyLayer('src/reply/markdown.mjs'), 'card-rendering');
+  assert.equal(classifyLayer('src/reply/delivery.mjs'), 'delivery');
+  assert.equal(classifyLayer('src/bridge/gating.mjs'), 'delivery');
+  assert.equal(SDK_DIRECT_IMPORT_ALLOWLIST.has('src/bridge.mjs'), false);
+  assert.equal(SDK_DIRECT_IMPORT_ALLOWLIST.has('src/bridge/runtime.mjs'), true);
+
+  const result = analyzeArchitecture({ rootDir });
+  assert.ok(
+    result.errors.some((err) => err.includes('FORBIDDEN_BUILTIN') && err.includes('src/reply/markdown.mjs')),
+    `Expected FORBIDDEN_BUILTIN for node:fs in src/reply/markdown.mjs, got: ${JSON.stringify(result.errors)}`,
+  );
+  assert.ok(
+    result.errors.some(
+      (err) => err.includes('FORBIDDEN_EDGE') && err.includes('src/reply/markdown.mjs -> src/config.mjs'),
+    ),
+    `Expected FORBIDDEN_EDGE for src/reply/markdown.mjs -> src/config.mjs, got: ${JSON.stringify(result.errors)}`,
+  );
+  assert.ok(
+    result.errors.some(
+      (err) => err.includes('FORBIDDEN_EDGE') && err.includes('src/bridge/gating.mjs -> src/bridge/enrichment.mjs'),
+    ),
+    `Expected FORBIDDEN_EDGE for src/bridge/gating.mjs -> src/bridge/enrichment.mjs, got: ${JSON.stringify(result.errors)}`,
   );
 });

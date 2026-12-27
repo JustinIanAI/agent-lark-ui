@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { CHANNEL_INTERFACE_VERSION, createChannelRegistry, defineChannelAdapter } from '../src/channels/contract.mjs';
-import { updateDecisionExecution, updateDecisionLifecycle } from '../src/decision-delivery.mjs';
+import { sendDecisionRequest, updateDecisionExecution, updateDecisionLifecycle } from '../src/decision-delivery.mjs';
+import { validateDecisionRequest } from '../src/hitl-protocol.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 import { createInboundInbox } from '../src/inbound-inbox.mjs';
 import { createMcpServer } from '../src/mcp-server.mjs';
@@ -134,7 +135,7 @@ function seedResolvedDecision(storePath, requestId, messageId = 'om_resolved_1')
     now: '2026-12-20T00:01:00.000Z',
   });
   assert.equal(begin.ok, true);
-  const resolved = store.resolve(
+  const resolved = store.commitResolved(
     requestId,
     {
       choice_id: 'approve',
@@ -142,7 +143,10 @@ function seedResolvedDecision(storePath, requestId, messageId = 'om_resolved_1')
       actor_open_id: 'ou_approver_1',
       resolved_at: '2026-12-20T00:01:01.000Z',
     },
-    '2026-12-20T00:01:01.000Z',
+    {
+      lease_id: begin.record.processing.lease_id,
+      now: '2026-12-20T00:01:01.000Z',
+    },
   );
   assert.equal(resolved.ok, true);
   return store;
@@ -529,4 +533,391 @@ test('concurrent MCP calls lazily register default Feishu adapter in shared chan
   assert.equal(registry.has('feishu'), true);
   assert.equal(clientCreated, 1, 'concurrent init must deduplicate Feishu client creation');
   assert.deepEqual(patchedIds.sort(), ['om_race_1', 'om_race_2']);
+});
+
+test('transport-only adapter (6 required methods + ID validators, no sendDecisionCard) succeeds on live MCP send with non-Feishu IDs', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-chreg-transport-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const storePath = path.join(dir, 'store.json');
+  const calls = { sendCard: [], patchCard: [] };
+  const wecomAdapter = defineChannelAdapter({
+    id: 'wecom',
+    capabilities: {
+      channel: 'wecom',
+      display_name: 'WeCom',
+      interface_version: CHANNEL_INTERFACE_VERSION,
+      card_schema: '2.0',
+      protocols: ['agent_hitl_v1'],
+      features: {
+        send_card: true,
+        patch_card: true,
+        reply: true,
+        reactions: true,
+        decision_cards: true,
+        images: false,
+        tables: false,
+        forms: false,
+      },
+    },
+    async sendCard(options) {
+      calls.sendCard.push(options);
+      return { ok: true, channel: 'wecom', message_id: `wm_msg_${calls.sendCard.length}` };
+    },
+    async patchCard(options) {
+      calls.patchCard.push(options);
+      return { ok: true, channel: 'wecom', message_id: options.messageId };
+    },
+    async reply() {
+      return { ok: true, chunks: 1, message_ids: ['wm_reply_1'] };
+    },
+    async addReaction() {
+      return { code: 0 };
+    },
+    async removeReaction() {
+      return { code: 0 };
+    },
+    async completeReaction() {
+      return { ok: true, removed: 0, added: 0, errors: [] };
+    },
+    validateChatId(chatId) {
+      return typeof chatId === 'string' && /^wecom_chat_[a-z0-9_]+$/.test(chatId);
+    },
+    validateApproverId(approverId) {
+      return typeof approverId === 'string' && /^wecom_user_[a-z0-9_]+$/.test(approverId);
+    },
+  });
+
+  assert.equal(wecomAdapter.sendDecisionCard, undefined, 'transport-only adapter omits sendDecisionCard');
+
+  const server = createMcpServer({
+    env: {},
+    storePath,
+    channelRegistry: createChannelRegistry([wecomAdapter]),
+    now: () => '2026-12-20T01:00:00.000Z',
+  });
+
+  // Live send with non-Feishu chat_id and top-level allowed_approvers succeeds via sendCard
+  const okSend = await callTool(server, 1, 'send_decision_card', {
+    request: {
+      request_id: 'req_wecom_live_1',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'WeCom Deploy Approval',
+      summary: 'Approve deployment on WeCom',
+    },
+    chat_id: 'wecom_chat_ops_1',
+    allowed_approvers: ['wecom_user_alice', 'wecom_user_bob'],
+    dry_run: false,
+  });
+
+  assert.equal(okSend.result.isError, false, JSON.stringify(okSend.payload));
+  assert.equal(okSend.payload.ok, true);
+  assert.equal(okSend.payload.message_id, 'wm_msg_1');
+  assert.equal(calls.sendCard.length, 1);
+  assert.equal(calls.sendCard[0].chatId, 'wecom_chat_ops_1');
+
+  const store = new HitlRequestStore({ filePath: storePath });
+  const persisted = store.get('req_wecom_live_1');
+  assert.ok(persisted, 'HITL store persisted transport-only send');
+  assert.equal(persisted.message_id, 'wm_msg_1');
+  assert.equal(persisted.chat_id, 'wecom_chat_ops_1');
+  assert.deepEqual(persisted.request.allowed_approvers, ['wecom_user_alice', 'wecom_user_bob']);
+
+  // Non-Feishu chat_id rejected by adapter validator fails closed with INVALID_TOOL_ARGUMENTS
+  const badChat = await callTool(server, 2, 'send_decision_card', {
+    request: {
+      request_id: 'req_wecom_bad_chat',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Bad chat',
+      summary: 'Should fail validation',
+    },
+    chat_id: 'oc_feishu_chat_not_allowed',
+    dry_run: false,
+  });
+  assert.equal(badChat.result.isError, true);
+  assert.equal(badChat.payload.code, 'INVALID_TOOL_ARGUMENTS');
+  assert.ok(badChat.payload.errors.some((e) => e.path === 'arguments.chat_id'));
+  assert.equal(calls.sendCard.length, 1, 'sendCard must not be called on invalid chat_id');
+
+  // Invalid approver ID rejected by adapter validator fails closed with INVALID_TOOL_ARGUMENTS
+  const badApprover = await callTool(server, 3, 'send_decision_card', {
+    request: {
+      request_id: 'req_wecom_bad_approver',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Bad approver',
+      summary: 'Should fail approver validation',
+    },
+    chat_id: 'wecom_chat_ops_1',
+    allowed_approvers: ['ou_feishu_user_1'],
+    dry_run: false,
+  });
+  assert.equal(badApprover.result.isError, true);
+  assert.equal(badApprover.payload.code, 'INVALID_TOOL_ARGUMENTS');
+  assert.ok(badApprover.payload.errors.some((e) => e.path === 'arguments.allowed_approvers'));
+  assert.equal(calls.sendCard.length, 1, 'sendCard must not be called on invalid approver');
+
+  // Dry-run stays offline and validates with pre-registered channel validator
+  const dryOk = await callTool(server, 4, 'send_decision_card', {
+    request: {
+      request_id: 'req_wecom_dry_1',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Dry preview',
+      summary: 'Offline preview with WeCom approver',
+    },
+    allowed_approvers: ['wecom_user_alice'],
+    dry_run: true,
+  });
+  assert.equal(dryOk.result.isError, false, JSON.stringify(dryOk.payload));
+  assert.equal(dryOk.payload.dry_run, true);
+  assert.deepEqual(dryOk.payload.request.allowed_approvers, ['wecom_user_alice']);
+  assert.equal(calls.sendCard.length, 1);
+});
+
+test('adapter with capabilities.features.decision_cards=false fails closed before sendCard or store write', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-chreg-unsupported-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const storePath = path.join(dir, 'store.json');
+  let sendCardCalls = 0;
+  const unsupportedAdapter = defineChannelAdapter({
+    id: 'dingtalk',
+    capabilities: {
+      channel: 'dingtalk',
+      display_name: 'DingTalk (text only)',
+      interface_version: CHANNEL_INTERFACE_VERSION,
+      card_schema: '2.0',
+      protocols: ['agent_hitl_v1'],
+      features: {
+        send_card: true,
+        patch_card: true,
+        reply: true,
+        reactions: false,
+        decision_cards: false,
+        images: false,
+        tables: false,
+        forms: false,
+      },
+    },
+    async sendCard() {
+      sendCardCalls += 1;
+      return { ok: true, channel: 'dingtalk', message_id: 'dt_msg_1' };
+    },
+    async patchCard() {
+      return { ok: true, channel: 'dingtalk', message_id: 'dt_msg_1' };
+    },
+    async reply() {
+      return { ok: true, chunks: 1, message_ids: ['dt_reply_1'] };
+    },
+    async addReaction() {
+      return { code: 0 };
+    },
+    async removeReaction() {
+      return { code: 0 };
+    },
+    async completeReaction() {
+      return { ok: true, removed: 0, added: 0, errors: [] };
+    },
+    validateChatId: (id) => typeof id === 'string' && id.startsWith('dt_'),
+  });
+
+  const server = createMcpServer({
+    env: {},
+    storePath,
+    channelRegistry: createChannelRegistry([unsupportedAdapter]),
+  });
+
+  const res = await callTool(server, 1, 'send_decision_card', {
+    request: {
+      request_id: 'req_dt_unsupported',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Unsupported Channel',
+      summary: 'Must fail closed',
+    },
+    chat_id: 'dt_chat_1',
+    dry_run: false,
+  });
+
+  assert.equal(res.result.isError, true);
+  assert.equal(res.payload.ok, false);
+  assert.equal(res.payload.code, 'CHANNEL_UNSUPPORTED_FEATURE');
+  assert.equal(sendCardCalls, 0, 'sendCard must not be invoked when decision_cards is false');
+  assert.equal(fs.existsSync(storePath), false, 'HITL store must not be written when decision_cards is false');
+});
+
+test('sendDecisionRequest({ channel }) routes orphan locking and superseded card patching through channel.patchCard', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dec-delivery-channel-patch-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const storePath = path.join(dir, 'store.json');
+  const sendCalls = [];
+  const patchCalls = [];
+  const channel = defineChannelAdapter({
+    id: 'wecom',
+    capabilities: {
+      channel: 'wecom',
+      display_name: 'WeCom',
+      interface_version: CHANNEL_INTERFACE_VERSION,
+      card_schema: '2.0',
+      protocols: ['agent_hitl_v1'],
+      features: {
+        send_card: true,
+        patch_card: true,
+        reply: true,
+        reactions: true,
+        decision_cards: true,
+        images: false,
+        tables: false,
+        forms: false,
+      },
+    },
+    async sendCard(options) {
+      sendCalls.push(options);
+      return { ok: true, channel: 'wecom', message_id: `wm_card_${sendCalls.length}` };
+    },
+    async patchCard(options) {
+      patchCalls.push(options);
+      return { ok: true, channel: 'wecom', message_id: options.messageId };
+    },
+    async reply() {
+      return { ok: true, chunks: 1, message_ids: [] };
+    },
+    async addReaction() {
+      return { code: 0 };
+    },
+    async removeReaction() {
+      return { code: 0 };
+    },
+    async completeReaction() {
+      return { ok: true, removed: 0, added: 0, errors: [] };
+    },
+    validateApproverId: (id) => typeof id === 'string' && id.startsWith('wecom_u_'),
+  });
+
+  // 1. Superseded card patching invokes channel.patchCard
+  const r1 = await sendDecisionRequest({
+    channel,
+    request: {
+      request_id: 'req_sup_1',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'PR #10 rev 1',
+      summary: 'First revision',
+      subject_id: 'pr:acme/repo#10',
+      subject_revision: 'rev-1',
+    },
+    chatId: 'wecom_chat_1',
+    storePath,
+    allowedApprovers: ['wecom_u_alice'],
+    now: () => '2026-12-20T02:00:00.000Z',
+  });
+  assert.equal(r1.ok, true, JSON.stringify(r1));
+  assert.equal(r1.message_id, 'wm_card_1');
+
+  const r2 = await sendDecisionRequest({
+    channel,
+    request: {
+      request_id: 'req_sup_2',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'PR #10 rev 2',
+      summary: 'Second revision supersedes first',
+      subject_id: 'pr:acme/repo#10',
+      subject_revision: 'rev-2',
+    },
+    chatId: 'wecom_chat_1',
+    storePath,
+    now: () => '2026-12-20T02:01:00.000Z',
+  });
+  assert.equal(r2.ok, true, JSON.stringify(r2));
+  assert.deepEqual(r2.superseded_request_ids, ['req_sup_1']);
+  assert.deepEqual(r2.superseded_patch_errors, []);
+  assert.equal(patchCalls.length, 1);
+  assert.equal(patchCalls[0].messageId, 'wm_card_1');
+
+  // 2. Orphan card locking (persist failure) invokes channel.patchCard
+  const orphanRes = await sendDecisionRequest({
+    channel,
+    request: {
+      request_id: 'req_orphan_ch',
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Orphan test',
+      summary: 'Store persist fails',
+    },
+    chatId: 'wecom_chat_1',
+    storePath,
+    storeFactory: () => ({
+      registerAndSupersede() {
+        throw new Error('disk full');
+      },
+    }),
+    now: () => '2026-12-20T02:02:00.000Z',
+  });
+  assert.equal(orphanRes.ok, false);
+  assert.equal(orphanRes.delivery, 'orphan');
+  assert.equal(orphanRes.orphan_card_patched, true);
+  assert.equal(patchCalls.length, 2);
+  assert.equal(patchCalls[1].messageId, 'wm_card_3');
+});
+
+test('validateDecisionRequest supports optional validateApproverId callback while preserving Feishu default and universal guards', () => {
+  const base = {
+    request_id: 'req_val_approver_1',
+    source_bot: 'router',
+    kind: 'approval',
+    title: 'Approve',
+    summary: 'Check approver ID validation',
+  };
+
+  // Default options keep Feishu ou_ validation
+  assert.equal(validateDecisionRequest({ ...base, allowed_approvers: ['ou_valid_user_1'] }).ok, true);
+  assert.equal(validateDecisionRequest({ ...base, allowed_approvers: ['wecom_user_1'] }).ok, false);
+
+  // Custom validateApproverId accepts non-Feishu IDs approved by callback
+  const wecomValidator = (id) => /^wecom_user_[a-z0-9]+$/.test(id);
+  const customOk = validateDecisionRequest(
+    { ...base, allowed_approvers: [' wecom_user_1 ', 'wecom_user_2', 'wecom_user_1'] },
+    { validateApproverId: wecomValidator },
+  );
+  assert.equal(customOk.ok, true);
+  assert.deepEqual(customOk.request.allowed_approvers, ['wecom_user_1', 'wecom_user_2']);
+
+  // Custom validator rejects non-matching IDs and throwing validators fail closed
+  assert.equal(
+    validateDecisionRequest({ ...base, allowed_approvers: ['ou_valid_user_1'] }, { validateApproverId: wecomValidator })
+      .ok,
+    false,
+  );
+  assert.equal(
+    validateDecisionRequest(
+      { ...base, allowed_approvers: ['any_id'] },
+      {
+        validateApproverId: () => {
+          throw new Error('validator boom');
+        },
+      },
+    ).ok,
+    false,
+  );
+
+  // Universal guards: control chars, blank strings, and >32 items rejected even with permissive callback
+  const allowAll = () => true;
+  assert.equal(
+    validateDecisionRequest({ ...base, allowed_approvers: ['   '] }, { validateApproverId: allowAll }).ok,
+    false,
+  );
+  assert.equal(
+    validateDecisionRequest({ ...base, allowed_approvers: ['user\nbad'] }, { validateApproverId: allowAll }).ok,
+    false,
+  );
+  const thirtyThree = Array.from({ length: 33 }, (_, i) => `user_${i}`);
+  assert.equal(
+    validateDecisionRequest({ ...base, allowed_approvers: thirtyThree }, { validateApproverId: allowAll }).ok,
+    false,
+  );
 });

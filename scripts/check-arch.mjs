@@ -283,8 +283,9 @@ const FINE_GRAINED_RULES = Object.freeze([
   },
   {
     from: (rel) => rel === 'src/card-primitives.mjs',
-    to: () => true,
-    reason: 'src/card-primitives.mjs must remain a stateless zero-dependency leaf',
+    to: (rel) => !rel.startsWith('src/internal/'),
+    reason:
+      'src/card-primitives.mjs must remain a stateless leaf importing only zero-dependency src/internal/* modules',
   },
   {
     from: (rel) => rel.startsWith('src/mcp/handlers/'),

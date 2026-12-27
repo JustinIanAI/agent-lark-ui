@@ -4,7 +4,7 @@
  * circular dependency.
  */
 
-const IMAGE_KEY_RE = /^img_[A-Za-z0-9._-]+$/;
+import { isValidImageKey } from './internal/utils.mjs';
 
 /**
  * Build a validated Card 2.0 `img` element.
@@ -16,7 +16,7 @@ export function buildImageElement({
   scale_type: scaleType = 'fit_horizontal',
   preview = true,
 } = {}) {
-  if (typeof imgKey !== 'string' || !IMAGE_KEY_RE.test(imgKey) || imgKey.includes('..') || imgKey.length > 256) {
+  if (!isValidImageKey(imgKey)) {
     throw new RangeError(
       'buildImageElement requires a valid img_key starting with "img_" (allowed: [A-Za-z0-9._-], max 256 chars).',
     );

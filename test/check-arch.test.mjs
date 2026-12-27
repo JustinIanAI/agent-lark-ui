@@ -168,6 +168,27 @@ test('check:arch rejects synthetic protocol -> card-rendering inversion and igno
   );
 });
 
+test('check:arch permits src/card-primitives.mjs -> src/internal/* and blocks non-internal imports', (t) => {
+  const allowedRoot = makeTempFixture(t, {
+    'src/internal/utils.mjs': `export const isValidImageKey = () => true;\n`,
+    'src/card-primitives.mjs': `import { isValidImageKey } from './internal/utils.mjs';\nexport const ok = isValidImageKey;\n`,
+  });
+  const allowedResult = analyzeArchitecture({ rootDir: allowedRoot });
+  assert.deepEqual(allowedResult.errors, []);
+
+  const forbiddenRoot = makeTempFixture(t, {
+    'src/logger.mjs': `export const log = () => {};\n`,
+    'src/card-primitives.mjs': `import { log } from './logger.mjs';\nexport const run = log;\n`,
+  });
+  const forbiddenResult = analyzeArchitecture({ rootDir: forbiddenRoot });
+  assert.ok(
+    forbiddenResult.errors.some(
+      (err) => err.includes('FORBIDDEN_EDGE') && err.includes('src/card-primitives.mjs -> src/logger.mjs'),
+    ),
+    `Expected FORBIDDEN_EDGE for src/card-primitives.mjs -> src/logger.mjs, got: ${JSON.stringify(forbiddenResult.errors)}`,
+  );
+});
+
 test('check:arch enforces one-way boundaries and zero node:fs in pure src/reply/ modules and src/bridge/ leaves', (t) => {
   const rootDir = makeTempFixture(t, {
     'src/config.mjs': `export const x = 1;\n`,

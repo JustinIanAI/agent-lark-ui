@@ -13,7 +13,7 @@
  */
 
 import { normalizeTableSpec } from './table-spec.mjs';
-import { checkString, isPlainObject, issue } from './internal/utils.mjs';
+import { checkString, isPlainObject, isValidImageKey, issue } from './internal/utils.mjs';
 
 export const PROTOCOL_VERSION = 'agent_hitl_v1';
 export const LEGACY_PROTOCOL_VERSION = 'orca_hitl_v1';
@@ -65,7 +65,6 @@ const ISO_8601_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const SINGLE_LINE_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
-const IMAGE_KEY_RE = /^img_[A-Za-z0-9._-]{1,252}$/;
 
 export const LIMITS = Object.freeze({
   source_bot: 64,
@@ -253,7 +252,7 @@ function normalizeImages(errors, input) {
       const validString = checkString(errors, image.img_key, `${path}.img_key`, {
         max: LIMITS.imageKey,
       });
-      if (validString && (!IMAGE_KEY_RE.test(image.img_key) || image.img_key.includes('..'))) {
+      if (validString && !isValidImageKey(image.img_key)) {
         errors.push(
           issue(
             'INVALID_IMAGE_KEY',

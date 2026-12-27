@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import {
   CHANNEL_INTERFACE_VERSION,
@@ -13,6 +16,9 @@ import {
   defineChannelAdapter,
   listChannelSlots,
 } from '../src/channels/index.mjs';
+import { sendDecisionRequest, updateDecisionExecution, updateDecisionLifecycle } from '../src/decision-delivery.mjs';
+import { HitlProtocolError } from '../src/hitl-protocol.mjs';
+import { HitlRequestStore } from '../src/hitl-store.mjs';
 
 function makeDefinition(id = 'demo') {
   return {
@@ -364,4 +370,309 @@ test('createFeishuChannel fails closed and scrubs secrets from errors', async ()
       return true;
     },
   );
+});
+
+test('non-Feishu ChannelAdapter works end-to-end across send, concurrent self-supersede, lifecycle, and execution receipts', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'channel-non-feishu-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const storePath = path.join(dir, 'store.json');
+  const slackApproverRe = /^U[A-Z0-9]{8,12}$/;
+  const slackValidateApproverId = (id) => typeof id === 'string' && slackApproverRe.test(id);
+  const calls = { sendCard: [], patchCard: [] };
+  const slackChannel = defineChannelAdapter({
+    id: 'slack',
+    capabilities: {
+      channel: 'slack',
+      display_name: 'Slack',
+      interface_version: CHANNEL_INTERFACE_VERSION,
+      card_schema: '2.0',
+      protocols: ['agent_hitl_v1'],
+      features: {
+        send_card: true,
+        patch_card: true,
+        reply: true,
+        reactions: true,
+        decision_cards: true,
+        images: false,
+        tables: false,
+        forms: false,
+      },
+    },
+    async sendCard(options) {
+      calls.sendCard.push(options);
+      return { ok: true, channel: 'slack', message_id: `sl_msg_${calls.sendCard.length}` };
+    },
+    async patchCard(options) {
+      calls.patchCard.push(options);
+      return { ok: true, channel: 'slack', message_id: options.messageId };
+    },
+    async reply() {
+      return { ok: true, chunks: 1, message_ids: ['sl_reply_1'] };
+    },
+    async addReaction() {
+      return { code: 0 };
+    },
+    async removeReaction() {
+      return { code: 0 };
+    },
+    async completeReaction() {
+      return { ok: true, removed: 0, added: 0, errors: [] };
+    },
+    validateChatId: (id) => typeof id === 'string' && /^C[A-Z0-9]{8,12}$/.test(id),
+    validateApproverId: slackValidateApproverId,
+  });
+
+  const makeRequest = (requestId, extra = {}) => ({
+    request_id: requestId,
+    source_bot: 'router',
+    kind: 'approval',
+    title: `Deploy ${requestId}`,
+    summary: `Approve ${requestId}`,
+    ...extra,
+  });
+
+  // 1. sendDecisionRequest with non-Feishu allowed_approvers
+  const sentCancel = await sendDecisionRequest({
+    channel: slackChannel,
+    request: makeRequest('req_slack_cancel'),
+    chatId: 'C0123456789',
+    storePath,
+    allowedApprovers: ['U0123456789'],
+    now: () => '2026-12-20T03:00:00.000Z',
+  });
+  assert.equal(sentCancel.ok, true, JSON.stringify(sentCancel));
+
+  const sentInv = await sendDecisionRequest({
+    channel: slackChannel,
+    request: makeRequest('req_slack_inv'),
+    chatId: 'C0123456789',
+    storePath,
+    allowedApprovers: ['U0123456789'],
+    now: () => '2026-12-20T03:00:01.000Z',
+  });
+  assert.equal(sentInv.ok, true, JSON.stringify(sentInv));
+
+  // 2. Concurrent self-supersede patch renders with channel.validateApproverId and dispatches via channel.patchCard
+  const selfSupRes = await sendDecisionRequest({
+    channel: slackChannel,
+    request: makeRequest('req_slack_self_sup', {
+      subject_id: 'deploy:prod',
+      subject_revision: 'rev-1',
+    }),
+    chatId: 'C0123456789',
+    storePath,
+    allowedApprovers: ['U0123456789'],
+    now: () => '2026-12-20T03:00:02.000Z',
+    readbackStore: {
+      getStatus(requestId) {
+        return {
+          found: true,
+          status: 'invalidated',
+          message_id: 'sl_msg_3',
+          chat_id: 'C0123456789',
+          request_id: requestId,
+        };
+      },
+      get(requestId) {
+        return {
+          request_id: requestId,
+          status: 'invalidated',
+          message_id: 'sl_msg_3',
+          chat_id: 'C0123456789',
+          invalidated_reason: 'Superseded concurrently',
+          superseded_by: 'req_slack_newer',
+          invalidated_at: '2026-12-20T03:00:02.500Z',
+          request: { request_id: requestId },
+        };
+      },
+    },
+  });
+  assert.equal(selfSupRes.ok, true, JSON.stringify(selfSupRes));
+  assert.equal(calls.patchCard.length, 1);
+  assert.equal(calls.patchCard[0].messageId, 'sl_msg_3');
+  assert.match(JSON.stringify(calls.patchCard[0].card), /req\\+_slack\\+_newer/);
+
+  // 3. updateDecisionLifecycle (cancel & invalidate): dry-run (explicit validator) and live (via channel)
+  const dryCancel = await updateDecisionLifecycle({
+    storePath,
+    requestId: 'req_slack_cancel',
+    action: 'cancel',
+    reason: 'Preview cancel',
+    dryRun: true,
+    validateApproverId: slackValidateApproverId,
+    now: () => '2026-12-20T03:01:00.000Z',
+  });
+  assert.equal(dryCancel.ok, true);
+  assert.equal(dryCancel.dry_run, true);
+  assert.equal(dryCancel.card.schema, '2.0');
+
+  const dryInv = await updateDecisionLifecycle({
+    channel: slackChannel,
+    storePath,
+    requestId: 'req_slack_inv',
+    action: 'invalidate',
+    reason: 'Preview invalidate',
+    dryRun: true,
+    now: () => '2026-12-20T03:01:01.000Z',
+  });
+  assert.equal(dryInv.ok, true);
+  assert.equal(dryInv.dry_run, true);
+  assert.equal(dryInv.card.schema, '2.0');
+  assert.equal(calls.patchCard.length, 1, 'dryRun must not call channel.patchCard');
+
+  // Default Feishu validation still rejects non-Feishu allowed_approvers when no channel/validator is supplied
+  await assert.rejects(
+    () =>
+      updateDecisionLifecycle({
+        storePath,
+        requestId: 'req_slack_cancel',
+        action: 'cancel',
+        reason: 'Missing validator',
+        dryRun: true,
+        now: () => '2026-12-20T03:01:02.000Z',
+      }),
+    HitlProtocolError,
+  );
+
+  const auditEvents = [];
+  const auditStore = { record: (event) => auditEvents.push(event) };
+
+  const liveCancel = await updateDecisionLifecycle({
+    channel: slackChannel,
+    storePath,
+    requestId: 'req_slack_cancel',
+    action: 'cancel',
+    reason: 'Withdrawn by operator',
+    auditStore,
+    now: () => '2026-12-20T03:02:00.000Z',
+  });
+  assert.equal(liveCancel.ok, true);
+  assert.equal(liveCancel.status, 'cancelled');
+  assert.equal(liveCancel.patched, true);
+
+  const liveInv = await updateDecisionLifecycle({
+    channel: slackChannel,
+    storePath,
+    requestId: 'req_slack_inv',
+    action: 'invalidate',
+    reason: 'Plan superseded',
+    auditStore,
+    now: () => '2026-12-20T03:02:01.000Z',
+  });
+  assert.equal(liveInv.ok, true);
+  assert.equal(liveInv.status, 'invalidated');
+  assert.equal(liveInv.patched, true);
+
+  // 4. updateDecisionExecution (apply & fail): dry-run and live
+  for (const reqId of ['req_slack_apply', 'req_slack_fail']) {
+    const sent = await sendDecisionRequest({
+      channel: slackChannel,
+      request: makeRequest(reqId),
+      chatId: 'C0123456789',
+      storePath,
+      allowedApprovers: ['U0123456789'],
+      now: () => '2026-12-20T03:03:00.000Z',
+    });
+    assert.equal(sent.ok, true);
+    const store = new HitlRequestStore({ filePath: storePath, now: () => '2026-12-20T03:03:10.000Z' });
+    const begun = store.beginProcessing(reqId, {
+      operator_id: 'U0123456789',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      started_at: '2026-12-20T03:03:10.000Z',
+    });
+    assert.equal(begun.ok, true);
+    const committed = store.commitResolved(
+      reqId,
+      {
+        choice_id: 'approve',
+        choice_label: 'Approve',
+        operator_id: 'U0123456789',
+        resolved_at: '2026-12-20T03:03:11.000Z',
+      },
+      { lease_id: begun.record.processing.lease_id },
+    );
+    assert.equal(committed.ok, true);
+  }
+
+  const dryApply = await updateDecisionExecution({
+    storePath,
+    requestId: 'req_slack_apply',
+    action: 'apply',
+    summary: 'Preview apply',
+    executionId: 'exec-slack-1',
+    reportedBy: 'deploy-bot',
+    dryRun: true,
+    validateApproverId: slackValidateApproverId,
+    now: () => '2026-12-20T03:04:00.000Z',
+  });
+  assert.equal(dryApply.ok, true);
+  assert.equal(dryApply.dry_run, true);
+  assert.equal(dryApply.card.schema, '2.0');
+
+  const dryFail = await updateDecisionExecution({
+    channel: slackChannel,
+    storePath,
+    requestId: 'req_slack_fail',
+    action: 'fail',
+    summary: 'Preview fail',
+    executionId: 'exec-slack-2',
+    reportedBy: 'deploy-bot',
+    dryRun: true,
+    now: () => '2026-12-20T03:04:01.000Z',
+  });
+  assert.equal(dryFail.ok, true);
+  assert.equal(dryFail.dry_run, true);
+  assert.equal(dryFail.card.schema, '2.0');
+
+  // Default Feishu validation still rejects non-Feishu allowed_approvers on dry-run execution preview
+  await assert.rejects(
+    () =>
+      updateDecisionExecution({
+        storePath,
+        requestId: 'req_slack_apply',
+        action: 'apply',
+        summary: 'Missing validator',
+        dryRun: true,
+        now: () => '2026-12-20T03:04:02.000Z',
+      }),
+    HitlProtocolError,
+  );
+
+  const liveApply = await updateDecisionExecution({
+    channel: slackChannel,
+    storePath,
+    requestId: 'req_slack_apply',
+    action: 'apply',
+    summary: 'Applied release v2.0.0',
+    executionId: 'exec-slack-1',
+    reportedBy: 'deploy-bot',
+    auditStore,
+    now: () => '2026-12-20T03:05:00.000Z',
+  });
+  assert.equal(liveApply.ok, true);
+  assert.equal(liveApply.status, 'applied');
+  assert.equal(liveApply.patched, true);
+
+  const liveFail = await updateDecisionExecution({
+    channel: slackChannel,
+    storePath,
+    requestId: 'req_slack_fail',
+    action: 'fail',
+    summary: 'Health check failed',
+    executionId: 'exec-slack-2',
+    reportedBy: 'deploy-bot',
+    auditStore,
+    now: () => '2026-12-20T03:05:01.000Z',
+  });
+  assert.equal(liveFail.ok, true);
+  assert.equal(liveFail.status, 'failed');
+  assert.equal(liveFail.patched, true);
+
+  assert.deepEqual(
+    auditEvents.map((e) => e.event),
+    ['decision_cancelled', 'decision_invalidated', 'decision_applied', 'decision_failed'],
+  );
+  assert.equal(calls.patchCard.length, 5);
 });

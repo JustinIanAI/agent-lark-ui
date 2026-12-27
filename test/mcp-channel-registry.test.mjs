@@ -921,3 +921,176 @@ test('validateDecisionRequest supports optional validateApproverId callback whil
     false,
   );
 });
+
+test('MCP lifecycle and execution dry-run and live tools succeed on non-Feishu allowed_approvers without Feishu credentials', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-chreg-non-feishu-life-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const storePath = path.join(dir, 'store.json');
+  const calls = { sendCard: [], patchCard: [] };
+  const slackAdapter = defineChannelAdapter({
+    id: 'slack',
+    capabilities: {
+      channel: 'slack',
+      display_name: 'Slack',
+      interface_version: CHANNEL_INTERFACE_VERSION,
+      card_schema: '2.0',
+      protocols: ['agent_hitl_v1'],
+      features: {
+        send_card: true,
+        patch_card: true,
+        reply: true,
+        reactions: true,
+        decision_cards: true,
+        images: false,
+        tables: false,
+        forms: false,
+      },
+    },
+    async sendCard(options) {
+      calls.sendCard.push(options);
+      return { ok: true, channel: 'slack', message_id: `sl_msg_${calls.sendCard.length}` };
+    },
+    async patchCard(options) {
+      calls.patchCard.push(options);
+      return { ok: true, channel: 'slack', message_id: options.messageId };
+    },
+    async reply() {
+      return { ok: true, chunks: 1, message_ids: ['sl_reply_1'] };
+    },
+    async addReaction() {
+      return { code: 0 };
+    },
+    async removeReaction() {
+      return { code: 0 };
+    },
+    async completeReaction() {
+      return { ok: true, removed: 0, added: 0, errors: [] };
+    },
+    validateChatId: (id) => typeof id === 'string' && /^C[A-Z0-9]{8,12}$/.test(id),
+    validateApproverId: (id) => typeof id === 'string' && /^U[A-Z0-9]{8,12}$/.test(id),
+  });
+
+  const server = createMcpServer({
+    env: {},
+    storePath,
+    channelRegistry: createChannelRegistry([slackAdapter]),
+    now: () => '2026-12-20T04:00:00.000Z',
+  });
+
+  // Seed 4 non-Feishu decisions via send_decision_card
+  for (const reqId of ['req_mcp_sl_can', 'req_mcp_sl_inv', 'req_mcp_sl_app', 'req_mcp_sl_fail']) {
+    const sent = await callTool(server, 1, 'send_decision_card', {
+      request: {
+        request_id: reqId,
+        source_bot: 'router',
+        kind: 'approval',
+        title: `Slack ${reqId}`,
+        summary: 'Approve Slack decision',
+      },
+      chat_id: 'C0123456789',
+      allowed_approvers: ['U0123456789'],
+      dry_run: false,
+    });
+    assert.equal(sent.result.isError, false, JSON.stringify(sent.payload));
+  }
+
+  // Resolve the two execution targets
+  const store = new HitlRequestStore({ filePath: storePath, now: () => '2026-12-20T04:01:00.000Z' });
+  for (const reqId of ['req_mcp_sl_app', 'req_mcp_sl_fail']) {
+    const begun = store.beginProcessing(reqId, {
+      operator_id: 'U0123456789',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      started_at: '2026-12-20T04:01:00.000Z',
+    });
+    assert.equal(begun.ok, true);
+    const resolved = store.commitResolved(
+      reqId,
+      {
+        choice_id: 'approve',
+        choice_label: 'Approve',
+        operator_id: 'U0123456789',
+        resolved_at: '2026-12-20T04:01:01.000Z',
+      },
+      { lease_id: begun.record.processing.lease_id },
+    );
+    assert.equal(resolved.ok, true);
+  }
+
+  // Dry-run previews succeed without Feishu credentials and without calling patchCard
+  const dryCancel = await callTool(server, 2, 'cancel_decision_card', {
+    request_id: 'req_mcp_sl_can',
+    reason: 'Dry cancel',
+    dry_run: true,
+  });
+  assert.equal(dryCancel.result.isError, false, JSON.stringify(dryCancel.payload));
+  assert.equal(dryCancel.payload.dry_run, true);
+  assert.equal(dryCancel.payload.card.schema, '2.0');
+
+  const dryInv = await callTool(server, 3, 'invalidate_decision_card', {
+    request_id: 'req_mcp_sl_inv',
+    reason: 'Dry invalidate',
+    dry_run: true,
+  });
+  assert.equal(dryInv.result.isError, false, JSON.stringify(dryInv.payload));
+  assert.equal(dryInv.payload.dry_run, true);
+  assert.equal(dryInv.payload.card.schema, '2.0');
+
+  const dryApply = await callTool(server, 4, 'mark_decision_applied', {
+    request_id: 'req_mcp_sl_app',
+    summary: 'Dry apply',
+    execution_id: 'exec-sl-1',
+    reported_by: 'ci-bot',
+    dry_run: true,
+  });
+  assert.equal(dryApply.result.isError, false, JSON.stringify(dryApply.payload));
+  assert.equal(dryApply.payload.dry_run, true);
+  assert.equal(dryApply.payload.card.schema, '2.0');
+
+  const dryFail = await callTool(server, 5, 'mark_decision_failed', {
+    request_id: 'req_mcp_sl_fail',
+    summary: 'Dry fail',
+    execution_id: 'exec-sl-2',
+    reported_by: 'ci-bot',
+    dry_run: true,
+  });
+  assert.equal(dryFail.result.isError, false, JSON.stringify(dryFail.payload));
+  assert.equal(dryFail.payload.dry_run, true);
+  assert.equal(dryFail.payload.card.schema, '2.0');
+  assert.equal(calls.patchCard.length, 0, 'dry-run tools must not call patchCard');
+
+  // Live calls succeed and patch through slackAdapter
+  const liveCancel = await callTool(server, 6, 'cancel_decision_card', {
+    request_id: 'req_mcp_sl_can',
+    reason: 'Live cancel',
+  });
+  assert.equal(liveCancel.result.isError, false, JSON.stringify(liveCancel.payload));
+  assert.equal(liveCancel.payload.patched, true);
+
+  const liveInv = await callTool(server, 7, 'invalidate_decision_card', {
+    request_id: 'req_mcp_sl_inv',
+    reason: 'Live invalidate',
+  });
+  assert.equal(liveInv.result.isError, false, JSON.stringify(liveInv.payload));
+  assert.equal(liveInv.payload.patched, true);
+
+  const liveApply = await callTool(server, 8, 'mark_decision_applied', {
+    request_id: 'req_mcp_sl_app',
+    summary: 'Live apply',
+    execution_id: 'exec-sl-1',
+    reported_by: 'ci-bot',
+  });
+  assert.equal(liveApply.result.isError, false, JSON.stringify(liveApply.payload));
+  assert.equal(liveApply.payload.patched, true);
+
+  const liveFail = await callTool(server, 9, 'mark_decision_failed', {
+    request_id: 'req_mcp_sl_fail',
+    summary: 'Live fail',
+    execution_id: 'exec-sl-2',
+    reported_by: 'ci-bot',
+  });
+  assert.equal(liveFail.result.isError, false, JSON.stringify(liveFail.payload));
+  assert.equal(liveFail.payload.patched, true);
+  assert.equal(calls.patchCard.length, 4);
+});

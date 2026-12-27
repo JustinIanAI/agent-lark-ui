@@ -25,9 +25,17 @@ export function createLifecycleHandlers(ctx) {
     clock,
     resolveStorePath,
     resolveAuditStore,
+    peekChannel,
     resolveChannel,
     sanitizer: { activeSecrets },
   } = ctx;
+
+  const peekApproverValidator = () => {
+    const preRegisteredChannel = typeof peekChannel === 'function' ? peekChannel() : null;
+    return typeof preRegisteredChannel?.validateApproverId === 'function'
+      ? preRegisteredChannel.validateApproverId
+      : undefined;
+  };
 
   const runLifecycleTool = async (toolName, action, args) => {
     const requestId = args.request_id;
@@ -45,6 +53,7 @@ export function createLifecycleHandlers(ctx) {
     const storePath = resolveStorePath(args.store_path);
     if (args.dry_run === true) {
       try {
+        const validateApproverId = peekApproverValidator();
         const preview = await updateDecisionLifecycle({
           client: null,
           storePath,
@@ -53,6 +62,7 @@ export function createLifecycleHandlers(ctx) {
           reason,
           dryRun: true,
           now: clock,
+          ...(validateApproverId ? { validateApproverId } : {}),
         });
         return { tool: toolName, ...preview };
       } catch (error) {
@@ -150,6 +160,7 @@ export function createLifecycleHandlers(ctx) {
     const storePath = resolveStorePath(args.store_path);
     if (args.dry_run === true) {
       try {
+        const validateApproverId = peekApproverValidator();
         const preview = await updateDecisionExecution({
           client: null,
           storePath,
@@ -161,6 +172,7 @@ export function createLifecycleHandlers(ctx) {
           dryRun: true,
           now: clock,
           secrets: activeSecrets(),
+          ...(validateApproverId ? { validateApproverId } : {}),
         });
         return { tool: toolName, ...preview };
       } catch (error) {

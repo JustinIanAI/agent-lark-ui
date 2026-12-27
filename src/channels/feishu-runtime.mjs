@@ -11,6 +11,24 @@ import { ChannelAdapterError } from './contract.mjs';
 import { createFeishuChannel } from './feishu.mjs';
 
 /**
+ * Resolve a Feishu SDK client from either an already-constructed `client` or
+ * `(config, sdk?)` by loading the official SDK on demand.
+ *
+ * @param {object} [options]
+ * @param {any} [options.client]
+ * @param {any} [options.sdk]
+ * @param {any} [options.config]
+ */
+export async function resolveFeishuClient({ client = null, sdk = null, config = undefined } = {}) {
+  if (client) return client;
+  if (!config) {
+    throw new ChannelAdapterError('Feishu client requires either an SDK client or a loaded config.');
+  }
+  const resolvedSdk = sdk ?? (await loadSdk());
+  return createFeishuClient(resolvedSdk, config);
+}
+
+/**
  * Resolve a Feishu channel adapter from either an already-constructed SDK
  * `client` or `(config, sdk?)` by loading the official SDK on demand.
  *
@@ -26,8 +44,7 @@ export async function resolveFeishuChannel({ client = null, sdk = null, config =
     if (!config) {
       throw new ChannelAdapterError('Feishu channel requires either an SDK client or a loaded config.');
     }
-    const resolvedSdk = sdk ?? (await loadSdk());
-    resolvedClient = createFeishuClient(resolvedSdk, config);
+    resolvedClient = await resolveFeishuClient({ client, sdk, config });
   }
   return createFeishuChannel({ client: resolvedClient, secrets, config });
 }

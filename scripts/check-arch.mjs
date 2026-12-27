@@ -206,13 +206,10 @@ export const SDK_DIRECT_IMPORT_ALLOWLIST = Object.freeze(
     'src/bridge.mjs',
     'src/channels/feishu-runtime.mjs',
     'src/cli-doctor.mjs',
-    'src/image-send-cli.mjs',
     'src/index.mjs',
     'src/mcp-server.mjs',
     'src/outbox-runtime.mjs',
     'src/recall.mjs',
-    'src/reply-cli.mjs',
-    'src/table-send-cli.mjs',
   ]),
 );
 

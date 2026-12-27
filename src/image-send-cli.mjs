@@ -8,17 +8,16 @@
 import {
   UsageError,
   bootstrapSendCli,
+  createLiveFeishuContext,
   parseCliFlags,
   parseDoneEmojiFlag,
   resolveAndValidateTarget,
   scrubSecrets,
 } from './cli-helpers.mjs';
-import { DEFAULT_ACK_EMOJI, DEFAULT_DONE_EMOJI, loadConfig } from './config.mjs';
+import { DEFAULT_ACK_EMOJI, DEFAULT_DONE_EMOJI } from './config.mjs';
 import { buildImageCard, sendImageMessage } from './image-send.mjs';
-import { createLogger } from './logger.mjs';
 import { MAX_UPLOAD_BYTES, inspectImageFile } from './media.mjs';
 import { completeMessageReaction } from './reactions.mjs';
-import { createFeishuClient, loadSdk } from './sdk.mjs';
 
 export { UsageError };
 
@@ -170,32 +169,16 @@ export async function main(argv = process.argv.slice(2), io = {}) {
     return 0;
   }
 
-  let config;
-  try {
-    config = loadConfig({
-      env: io.env ?? process.env,
-      envFile: opts.envFile,
-      requireWebhook: false,
-    });
-  } catch (error) {
-    stderrWrite(`agent-lark-image: ${error.message}`);
-    return 2;
-  }
-
-  const logger = createLogger({
-    level: config.logLevel,
-    secrets: [config.appSecret],
-    sink: {
-      debug: stderrWrite,
-      info: stderrWrite,
-      warn: stderrWrite,
-      error: stderrWrite,
-    },
+  const live = createLiveFeishuContext(io, {
+    programName: 'agent-lark-image',
+    envFile: opts.envFile,
+    stderrWrite,
   });
+  if (!live.ok) return live.exitCode;
+  const { config, logger, resolveClient } = live;
 
   try {
-    const sdk = io.sdk ?? (await loadSdk());
-    const client = io.client ?? createFeishuClient(sdk, config);
+    const client = await resolveClient();
     const result = await sendImageMessage({
       client,
       target,

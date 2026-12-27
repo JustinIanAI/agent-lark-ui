@@ -7,13 +7,10 @@
  * `src/channels/feishu-runtime.mjs` (no inline SDK client bootstrapping).
  */
 
-import fs from 'node:fs';
-import path from 'node:path';
-
 import { computeDecisionMetrics, createAuditLog } from './audit-metrics.mjs';
 import { BLOCKS_SCHEMA } from './blocks.mjs';
 import { resolveFeishuChannel } from './channels/feishu-runtime.mjs';
-import { UsageError, createInboxClock, resolveAckSleep, scrubSecrets } from './cli-helpers.mjs';
+import { UsageError, createInboxClock, readJsonInput, resolveAckSleep, scrubSecrets } from './cli-helpers.mjs';
 import { ConfigError, loadConfig, resolveFeishuDomain } from './config.mjs';
 import {
   buildFeedDedupContext,
@@ -66,37 +63,6 @@ function resolveAuditLog({ options, env, config = null, now = undefined }) {
     ...(now ? { now } : {}),
     scrubber: (text) => scrubConfiguredSecrets(text, auditSecrets),
   });
-}
-
-async function readRequestFile(file, stdin) {
-  if (file === '-') {
-    if (typeof stdin?.setEncoding === 'function') stdin.setEncoding('utf8');
-    if (!stdin || typeof stdin[Symbol.asyncIterator] !== 'function') {
-      throw new Error('stdin is not available for --request -.');
-    }
-    const chunks = [];
-    for await (const chunk of stdin) chunks.push(String(chunk));
-    return chunks.join('');
-  }
-  return fs.readFileSync(path.resolve(file), 'utf8');
-}
-
-async function readJsonRequest(options, io) {
-  let raw;
-  try {
-    raw = await readRequestFile(options.request, io.stdin ?? process.stdin);
-  } catch (error) {
-    throw new UsageError(
-      error?.code === 'ENOENT'
-        ? `Request file not found: ${options.request}`
-        : `Cannot read request: ${error?.message ?? error}`,
-    );
-  }
-  try {
-    return JSON.parse(raw);
-  } catch (error) {
-    throw new UsageError(`Request file is not valid JSON: ${error?.message ?? error}`);
-  }
 }
 
 function normalizeOrThrow(parsed) {
@@ -664,7 +630,11 @@ export async function runDecisionSendMode({
 
   let parsed;
   try {
-    parsed = await readJsonRequest(options, io);
+    parsed = await readJsonInput(options.request, {
+      stdin: io.stdin ?? process.stdin,
+      flag: '--request',
+      label: 'request',
+    });
   } catch (error) {
     stderrWrite(
       templateMode ? templateDiagnostic(`agent-lark-send: ${error.message}`) : `agent-lark-send: ${error.message}`,

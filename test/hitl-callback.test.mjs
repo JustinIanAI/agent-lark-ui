@@ -1202,3 +1202,43 @@ test('card action callback escapes injected remark, metadata, choice label, and 
   assert.ok(receiptContent.includes('\\[Review Audit\\]'));
   assert.ok(receiptContent.includes('\\<at id=all\\>'));
 });
+
+test('safePatch records expected_revision in card_patch outbox payload without changing identity', async (t) => {
+  const { createOutboxStore } = await import('../src/outbox-store.mjs');
+  const { store, request } = seedStore(t);
+  const outboxStore = createOutboxStore({
+    filePath: path.join(tmpDir(t), 'outbox.json'),
+    now: () => '2026-12-15T14:32:00.000Z',
+  });
+  const { logger } = captureLogger();
+
+  const handler = createCardActionHandler({
+    config: makeConfig(),
+    hitlStore: store,
+    outboxStore,
+    logger,
+    forwardToWebhook: async () => ({ ok: false, error: 'webhook 503' }),
+    patchCard: async () => {
+      throw new Error('feishu patch 503');
+    },
+    now: () => '2026-12-15T14:32:00.000Z',
+  });
+
+  const ack = await handler(
+    cardActionEvent({ requestId: request.request_id, choiceId: 'plan_a', eventId: 'evt_rev_capture_1' }),
+  );
+  assertStrictFeishuResponse(ack);
+  await handler.waitForIdle();
+
+  const patchEntries = outboxStore.list().filter((e) => e.kind === 'card_patch');
+  assert.equal(patchEntries.length, 1);
+  assert.deepEqual(Object.keys(patchEntries[0].identity).sort(), [
+    'card_revision',
+    'message_id',
+    'request_id',
+    'target_state',
+  ]);
+  assert.equal(patchEntries[0].identity.target_state, 'retry');
+  assert.equal(patchEntries[0].payload.expected_revision, store.getRevisionState(request.request_id).revision);
+  assert.equal(patchEntries[0].payload.expected_revision, 3);
+});

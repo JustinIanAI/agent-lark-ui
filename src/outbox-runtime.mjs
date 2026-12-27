@@ -294,12 +294,19 @@ export function createOutboxDeliverer({
     }
   }
 
-  return async function deliverOutboxEntry(entry) {
+  /**
+   * @param {any} entry
+   * @param {{ signal?: AbortSignal }} [options]
+   */
+  return async function deliverOutboxEntry(entry, { signal } = {}) {
     if (!entry || typeof entry !== 'object') {
       return { ok: false, error: 'invalid outbox entry' };
     }
 
     if (entry.kind === 'webhook') {
+      if (signal?.aborted) {
+        return { ok: false, deferred: true, reason: 'aborted', error: 'outbox delivery aborted' };
+      }
       const existingWebhookDeliveredAt = nonEmptyString(entry.webhook_delivered_at) || null;
       if (!existingWebhookDeliveredAt && !resolvedWebhookUrl) {
         return { ok: false, error: 'no webhook endpoint configured (AGENT_WEBHOOK_URL)' };
@@ -441,6 +448,7 @@ export function createOutboxDeliverer({
             timeoutMs: resolvedTimeoutMs,
             ...(resolvedMaxRetries !== undefined ? { maxRetries: resolvedMaxRetries } : {}),
             idempotencyKey,
+            ...(signal ? { signal } : {}),
             ...(fetchImpl !== undefined ? { fetchImpl } : {}),
             ...(logger ? { logger } : {}),
           });
@@ -595,6 +603,9 @@ export function createOutboxDeliverer({
       } catch (error) {
         const deliveryError = error?.message ?? String(error);
         releaseLease(deliveryError);
+        if (signal?.aborted) {
+          return { ok: false, deferred: true, reason: 'aborted', error: deliveryError };
+        }
         return { ok: false, error: deliveryError };
       }
     }
@@ -827,12 +838,21 @@ export function createOutboxScheduler({
     }
   }
 
+  async function waitForIdle() {
+    while (inFlightDrain) {
+      const current = inFlightDrain;
+      await Promise.allSettled([current]);
+      if (inFlightDrain === current) break;
+    }
+  }
+
   return {
     start,
     stop,
     triggerDrain,
     runRecover,
     runCompact,
+    waitForIdle,
     isRunning: () => started && !stopped,
   };
 }

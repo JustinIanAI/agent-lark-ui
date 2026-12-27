@@ -14,7 +14,7 @@ import { buildImageElement, measureVisualWidth, renderDecisionControls } from '.
 import { validateDecisionRequest } from './hitl-protocol.mjs';
 import { FEISHU_CARD_V2_PROFILE } from './im-capability.mjs';
 import { BlocksValidationError } from './internal/blocks-error.mjs';
-import { checkString, deepFreeze, isPlainObject, issue } from './internal/utils.mjs';
+import { checkString, deepFreeze, isPlainObject, isValidImageKey, issue } from './internal/utils.mjs';
 import {
   MATRIX_CATEGORY_MAX,
   REVIEW_BUG_MATRIX_MAX_CATEGORIES,
@@ -86,8 +86,6 @@ export const MAX_BLOCK_TITLE = 200;
 export const MAX_BLOCK_ALT = 200;
 export const MAX_BLOCK_IMAGE_KEY = 256;
 
-const IMAGE_KEY_RE = /^img_[A-Za-z0-9._-]{1,252}$/;
-
 const BLOCK_FIELDS = Object.freeze({
   summary: Object.freeze(['type', 'markdown']),
   table: Object.freeze(['type', 'table']),
@@ -120,7 +118,7 @@ function validateUnknownFields(errors, object, allowed, path) {
 
 function validateImageKey(errors, value, path) {
   const valid = checkString(errors, value, path, { max: MAX_BLOCK_IMAGE_KEY });
-  if (valid && (!IMAGE_KEY_RE.test(value) || value.includes('..'))) {
+  if (valid && !isValidImageKey(value)) {
     errors.push(issue('INVALID_IMAGE_KEY', path, 'must start with "img_" and contain only [A-Za-z0-9._-] (no "..")'));
   }
 }

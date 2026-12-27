@@ -1,4 +1,5 @@
 import { CALLOUT_TONES } from '../blocks.mjs';
+import { isValidImageKey } from '../internal/utils.mjs';
 import { containsPlaceholder, tokenizeTemplate } from './external-interpolation.mjs';
 import { sanitizeTemplateText } from './sanitize.mjs';
 import { errorEntry, isDenseArray, isPlainObject, readOwnData } from './shared.mjs';
@@ -31,7 +32,6 @@ const BLOCK_ALLOWED_KEYS = Object.freeze({
   review_bug_matrix: ['type', 'when_field', 'categories', 'review_links'],
 });
 
-const IMG_KEY_RE = /^img_[A-Za-z0-9._-]{1,252}$/;
 const issue = errorEntry;
 
 export function validateDeclaredBlocks(rawInput, declaredNames, errors, secrets) {
@@ -284,7 +284,7 @@ export function validateDeclaredBlocks(rawInput, declaredNames, errors, secrets)
         blockHasError = true;
       } else {
         const scrubbed = sanitizeTemplateText(imgDesc.value, secrets);
-        if (!IMG_KEY_RE.test(scrubbed) || scrubbed.includes('..')) {
+        if (!isValidImageKey(scrubbed)) {
           errors.push(
             issue(
               `${path}.img_key`,

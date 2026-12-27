@@ -8,6 +8,7 @@ import {
   escapeRegExp,
   isHttpUrl,
   isPlainObject,
+  isValidImageKey,
   issue,
   safeSlice,
   sha256Hex,
@@ -19,6 +20,7 @@ test('src/internal/utils.mjs helpers are private and not re-exported from src/in
     'isPlainObject',
     'deepFreeze',
     'isHttpUrl',
+    'isValidImageKey',
     'issue',
     'checkString',
     'sha256Hex',
@@ -166,6 +168,33 @@ test('isHttpUrl validates http(s) URLs and rejects unsafe, control, whitespace, 
     'not-a-url',
   ]) {
     assert.equal(isHttpUrl(bad), false, `expected isHttpUrl(${JSON.stringify(bad)}) === false`);
+  }
+});
+
+test('isValidImageKey enforces img_ prefix, allowed chars, single dot, no "..", and 256-char cap', () => {
+  assert.equal(isValidImageKey('img_a'), true);
+  assert.equal(isValidImageKey('img_v2.dot_1'), true);
+  assert.equal(isValidImageKey('img_A-Z_0-9.key'), true);
+  assert.equal(isValidImageKey(`img_${'a'.repeat(252)}`), true);
+
+  for (const bad of [
+    null,
+    undefined,
+    123,
+    {},
+    '',
+    'img_',
+    'not_an_image_key',
+    'img_a..b',
+    'img_..',
+    `img_${'a'.repeat(253)}`,
+    'img_has space',
+    'img_slash/1',
+    'img_backslash\\1',
+    ' img_v2_1',
+    'img_v2_1 ',
+  ]) {
+    assert.equal(isValidImageKey(bad), false, `expected isValidImageKey(${JSON.stringify(bad)}) === false`);
   }
 });
 

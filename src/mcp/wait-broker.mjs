@@ -21,6 +21,15 @@ import { sha256Hex } from '../internal/utils.mjs';
 
 const REVISION_PREFIX_LENGTH = 68; // 'r-' (2) + 64 hex chars + '.r' (2)
 
+export const DEFAULT_MAX_RETAINED_STORES = 64;
+
+function resolveMaxRetainedStores(value) {
+  if (Number.isInteger(value) && value > 0) {
+    return value;
+  }
+  return DEFAULT_MAX_RETAINED_STORES;
+}
+
 function storeDirFor(filePath) {
   return path.join(path.dirname(filePath), `${path.basename(filePath)}.d`);
 }
@@ -44,14 +53,17 @@ function normalizeFilename(filename) {
  *
  * @param {object} [options]
  * @param {boolean} [options.retainStores] Keep constructed stores cached when idle
+ * @param {number} [options.maxRetainedStores] Maximum cached stores to retain (LRU eviction of idle entries)
  * @param {typeof fs.watch} [options.watch] Injectable `fs.watch` for testing
  * @param {(filePath: string) => HitlRequestStore} [options.storeFactory]
  */
 export function createWaitBroker({
   retainStores = false,
+  maxRetainedStores = DEFAULT_MAX_RETAINED_STORES,
   watch = fs.watch,
   storeFactory = (filePath) => new HitlRequestStore({ filePath }),
 } = {}) {
+  const storeCacheCap = resolveMaxRetainedStores(maxRetainedStores);
   /** @type {Map<string, { store: HitlRequestStore, refCount: number }>} */
   const stores = new Map();
   /** @type {Map<string, any>} */
@@ -179,10 +191,23 @@ export function createWaitBroker({
     }
   };
 
+  const evictIdleStores = () => {
+    if (stores.size <= storeCacheCap) return;
+    for (const [key, entry] of stores) {
+      if (stores.size <= storeCacheCap) break;
+      if (entry.refCount === 0) {
+        stores.delete(key);
+      }
+    }
+  };
+
   const getOrCreateStoreEntry = (storePath) => {
     const canonicalPath = path.resolve(storePath);
     let entry = stores.get(canonicalPath);
-    if (!entry) {
+    if (entry) {
+      stores.delete(canonicalPath);
+      stores.set(canonicalPath, entry);
+    } else {
       const store = storeFactory(canonicalPath);
       entry = { store, refCount: 0 };
       stores.set(canonicalPath, entry);
@@ -192,12 +217,14 @@ export function createWaitBroker({
 
   const getStore = (storePath) => {
     const { entry } = getOrCreateStoreEntry(storePath);
+    evictIdleStores();
     return entry.store;
   };
 
   const acquire = (storePath, requestId, { watchDirs = true } = {}) => {
     const { canonicalPath, entry: storeEntry } = getOrCreateStoreEntry(storePath);
     storeEntry.refCount += 1;
+    evictIdleStores();
 
     const subKey = `${canonicalPath}\0${requestId}`;
     let sub = subscriptions.get(subKey);
@@ -288,8 +315,11 @@ export function createWaitBroker({
         }
       }
       storeEntry.refCount = Math.max(0, storeEntry.refCount - 1);
-      if (!retainStores && storeEntry.refCount === 0 && stores.get(canonicalPath) === storeEntry) {
-        stores.delete(canonicalPath);
+      if (storeEntry.refCount === 0) {
+        if (!retainStores && stores.get(canonicalPath) === storeEntry) {
+          stores.delete(canonicalPath);
+        }
+        evictIdleStores();
       }
     };
 

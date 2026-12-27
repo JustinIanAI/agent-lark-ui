@@ -15,9 +15,16 @@ import {
 import { scrubConfiguredSecrets } from '../../secret-scrub.mjs';
 import { McpPathContainmentError } from '../path-containment.mjs';
 import { invalidToolArguments } from '../validator.mjs';
-import { createWaitBroker } from '../wait-broker.mjs';
+import { DEFAULT_MAX_RETAINED_STORES, createWaitBroker } from '../wait-broker.mjs';
 
 export const DEFAULT_MAX_CONCURRENT_WAITERS = 128;
+
+function resolveMaxRetainedStores(serverOptions) {
+  if (Number.isInteger(serverOptions?.maxRetainedStores) && serverOptions.maxRetainedStores > 0) {
+    return serverOptions.maxRetainedStores;
+  }
+  return DEFAULT_MAX_RETAINED_STORES;
+}
 
 function resolveMaxConcurrentWaiters(serverOptions, env) {
   if (Number.isInteger(serverOptions?.maxConcurrentWaiters) && serverOptions.maxConcurrentWaiters > 0) {
@@ -42,7 +49,10 @@ export function createWaitHandler(ctx) {
   const waitBroker =
     serverOptions?.waitBroker && typeof serverOptions.waitBroker.acquire === 'function'
       ? serverOptions.waitBroker
-      : createWaitBroker({ retainStores: true });
+      : createWaitBroker({
+          retainStores: true,
+          maxRetainedStores: resolveMaxRetainedStores(serverOptions),
+        });
   const maxConcurrentWaiters = resolveMaxConcurrentWaiters(serverOptions, env);
   let activeWaiters = 0;
 

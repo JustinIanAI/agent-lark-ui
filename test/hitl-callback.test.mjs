@@ -1300,3 +1300,134 @@ test('safePatch records expected_revision in card_patch outbox payload without c
   assert.equal(patchEntries[0].payload.expected_revision, store.getRevisionState(request.request_id).revision);
   assert.equal(patchEntries[0].payload.expected_revision, 3);
 });
+
+test('active processing lease past expires_at survives second click and commits resolved on webhook 200', async (t) => {
+  let currentNow = '2026-12-15T14:34:30.000Z';
+  const gate = deferred();
+  const forwarded = [];
+  const patched = [];
+  const { handler, store } = setup(t, {
+    requestOverrides: { expires_at: '2026-12-15T14:35:00.000Z' },
+    processingLeaseMs: 120_000,
+    now: () => currentNow,
+    forwardImpl: async (payload) => {
+      forwarded.push(payload);
+      return gate.promise;
+    },
+    patchImpl: async (args) => {
+      patched.push(args);
+    },
+  });
+
+  // Click 1 arrives before expires_at and holds an active processing lease while webhook is in flight.
+  const first = await handler(cardActionEvent({ choiceId: 'plan_b', eventId: 'evt_race_1' }));
+  assertStrictFeishuResponse(first);
+  assert.equal(first.toast.type, 'info');
+  assert.match(first.toast.content, /正在同步至 Agent/);
+  assert.equal(forwarded.length, 1);
+  assert.equal(store.get('req_choice_1').status, 'processing');
+
+  // Advance clock past expires_at (14:35:00Z), still within lease_expires_at (14:36:30Z).
+  currentNow = '2026-12-15T14:35:30.000Z';
+  const second = await handler(cardActionEvent({ choiceId: 'plan_a', eventId: 'evt_race_2' }));
+  assertStrictFeishuResponse(second);
+  assert.equal(second.toast.type, 'info');
+  assert.equal(second.toast.content, '⏳ 正在处理中，请勿重复点击');
+  assert.equal(hasInteractive(second.card.data), false);
+  assert.match(JSON.stringify(second.card.data), /⏳ 已提交：方案 B/);
+  assert.equal(forwarded.length, 1);
+  assert.equal(store.get('req_choice_1').status, 'processing');
+  assert.equal(store.get('req_choice_1').processing.choice_id, 'plan_b');
+
+  // Webhook completes with HTTP 200; commitResolved succeeds and patches card as resolved.
+  gate.resolve({ ok: true });
+  await handler.waitForIdle();
+
+  const finalRecord = store.get('req_choice_1');
+  assert.equal(finalRecord.status, 'resolved');
+  assert.equal(finalRecord.resolution.choice_id, 'plan_b');
+  assert.equal(finalRecord.processing, null);
+  assert.equal(forwarded.length, 1);
+  assert.equal(patched.length, 1);
+  assert.match(JSON.stringify(patched[0].card), /已决策/);
+  assert.equal(JSON.stringify(patched[0].card).includes('已失效'), false);
+});
+
+test('stale processing lease past both expires_at and lease_expires_at expires cleanly with processing null', async (t) => {
+  let currentNow = '2026-12-15T14:34:30.000Z';
+  const forwarded = [];
+  const { handler, store } = setup(t, {
+    requestOverrides: { expires_at: '2026-12-15T14:35:00.000Z' },
+    processingLeaseMs: 60_000,
+    now: () => currentNow,
+    forwardImpl: async (payload) => {
+      forwarded.push(payload);
+      return { ok: true };
+    },
+  });
+
+  // Simulate a crashed worker holding a processing lease that started at 14:34:30Z (lease_expires_at = 14:35:30Z).
+  const begun = store.beginProcessing(
+    'req_choice_1',
+    {
+      operator_id: 'ou_owner',
+      event_id: 'evt_crashed',
+      choice_id: 'plan_b',
+      choice_label: '方案 B',
+      started_at: '2026-12-15T14:34:30.000Z',
+    },
+    '2026-12-15T14:34:30.000Z',
+  );
+  assert.equal(begun.ok, true);
+
+  // Advance clock past both expires_at (14:35:00Z) and lease_expires_at (14:35:30Z).
+  currentNow = '2026-12-15T14:36:00.000Z';
+  const response = await handler(cardActionEvent({ choiceId: 'plan_a', eventId: 'evt_after_stale' }));
+  await handler.waitForIdle();
+
+  assertStrictFeishuResponse(response);
+  assert.equal(response.toast.type, 'warning');
+  assert.equal(response.toast.content, '该决策已处理或已失效');
+  assert.match(JSON.stringify(response.card.data), /已失效/);
+  assert.equal(forwarded.length, 0);
+
+  const finalRecord = store.get('req_choice_1');
+  assert.equal(finalRecord.status, 'expired');
+  assert.equal(finalRecord.processing, null);
+});
+
+test('concurrent click-vs-expiry race where markExpired refuses with processing returns processingResponse', async (t) => {
+  const { handler, store } = setup(t, {
+    requestOverrides: { expires_at: '2026-12-15T14:35:00.000Z' },
+    processingLeaseMs: 120_000,
+    now: () => '2026-12-15T14:35:30.000Z',
+  });
+
+  const originalMarkExpired = store.markExpired.bind(store);
+  store.markExpired = (...args) => {
+    // Simulate a concurrent worker winning beginProcessing just before expires_at.
+    const begun = store.beginProcessing(
+      'req_choice_1',
+      {
+        operator_id: 'ou_owner',
+        event_id: 'evt_winner',
+        choice_id: 'plan_b',
+        choice_label: '方案 B',
+        started_at: '2026-12-15T14:34:50.000Z',
+      },
+      '2026-12-15T14:34:50.000Z',
+    );
+    assert.equal(begun.ok, true);
+    return originalMarkExpired(...args);
+  };
+
+  const response = await handler(cardActionEvent({ choiceId: 'plan_a', eventId: 'evt_late_expiry' }));
+  await handler.waitForIdle();
+
+  assertStrictFeishuResponse(response);
+  assert.equal(response.toast.type, 'info');
+  assert.equal(response.toast.content, '⏳ 正在处理中，请勿重复点击');
+  assert.equal(hasInteractive(response.card.data), false);
+  assert.match(JSON.stringify(response.card.data), /⏳ 已提交：方案 B/);
+  assert.equal(store.get('req_choice_1').status, 'processing');
+});

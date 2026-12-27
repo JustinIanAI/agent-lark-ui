@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
+import { ChannelAdapterError } from '../src/channels/contract.mjs';
+import { resolveFeishuClient } from '../src/channels/feishu-runtime.mjs';
 import {
   UsageError,
   argFlagName,
@@ -9,13 +14,16 @@ import {
   collectConfigSecrets,
   consumeEnvFileFlag,
   createInboxClock,
+  createLiveFeishuContext,
   loadCliConfig,
   oneLine,
   parseCliFlags,
   parseDoneEmojiFlag,
+  parseStrictCliFlags,
   parseValueToken,
   parseWrapperMetaFlags,
   prescanEnvFileArg,
+  readJsonInput,
   resolveAckSleep,
   resolveAndValidateTarget,
   scrubSecrets,
@@ -642,4 +650,229 @@ test('resolveAckSleep prefers io.sleep, falls back to io.waitSleep, else returns
   assert.equal(resolveAckSleep({ waitSleep: sleepB }), sleepB);
   assert.equal(resolveAckSleep({}), undefined);
   assert.equal(resolveAckSleep(undefined), undefined);
+});
+
+test('parseStrictCliFlags parses boolean, inline, and space-separated flags and rejects invalid/duplicate input', () => {
+  const config = {
+    defaults: {
+      envFile: undefined,
+      client: undefined,
+      force: false,
+      help: false,
+    },
+    booleanFlags: {
+      '--force': 'force',
+      '--help': 'help',
+      '-h': 'help',
+    },
+    valueFlags: new Map([
+      ['--env-file', 'envFile'],
+      ['--client', 'client'],
+    ]),
+  };
+
+  assert.deepEqual(parseStrictCliFlags(['--client=codex', '--env-file', '/tmp/a.env', '--force', '-h'], config), {
+    options: {
+      envFile: '/tmp/a.env',
+      client: 'codex',
+      force: true,
+      help: true,
+    },
+  });
+
+  // Plain object valueFlags works too
+  assert.deepEqual(
+    parseStrictCliFlags(['--client', 'claude'], {
+      ...config,
+      valueFlags: { '--client': 'client', '--env-file': 'envFile' },
+    }),
+    {
+      options: {
+        envFile: undefined,
+        client: 'claude',
+        force: false,
+        help: false,
+      },
+    },
+  );
+
+  // Unknown flags (inline, long, short, and boolean flag given inline value)
+  assert.deepEqual(parseStrictCliFlags(['--nope'], config), { error: 'unknown option: --nope' });
+  assert.deepEqual(parseStrictCliFlags(['-x'], config), { error: 'unknown option: -x' });
+  assert.deepEqual(parseStrictCliFlags(['--nope=1'], config), { error: 'unknown option: --nope' });
+  assert.deepEqual(parseStrictCliFlags(['--force=true'], config), { error: 'unknown option: --force' });
+
+  // Missing, empty, or flag-like values
+  assert.deepEqual(parseStrictCliFlags(['--client='], config), { error: '--client requires a value' });
+  assert.deepEqual(parseStrictCliFlags(['--client'], config), { error: '--client requires a value' });
+  assert.deepEqual(parseStrictCliFlags(['--client', ''], config), { error: '--client requires a value' });
+  assert.deepEqual(parseStrictCliFlags(['--client', '--force'], config), { error: '--client requires a value' });
+
+  // Duplicate value flags (both space and inline forms)
+  assert.deepEqual(parseStrictCliFlags(['--client', 'codex', '--client', 'claude'], config), {
+    error: 'duplicate --client',
+  });
+  assert.deepEqual(parseStrictCliFlags(['--client=codex', '--client=claude'], config), {
+    error: 'duplicate --client',
+  });
+
+  // Unexpected positional argument
+  assert.deepEqual(parseStrictCliFlags(['extra-arg'], config), { error: 'unexpected argument: extra-arg' });
+});
+
+test('readJsonInput reads files and stdin and formats parameterized UsageError messages', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-json-input-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const validFile = path.join(dir, 'valid.json');
+  fs.writeFileSync(validFile, JSON.stringify({ hello: 'world' }), 'utf8');
+  const invalidFile = path.join(dir, 'invalid.json');
+  fs.writeFileSync(invalidFile, '{not valid json', 'utf8');
+
+  // File read
+  assert.deepEqual(await readJsonInput(validFile, { flag: '--request', label: 'request' }), { hello: 'world' });
+
+  // Stdin read
+  let encodingSet = '';
+  const fakeStdin = {
+    setEncoding(enc) {
+      encodingSet = enc;
+    },
+    async *[Symbol.asyncIterator]() {
+      yield '{"ok":';
+      yield 'true}';
+    },
+  };
+  assert.deepEqual(await readJsonInput('-', { stdin: fakeStdin, flag: '--table', label: 'table' }), { ok: true });
+  assert.equal(encodingSet, 'utf8');
+
+  // Unavailable stdin
+  await assert.rejects(
+    () => readJsonInput('-', { stdin: {}, flag: '--table', label: 'table' }),
+    (err) => err instanceof UsageError && err.message === 'Cannot read table: stdin is not available for --table -.',
+  );
+
+  // ENOENT
+  const missingFile = path.join(dir, 'missing.json');
+  await assert.rejects(
+    () => readJsonInput(missingFile, { flag: '--request', label: 'request' }),
+    (err) => err instanceof UsageError && err.message === `Request file not found: ${missingFile}`,
+  );
+
+  // Non-ENOENT read error (reading a directory)
+  await assert.rejects(
+    () => readJsonInput(dir, { flag: '--table', label: 'table' }),
+    (err) => err instanceof UsageError && err.message.startsWith('Cannot read table: '),
+  );
+
+  // Invalid JSON
+  await assert.rejects(
+    () => readJsonInput(invalidFile, { flag: '--table', label: 'table' }),
+    (err) => err instanceof UsageError && err.message.startsWith('Table file is not valid JSON: '),
+  );
+});
+
+test('createLiveFeishuContext handles config errors, redacts secrets on stderr logger, and resolves clients lazily', async () => {
+  // Missing config -> exit 2 with prefixed error
+  const errLines = [];
+  const failed = createLiveFeishuContext(
+    {
+      env: {},
+      existsSync: () => false,
+    },
+    {
+      programName: 'agent-lark-table',
+      stderrWrite: (line) => errLines.push(line),
+    },
+  );
+  assert.equal(failed.ok, false);
+  if (!failed.ok) assert.equal(failed.exitCode, 2);
+  assert.equal(errLines.length, 1);
+  assert.match(errLines[0], /^agent-lark-table: /);
+
+  // Valid config -> redacted logger + lazy client creation via io.sdk
+  const logLines = [];
+  let sdkConstructed = 0;
+  const fakeSdk = {
+    Domain: { Feishu: 'https://open.feishu.cn', Lark: 'https://open.larksuite.com' },
+    LoggerLevel: { warn: 2 },
+    Client: class FakeClient {
+      constructor(opts) {
+        sdkConstructed += 1;
+        this.opts = opts;
+      }
+    },
+  };
+  const live = createLiveFeishuContext(
+    {
+      env: {
+        LARK_APP_ID: 'cli_test_app',
+        LARK_APP_SECRET: 'secret_test',
+      },
+      existsSync: () => false,
+      sdk: fakeSdk,
+    },
+    {
+      programName: 'agent-lark-reply',
+      stderrWrite: (line) => logLines.push(line),
+    },
+  );
+  assert.equal(live.ok, true);
+  if (!live.ok) return;
+
+  // Lazy: SDK client is not constructed until resolveClient() is invoked
+  assert.equal(sdkConstructed, 0);
+
+  live.logger.warn('leak check secret_test');
+  assert.ok(logLines.some((line) => line.includes('[REDACTED]') && !line.includes('secret_test')));
+
+  const client = await live.resolveClient();
+  assert.equal(sdkConstructed, 1);
+  assert.equal(client.opts.appId, 'cli_test_app');
+
+  // Injected io.client bypasses SDK construction
+  const injectedClient = { marker: 'direct' };
+  const direct = createLiveFeishuContext(
+    {
+      env: {
+        LARK_APP_ID: 'cli_test_app',
+        LARK_APP_SECRET: 'secret_test',
+      },
+      existsSync: () => false,
+      client: injectedClient,
+    },
+    {
+      programName: 'agent-lark-image',
+      stderrWrite: () => {},
+    },
+  );
+  assert.equal(direct.ok, true);
+  if (direct.ok) {
+    assert.equal(await direct.resolveClient(), injectedClient);
+  }
+});
+
+test('resolveFeishuClient returns injected client, constructs from sdk+config, and rejects missing config', async () => {
+  const injected = { id: 'client-1' };
+  assert.equal(await resolveFeishuClient({ client: injected }), injected);
+
+  await assert.rejects(
+    () => resolveFeishuClient({}),
+    (err) => err instanceof ChannelAdapterError && err.message.includes('Feishu client requires'),
+  );
+
+  const sdk = {
+    Domain: { Feishu: 'https://open.feishu.cn', Lark: 'https://open.larksuite.com' },
+    LoggerLevel: { warn: 2 },
+    Client: class FakeClient {
+      constructor(opts) {
+        this.opts = opts;
+      }
+    },
+  };
+  const built = await resolveFeishuClient({
+    sdk,
+    config: { appId: 'cli_a', appSecret: 'sec_b', feishuDomain: 'feishu' },
+  });
+  assert.equal(built.opts.appId, 'cli_a');
 });

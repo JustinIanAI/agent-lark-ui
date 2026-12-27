@@ -45,6 +45,13 @@ export async function runBridgeCli(argv = [], io = {}) {
   const cwd = io.cwd ?? process.cwd();
   const signalTarget = io.signalTarget ?? process;
   const schedule = io.setTimeout ?? setTimeout;
+  const cancelTimer = io.clearTimeout ?? clearTimeout;
+  const shutdownTimeoutMs =
+    io.shutdownTimeoutMs !== undefined &&
+    Number.isFinite(Number(io.shutdownTimeoutMs)) &&
+    Number(io.shutdownTimeoutMs) >= 0
+      ? Number(io.shutdownTimeoutMs)
+      : 5_000;
   const exit = io.exit ?? ((code) => process.exit(code));
   const loadConfigFn = io.loadConfig ?? loadConfig;
   const createLoggerFn = io.createLogger ?? createLogger;
@@ -111,18 +118,119 @@ export async function runBridgeCli(argv = [], io = {}) {
     return 1;
   }
 
-  let shuttingDown = false;
-  const shutdown = (signal) => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    logger.info(`Received ${signal}; closing Feishu WebSocket`);
+  const safeClearTimer = (timer) => {
+    if (timer === null || timer === undefined) return;
     try {
-      bridge.wsClient.close();
+      cancelTimer(timer);
+    } catch {
+      // Ignore injected test timer handles that cannot be cleared.
+    }
+  };
+
+  let advisory = null;
+  let shutdownTimer = null;
+  let shuttingDown = false;
+  let exited = false;
+
+  const finishExit = (code) => {
+    if (exited) return;
+    exited = true;
+    safeClearTimer(shutdownTimer);
+    shutdownTimer = null;
+    exit(code);
+  };
+
+  const runBoundedShutdown = (drainPromise) => {
+    shutdownTimer = schedule(() => {
+      shutdownTimer = null;
+      logger.warn('Feishu bridge CLI shutdown timed out; forcing exit', {
+        timeout_ms: shutdownTimeoutMs,
+      });
+      finishExit(0);
+    }, shutdownTimeoutMs);
+
+    drainPromise
+      .catch((error) => {
+        logger.warn('Error during Feishu bridge shutdown', { error: redactError(error) });
+      })
+      .finally(() => {
+        finishExit(0);
+      });
+  };
+
+  const shutdown = (signal) => {
+    if (shuttingDown) {
+      logger.warn(`Received second ${signal}; forcing immediate exit`);
+      finishExit(signal === 'SIGINT' ? 130 : 143);
+      return;
+    }
+    shuttingDown = true;
+    safeClearTimer(advisory);
+    advisory = null;
+    logger.info(`Received ${signal}; shutting down Feishu bridge`);
+
+    if (typeof bridge.shutdown === 'function') {
+      try {
+        const result = bridge.shutdown({ timeoutMs: shutdownTimeoutMs });
+        if (result && typeof result.then === 'function') {
+          runBoundedShutdown(result);
+        } else {
+          finishExit(0);
+        }
+      } catch (error) {
+        logger.warn('Error during Feishu bridge shutdown', { error: redactError(error) });
+        finishExit(0);
+      }
+      return;
+    }
+
+    if (typeof bridge.stopBackgroundTimers === 'function') {
+      try {
+        bridge.stopBackgroundTimers();
+      } catch (error) {
+        logger.warn('Error while stopping bridge background timers', { error: redactError(error) });
+      }
+    }
+    try {
+      bridge.wsClient?.close?.();
     } catch (error) {
       logger.warn('Error while closing Feishu WebSocket', { error: redactError(error) });
     }
-    const timer = schedule(() => exit(0), 100);
-    if (timer && typeof timer.unref === 'function') timer.unref();
+
+    const activeHooks = [
+      { name: 'cardActionHandler.waitForIdle', fn: bridge.cardActionHandler?.waitForIdle },
+      { name: 'handler.flush', fn: bridge.handler?.flush },
+      { name: 'outboxScheduler.waitForIdle', fn: bridge.outboxScheduler?.waitForIdle },
+    ].filter((hook) => typeof hook.fn === 'function');
+    const hasAuditWait = typeof bridge.auditLog?.waitForIdle === 'function';
+
+    if (activeHooks.length === 0 && !hasAuditWait) {
+      finishExit(0);
+      return;
+    }
+
+    const fallbackDrain = (async () => {
+      if (activeHooks.length > 0) {
+        await Promise.allSettled(
+          activeHooks.map(async ({ name, fn }) => {
+            try {
+              await fn();
+            } catch (error) {
+              logger.warn(`Error while draining ${name} during bridge shutdown`, { error: redactError(error) });
+            }
+          }),
+        );
+      }
+      if (hasAuditWait) {
+        try {
+          await bridge.auditLog.waitForIdle();
+        } catch (error) {
+          logger.warn('Error while flushing audit log during bridge shutdown', { error: redactError(error) });
+        }
+      }
+    })();
+
+    runBoundedShutdown(fallbackDrain);
   };
 
   signalTarget.on('SIGINT', () => shutdown('SIGINT'));
@@ -139,7 +247,7 @@ export async function runBridgeCli(argv = [], io = {}) {
 
   // If the SDK silently declined to connect (for example a malformed app id),
   // surface it instead of looking healthy forever.
-  const advisory = schedule(() => {
+  advisory = schedule(() => {
     try {
       const status = bridge.wsClient.getConnectionStatus?.();
       if (!status) return;

@@ -553,6 +553,37 @@ test('uploadImage rejects invalid image_type and malformed SDK responses', async
   );
 });
 
+test('uploadImage enforces canonical image_key format (single dot, no "..", max 256 chars)', async (t) => {
+  const file = writeTempImage(t, 'canonical.png', Buffer.concat([PNG_HEADER, Buffer.from('x')]));
+
+  const singleDotKey = 'img_v2.dot_1';
+  const singleDotClient = makeUploadClient(() => ({ image_key: singleDotKey }));
+  const singleDotResult = await uploadImage({ client: singleDotClient.client, filePath: file });
+  assert.equal(singleDotResult.ok, true);
+  assert.equal(singleDotResult.image_key, singleDotKey);
+
+  const maxLenKey = `img_${'a'.repeat(252)}`;
+  assert.equal(maxLenKey.length, 256);
+  const maxLenClient = makeUploadClient(() => ({ image_key: maxLenKey }));
+  const maxLenResult = await uploadImage({ client: maxLenClient.client, filePath: file });
+  assert.equal(maxLenResult.ok, true);
+  assert.equal(maxLenResult.image_key, maxLenKey);
+
+  const doubleDotClient = makeUploadClient(() => ({ image_key: 'img_a..b' }));
+  await assert.rejects(
+    () => uploadImage({ client: doubleDotClient.client, filePath: file }),
+    /** @type {(error: any) => any} */ ((error) => error instanceof MediaError && error.code === 'INVALID_IMAGE_KEY'),
+  );
+
+  const overLenKey = `img_${'a'.repeat(253)}`;
+  assert.equal(overLenKey.length, 257);
+  const overLenClient = makeUploadClient(() => ({ image_key: overLenKey }));
+  await assert.rejects(
+    () => uploadImage({ client: overLenClient.client, filePath: file }),
+    /** @type {(error: any) => any} */ ((error) => error instanceof MediaError && error.code === 'INVALID_IMAGE_KEY'),
+  );
+});
+
 test('inspectImageFile reports size and sniffed extension without uploading', (t) => {
   const file = writeTempImage(t, 'pic.png', Buffer.concat([PNG_HEADER, Buffer.from('data')]));
   const info = inspectImageFile(file);

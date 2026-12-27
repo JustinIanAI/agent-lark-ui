@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { parseStrictCliFlags } from './cli-helpers.mjs';
 import {
   SetupError,
   applyConfigWrite,
@@ -55,6 +56,15 @@ function exitCodeFor(code) {
 
 // ── Argument parsing ───────────────────────────────────────────────────────
 
+const SETUP_BOOLEAN_FLAGS = {
+  '--help': 'help',
+  '-h': 'help',
+  '--install-skill': 'installSkill',
+  '--dry-run': 'dryRun',
+  '--force': 'force',
+  '--json': 'json',
+};
+
 const VALUE_FLAGS = new Map([
   ['--client', 'client'],
   ['--env-file', 'envFile'],
@@ -64,72 +74,26 @@ const VALUE_FLAGS = new Map([
 ]);
 
 function parseSetupArgs(argv) {
-  const options = {
-    client: undefined,
-    envFile: undefined,
-    command: undefined,
-    out: undefined,
-    skillDir: undefined,
-    installSkill: false,
-    dryRun: false,
-    force: false,
-    json: false,
-    help: false,
-  };
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
-    if (arg === '--help' || arg === '-h') {
-      options.help = true;
-      continue;
-    }
-    if (arg === '--install-skill') {
-      options.installSkill = true;
-      continue;
-    }
-    if (arg === '--dry-run') {
-      options.dryRun = true;
-      continue;
-    }
-    if (arg === '--force') {
-      options.force = true;
-      continue;
-    }
-    if (arg === '--json') {
-      options.json = true;
-      continue;
-    }
-
-    let flag = null;
-    let value;
-    if (arg.startsWith('--') && arg.includes('=')) {
-      const eq = arg.indexOf('=');
-      flag = arg.slice(0, eq);
-      value = arg.slice(eq + 1);
-      if (!VALUE_FLAGS.has(flag)) {
-        throw new SetupError('USAGE_ERROR', `unknown option: ${flag}`);
-      }
-      if (value === '') {
-        throw new SetupError('USAGE_ERROR', `${flag} requires a value`);
-      }
-    } else if (VALUE_FLAGS.has(arg)) {
-      flag = arg;
-      value = argv[index + 1];
-      if (value === undefined || value === '' || value.startsWith('--')) {
-        throw new SetupError('USAGE_ERROR', `${flag} requires a value`);
-      }
-      index += 1;
-    } else if (arg.startsWith('-')) {
-      throw new SetupError('USAGE_ERROR', `unknown option: ${arg}`);
-    } else {
-      throw new SetupError('USAGE_ERROR', `unexpected argument: ${arg}`);
-    }
-
-    const key = VALUE_FLAGS.get(flag);
-    if (options[key] !== undefined) {
-      throw new SetupError('USAGE_ERROR', `duplicate ${flag}`);
-    }
-    options[key] = value;
+  const parsed = parseStrictCliFlags(argv, {
+    defaults: {
+      client: undefined,
+      envFile: undefined,
+      command: undefined,
+      out: undefined,
+      skillDir: undefined,
+      installSkill: false,
+      dryRun: false,
+      force: false,
+      json: false,
+      help: false,
+    },
+    booleanFlags: SETUP_BOOLEAN_FLAGS,
+    valueFlags: VALUE_FLAGS,
+  });
+  if (parsed.error) {
+    throw new SetupError('USAGE_ERROR', parsed.error);
   }
+  const options = /** @type {NonNullable<typeof parsed.options>} */ (parsed.options);
   if (options.help) return options;
   if (options.client === undefined) {
     throw new SetupError('USAGE_ERROR', '--client is required (codex, claude or cursor)');

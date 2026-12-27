@@ -192,7 +192,10 @@ The server exposes fourteen MCP tools:
 `cancel_decision_card`, `mark_decision_applied`, `mark_decision_failed`,
 `get_decision_status`, `get_decision_metrics`, `wait_for_decision`
 (pure-local credential-free polling of the shared HITL store; poll interval
-`10..5000` ms, timeout default `30000` ms up to `600000` ms),
+`10..5000` ms, timeout default `30000` ms up to `600000` ms; concurrent
+waiters capped by `AGENT_LARK_MCP_MAX_CONCURRENT_WAITERS`, default `128`,
+returning `TOO_MANY_WAITERS` with `max_concurrent_waiters` and `active_waiters`
+when saturated),
 `peek_inbound_inbox` (read-only preview; optional `chat_id`, `limit` 1..500
 default 50), `claim_inbound_batch` (optional `chat_id`, `limit` 1..50 default
 1), and `ack_inbound_messages` (required `message_ids` 1..500, optional
@@ -269,9 +272,9 @@ default `true` when the inbox is enabled), and fresh follow-up batches in the
 same thread root carry additive `append_of` (`AGENT_LARK_INBOUND_APPEND_MERGE`,
 default `true`). Incoming `im.message.recalled_v1` events mark matching inbox
 records `recalled` (terminal, excluded from claim/peek/retry/sweep/GC-resurrect;
-`ackInboundMessages` and MCP `ack_inbound_messages` return a `recalled` bucket,
-never `acked`, while CLI `agent-lark-ui inbox ack` currently omits that bucket
-from its output); outbound
+`ackInboundMessages`, MCP `ack_inbound_messages`, and CLI
+`agent-lark-ui inbox ack` all return a `recalled` bucket (in both JSON and
+text output), never `acked`); outbound
 `agent-lark-ui recall` calls `im.message.delete` once and fails closed with
 sanitized `FEISHU_API_ERROR`. New `recalled` records are one-way compatible:
 do not share the inbox directory with a 1.0.0 reader or downgrade in place;

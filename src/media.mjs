@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { DEFAULT_MEDIA_STREAM_TIMEOUT_MS } from './internal/defaults.mjs';
+import { isValidImageKey } from './internal/utils.mjs';
 import { redactSensitiveText } from './security/redact.mjs';
 
 export { DEFAULT_MEDIA_STREAM_TIMEOUT_MS };
@@ -31,7 +32,6 @@ export const SUPPORTED_IMAGE_EXTENSIONS = Object.freeze(['png', 'jpg', 'gif', 'w
 
 const MAX_SEGMENT_LENGTH = 128;
 const SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
-const IMAGE_KEY_RE = /^img_[A-Za-z0-9_-]{1,255}$/;
 const MAX_FILENAME_BASE = 200;
 const HEADER_SNIFF_BYTES = 32;
 
@@ -767,7 +767,7 @@ export async function uploadImage({
   const payload =
     response.data && typeof response.data === 'object' && 'image_key' in response.data ? response.data : response;
   const imageKey = payload?.image_key;
-  if (typeof imageKey !== 'string' || !IMAGE_KEY_RE.test(imageKey)) {
+  if (!isValidImageKey(imageKey)) {
     throw new MediaError(`Feishu image.create returned an invalid image_key: ${JSON.stringify(imageKey)}`, {
       code: 'INVALID_IMAGE_KEY',
     });

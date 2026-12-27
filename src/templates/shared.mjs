@@ -61,6 +61,15 @@ export function errorEntry(field, code, why, hint) {
   return { field, code, why, hint };
 }
 
+export function readOwnData(object, key) {
+  const desc = Object.getOwnPropertyDescriptor(object, key);
+  if (!desc) return { present: false, value: undefined };
+  if (!Object.hasOwn(desc, 'value')) {
+    return { present: true, accessor: true, value: undefined };
+  }
+  return { present: true, accessor: false, value: desc.value };
+}
+
 export function contextSecrets(context) {
   if (context === null || typeof context !== 'object') return [];
   const desc = Object.getOwnPropertyDescriptor(context, 'secrets');

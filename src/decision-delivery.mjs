@@ -17,7 +17,7 @@ import {
   renderInvalidatedDecisionCard,
 } from './hitl-card.mjs';
 import { REQUEST_ID_RE, validateDecisionRequest } from './hitl-protocol.mjs';
-import { HitlRequestStore } from './hitl-store.mjs';
+import { HitlRequestStore, VALID_DECISION_LIFECYCLE_STATUSES } from './hitl-store.mjs';
 import { headerTemplateForIntent } from './im-capability.mjs';
 import { UsageError } from './internal/errors.mjs';
 import { scrubConfiguredSecrets as scrubSecrets } from './secret-scrub.mjs';
@@ -718,7 +718,8 @@ export function getDecisionStatus({
 
 /**
  * @param {object} params
- * @param {any} params.client Feishu SDK client
+ * @param {any} [params.client] Legacy Feishu SDK client
+ * @param {any} [params.channel] Optional ChannelAdapter (transport-only sendCard/patchCard + validators)
  * @param {any} params.request normalized DecisionRequest
  * @param {string} params.chatId
  * @param {string} [params.storePath]
@@ -746,7 +747,8 @@ export function getDecisionStatus({
  * @param {number} [params.supersededPatchConcurrency]
  */
 export async function sendDecisionRequest({
-  client,
+  client = null,
+  channel = null,
   request,
   chatId,
   storePath,
@@ -781,14 +783,21 @@ export async function sendDecisionRequest({
   storeFactory = null,
   supersededPatchConcurrency = DEFAULT_SUPERSEDED_PATCH_CONCURRENCY,
 }) {
+  const channelValidateApproverId =
+    typeof channel?.validateApproverId === 'function' ? channel.validateApproverId : undefined;
+  const cardRenderOptions = channelValidateApproverId ? { validateApproverId: channelValidateApproverId } : undefined;
+
   // S2-T5: orthogonal allowed_approvers attach — validate then attach onto
   // the request object before card rendering and persistence.
   let outboundRequest = request;
   if (allowedApprovers !== null && allowedApprovers !== undefined) {
-    const validation = validateDecisionRequest({
-      ...request,
-      allowed_approvers: allowedApprovers,
-    });
+    const validation = validateDecisionRequest(
+      {
+        ...request,
+        allowed_approvers: allowedApprovers,
+      },
+      cardRenderOptions,
+    );
     if (!validation.ok) {
       return {
         ok: false,
@@ -923,33 +932,74 @@ export async function sendDecisionRequest({
     allowedApprovers:
       allowedApprovers !== null && allowedApprovers !== undefined ? outboundRequest.allowed_approvers : null,
     intent,
+    validateApproverId: channelValidateApproverId,
   });
-  const response = await client.im.message.create({
-    params: { receive_id_type: 'chat_id' },
-    data: {
-      receive_id: chatId,
-      msg_type: 'interactive',
-      content: JSON.stringify(card),
-    },
-  });
-  if (!response || (typeof response.code === 'number' && response.code !== 0)) {
-    return {
-      ok: false,
-      error: {
-        code: 'FEISHU_API_ERROR',
-        message: `Feishu API rejected the card: code=${response?.code ?? 'unknown'} msg=${response?.msg ?? 'unknown'}`,
+  let messageId;
+  if (channel) {
+    if (typeof channel.sendCard !== 'function') {
+      return {
+        ok: false,
+        error: {
+          code: 'CHANNEL_SEND_UNAVAILABLE',
+          message: 'Channel sendCard is unavailable.',
+        },
+      };
+    }
+    const response = await channel.sendCard({ chatId, card });
+    if (!response || response.ok === false) {
+      return {
+        ok: false,
+        error: {
+          code: typeof response?.code === 'string' && response.code !== '' ? response.code : 'CHANNEL_API_ERROR',
+          message: scrubSecrets(
+            typeof response?.error === 'string' && response.error !== ''
+              ? response.error
+              : typeof response?.message === 'string' && response.message !== ''
+                ? response.message
+                : 'Channel rejected the card.',
+            secrets,
+          ),
+        },
+      };
+    }
+    messageId = response.message_id ?? response.data?.message_id;
+    if (typeof messageId !== 'string' || messageId === '') {
+      return {
+        ok: false,
+        error: {
+          code: 'NO_MESSAGE_ID',
+          message: 'Channel accepted the request but returned no message_id.',
+        },
+      };
+    }
+  } else {
+    const response = await client.im.message.create({
+      params: { receive_id_type: 'chat_id' },
+      data: {
+        receive_id: chatId,
+        msg_type: 'interactive',
+        content: JSON.stringify(card),
       },
-    };
-  }
-  const messageId = response?.data?.message_id;
-  if (typeof messageId !== 'string' || messageId === '') {
-    return {
-      ok: false,
-      error: {
-        code: 'NO_MESSAGE_ID',
-        message: 'Feishu accepted the request but returned no message_id.',
-      },
-    };
+    });
+    if (!response || (typeof response.code === 'number' && response.code !== 0)) {
+      return {
+        ok: false,
+        error: {
+          code: 'FEISHU_API_ERROR',
+          message: `Feishu API rejected the card: code=${response?.code ?? 'unknown'} msg=${response?.msg ?? 'unknown'}`,
+        },
+      };
+    }
+    messageId = response?.data?.message_id;
+    if (typeof messageId !== 'string' || messageId === '') {
+      return {
+        ok: false,
+        error: {
+          code: 'NO_MESSAGE_ID',
+          message: 'Feishu accepted the request but returned no message_id.',
+        },
+      };
+    }
   }
 
   const openStore = () => {
@@ -964,12 +1014,18 @@ export async function sendDecisionRequest({
     /** @type {{ ok: boolean; error?: string }} */
     let patchOutcome = { ok: false, error: 'Orphan patch failed.' };
     try {
-      const lockedCard = renderInvalidatedDecisionCard(outboundRequest, {
-        reason: '决策状态写入校验失败',
-        superseded_by: null,
-        at: now(),
-      });
-      patchOutcome = await patchDecisionCard(client, messageId, lockedCard);
+      const lockedCard = renderInvalidatedDecisionCard(
+        outboundRequest,
+        {
+          reason: '决策状态写入校验失败',
+          superseded_by: null,
+          at: now(),
+        },
+        cardRenderOptions,
+      );
+      patchOutcome = channel
+        ? await patchDecisionCardViaChannel(channel, messageId, lockedCard)
+        : await patchDecisionCard(client, messageId, lockedCard);
     } catch (error) {
       patchOutcome = {
         ok: false,
@@ -1014,6 +1070,20 @@ export async function sendDecisionRequest({
     const message = scrubSecrets(detail, secrets);
     return orphanFailure('STORE_PERSIST_FAILED', message);
   }
+  if (registered?.ok === false) {
+    const reason =
+      typeof registered.reason === 'string' && registered.reason.trim() !== '' ? registered.reason.trim() : undefined;
+    const detail =
+      typeof registered.error === 'string' && registered.error.trim() !== ''
+        ? registered.error
+        : typeof registered.message === 'string' && registered.message.trim() !== ''
+          ? registered.message
+          : reason
+            ? `Store rejected decision registration (${reason}).`
+            : 'Store rejected decision registration.';
+    const message = scrubSecrets(detail, secrets);
+    return orphanFailure('STORE_PERSIST_FAILED', message, reason);
+  }
 
   // Wave 3.5 (REQ-W35-016): post-write readback directly from disk.
   // HitlRequestStore.get() performs a fresh disk read with no in-memory record
@@ -1045,7 +1115,11 @@ export async function sendDecisionRequest({
   let readbackReason = null;
   if (!readbackStatus || readbackStatus.found !== true || !readbackRecord) {
     readbackReason = 'missing_record';
-  } else if (readbackStatus.status !== 'pending') {
+  } else if (
+    !VALID_DECISION_LIFECYCLE_STATUSES.has(readbackStatus.status) ||
+    !VALID_DECISION_LIFECYCLE_STATUSES.has(readbackRecord.status) ||
+    readbackStatus.status !== readbackRecord.status
+  ) {
     readbackReason = 'status_mismatch';
   } else if (readbackStatus.message_id !== messageId || readbackRecord.message_id !== messageId) {
     readbackReason = 'message_id_mismatch';
@@ -1070,7 +1144,7 @@ export async function sendDecisionRequest({
   const supersededPatchErrors = [];
   if (hasSubject) {
     const patchTasks = [];
-    for (const entry of registered.superseded ?? []) {
+    for (const entry of registered?.superseded ?? []) {
       supersededRequestIds.push(entry.request_id);
       if (!entry.message_id) continue;
       patchTasks.push(entry);
@@ -1098,12 +1172,18 @@ export async function sendDecisionRequest({
           const entry = patchTasks[taskIndex];
           let patchOutcome;
           try {
-            const supersededCard = renderInvalidatedDecisionCard(entry.request, {
-              reason: entry.record.invalidated_reason,
-              superseded_by: entry.record.superseded_by,
-              at: entry.record.invalidated_at,
-            });
-            patchOutcome = await patchDecisionCard(client, entry.message_id, supersededCard);
+            const supersededCard = renderInvalidatedDecisionCard(
+              entry.request,
+              {
+                reason: entry.record.invalidated_reason,
+                superseded_by: entry.record.superseded_by,
+                at: entry.record.invalidated_at,
+              },
+              cardRenderOptions,
+            );
+            patchOutcome = channel
+              ? await patchDecisionCardViaChannel(channel, entry.message_id, supersededCard)
+              : await patchDecisionCard(client, entry.message_id, supersededCard);
           } catch (error) {
             patchOutcome = {
               ok: false,
@@ -1126,6 +1206,22 @@ export async function sendDecisionRequest({
           supersededPatchErrors.push(slot);
         }
       }
+    }
+  }
+  if (
+    readbackRecord.status === 'invalidated' &&
+    typeof readbackRecord.superseded_by === 'string' &&
+    readbackRecord.superseded_by.trim() !== ''
+  ) {
+    try {
+      const selfSupersededCard = renderInvalidatedDecisionCard(outboundRequest, {
+        reason: readbackRecord.invalidated_reason ?? '对象版本已更新',
+        superseded_by: readbackRecord.superseded_by,
+        at: readbackRecord.invalidated_at ?? now(),
+      });
+      await patchDecisionCard(client, messageId, selfSupersededCard);
+    } catch {
+      // Best-effort patch for a concurrently superseded card; never fail delivery.
     }
   }
   const result = {

@@ -553,9 +553,22 @@ test('S1-T1: gc removes old acked records, keeps dead letters longer, reclaims t
 });
 
 test('S1-T1: injected now is used for every timestamp (zero wall-clock reads)', () => {
-  const src = fs.readFileSync(new URL('../src/inbound-inbox.mjs', import.meta.url), 'utf8');
-  assert.equal(/Date\.now\s*\(/.test(src), false, 'no Date.now() in the module');
-  assert.equal(/new Date\s*\(\s*\)/.test(src), false, 'no bare new Date() in the module');
+  const dirUrl = new URL('../src/inbound-inbox/', import.meta.url);
+  const files = [
+    new URL('../src/inbound-inbox.mjs', import.meta.url),
+    ...fs
+      .readdirSync(dirUrl)
+      .filter((name) => name.endsWith('.mjs'))
+      .sort()
+      .map((name) => new URL(name, dirUrl)),
+  ];
+  assert.ok(files.length > 1, 'expected split modules under src/inbound-inbox/');
+  for (const fileUrl of files) {
+    const src = fs.readFileSync(fileUrl, 'utf8');
+    const label = path.basename(fileUrl.pathname);
+    assert.equal(/Date\.now\s*\(/.test(src), false, `no Date.now() in ${label}`);
+    assert.equal(/new Date\s*\(\s*\)/.test(src), false, `no bare new Date() in ${label}`);
+  }
 });
 
 test('S1-T1: whole-envelope scrubbing — every string field scrubbed on disk (P1-5)', (t) => {

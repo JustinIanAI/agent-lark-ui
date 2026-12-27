@@ -42,6 +42,10 @@ test('real repository passes check:arch across src/, bin/, and scripts/ (126+ mo
   assert.equal(result.graph.get('src/reply-delivery.mjs')?.includes('src/cli-helpers.mjs'), false);
   assert.equal(result.graph.get('src/recall-delivery.mjs')?.includes('src/sdk.mjs'), false);
   assert.equal(SDK_DIRECT_IMPORT_ALLOWLIST.has('src/config.mjs'), false);
+  assert.equal(SDK_DIRECT_IMPORT_ALLOWLIST.has('src/cli-helpers.mjs'), false);
+  assert.equal(SDK_DIRECT_IMPORT_ALLOWLIST.has('src/image-send-cli.mjs'), false);
+  assert.equal(SDK_DIRECT_IMPORT_ALLOWLIST.has('src/table-send-cli.mjs'), false);
+  assert.equal(SDK_DIRECT_IMPORT_ALLOWLIST.has('src/reply-cli.mjs'), false);
 });
 
 test('shared default constants stay in sync across leaf defaults and re-exporters', async () => {
@@ -161,5 +165,109 @@ test('check:arch rejects synthetic protocol -> card-rendering inversion and igno
         err.includes('src/table-card.mjs [card-rendering]'),
     ),
     `Expected protocol -> card-rendering LAYER_VIOLATION, got: ${JSON.stringify(result.errors)}`,
+  );
+});
+
+test('check:arch enforces one-way layering for src/hitl-store/* and src/inbound-inbox/*', (t) => {
+  const rootDir = makeTempFixture(t, {
+    'src/hitl-store/policy.mjs': `import { store } from './storage.mjs';\nexport const p = store;\n`,
+    'src/hitl-store/storage.mjs': `import { leases } from './leases.mjs';\nexport const store = leases;\n`,
+    'src/hitl-store/leases.mjs': `export const leases = 1;\n`,
+    'src/templates/demo.mjs': `import { p } from '../hitl-store/policy.mjs';\nexport const t = p;\n`,
+    'src/security/demo.mjs': `import { p } from '../hitl-store/policy.mjs';\nexport const s = p;\n`,
+    'src/inbound-inbox/policy.mjs': `import { st } from './storage.mjs';\nexport const ip = st;\n`,
+    'src/inbound-inbox/storage.mjs': `import { b } from './batching.mjs';\nexport const st = b;\n`,
+    'src/inbound-inbox/batching.mjs': `export const b = 1;\n`,
+  });
+
+  assert.equal(classifyLayer('src/hitl-store/policy.mjs'), 'leaf');
+  assert.equal(classifyLayer('src/inbound-inbox/policy.mjs'), 'leaf');
+
+  const result = analyzeArchitecture({ rootDir });
+  assert.ok(
+    result.errors.some((err) =>
+      err.includes('FORBIDDEN_EDGE: src/hitl-store/policy.mjs -> src/hitl-store/storage.mjs'),
+    ),
+    `Expected hitl-store policy leaf violation, got: ${JSON.stringify(result.errors)}`,
+  );
+  assert.ok(
+    result.errors.some((err) =>
+      err.includes('FORBIDDEN_EDGE: src/hitl-store/storage.mjs -> src/hitl-store/leases.mjs'),
+    ),
+    `Expected hitl-store storage layering violation, got: ${JSON.stringify(result.errors)}`,
+  );
+  assert.ok(
+    result.errors.some((err) => err.includes('FORBIDDEN_EDGE: src/templates/demo.mjs -> src/hitl-store/policy.mjs')),
+    `Expected templates -> hitl-store/* violation, got: ${JSON.stringify(result.errors)}`,
+  );
+  assert.ok(
+    result.errors.some((err) => err.includes('FORBIDDEN_EDGE: src/security/demo.mjs -> src/hitl-store/policy.mjs')),
+    `Expected security -> hitl-store/* violation, got: ${JSON.stringify(result.errors)}`,
+  );
+  assert.ok(
+    result.errors.some((err) =>
+      err.includes('FORBIDDEN_EDGE: src/inbound-inbox/policy.mjs -> src/inbound-inbox/storage.mjs'),
+    ),
+    `Expected inbound-inbox policy leaf violation, got: ${JSON.stringify(result.errors)}`,
+  );
+  assert.ok(
+    result.errors.some((err) =>
+      err.includes('FORBIDDEN_EDGE: src/inbound-inbox/storage.mjs -> src/inbound-inbox/batching.mjs'),
+    ),
+    `Expected inbound-inbox storage layering violation, got: ${JSON.stringify(result.errors)}`,
+  );
+});
+
+test('check:arch permits src/card-primitives.mjs -> src/internal/* and blocks non-internal imports', (t) => {
+  const allowedRoot = makeTempFixture(t, {
+    'src/internal/utils.mjs': `export const isValidImageKey = () => true;\n`,
+    'src/card-primitives.mjs': `import { isValidImageKey } from './internal/utils.mjs';\nexport const ok = isValidImageKey;\n`,
+  });
+  const allowedResult = analyzeArchitecture({ rootDir: allowedRoot });
+  assert.deepEqual(allowedResult.errors, []);
+
+  const forbiddenRoot = makeTempFixture(t, {
+    'src/logger.mjs': `export const log = () => {};\n`,
+    'src/card-primitives.mjs': `import { log } from './logger.mjs';\nexport const run = log;\n`,
+  });
+  const forbiddenResult = analyzeArchitecture({ rootDir: forbiddenRoot });
+  assert.ok(
+    forbiddenResult.errors.some(
+      (err) => err.includes('FORBIDDEN_EDGE') && err.includes('src/card-primitives.mjs -> src/logger.mjs'),
+    ),
+    `Expected FORBIDDEN_EDGE for src/card-primitives.mjs -> src/logger.mjs, got: ${JSON.stringify(forbiddenResult.errors)}`,
+  );
+});
+
+test('check:arch enforces one-way boundaries and zero node:fs in pure src/reply/ modules and src/bridge/ leaves', (t) => {
+  const rootDir = makeTempFixture(t, {
+    'src/config.mjs': `export const x = 1;\n`,
+    'src/reply/markdown.mjs': `import fs from 'node:fs';\nimport { x } from '../config.mjs';\nexport const y = [fs, x];\n`,
+    'src/bridge/enrichment.mjs': `export const enrich = () => {};\n`,
+    'src/bridge/gating.mjs': `import { enrich } from './enrichment.mjs';\nexport const gate = enrich;\n`,
+  });
+
+  assert.equal(classifyLayer('src/reply/markdown.mjs'), 'card-rendering');
+  assert.equal(classifyLayer('src/reply/delivery.mjs'), 'delivery');
+  assert.equal(classifyLayer('src/bridge/gating.mjs'), 'delivery');
+  assert.equal(SDK_DIRECT_IMPORT_ALLOWLIST.has('src/bridge.mjs'), false);
+  assert.equal(SDK_DIRECT_IMPORT_ALLOWLIST.has('src/bridge/runtime.mjs'), true);
+
+  const result = analyzeArchitecture({ rootDir });
+  assert.ok(
+    result.errors.some((err) => err.includes('FORBIDDEN_BUILTIN') && err.includes('src/reply/markdown.mjs')),
+    `Expected FORBIDDEN_BUILTIN for node:fs in src/reply/markdown.mjs, got: ${JSON.stringify(result.errors)}`,
+  );
+  assert.ok(
+    result.errors.some(
+      (err) => err.includes('FORBIDDEN_EDGE') && err.includes('src/reply/markdown.mjs -> src/config.mjs'),
+    ),
+    `Expected FORBIDDEN_EDGE for src/reply/markdown.mjs -> src/config.mjs, got: ${JSON.stringify(result.errors)}`,
+  );
+  assert.ok(
+    result.errors.some(
+      (err) => err.includes('FORBIDDEN_EDGE') && err.includes('src/bridge/gating.mjs -> src/bridge/enrichment.mjs'),
+    ),
+    `Expected FORBIDDEN_EDGE for src/bridge/gating.mjs -> src/bridge/enrichment.mjs, got: ${JSON.stringify(result.errors)}`,
   );
 });

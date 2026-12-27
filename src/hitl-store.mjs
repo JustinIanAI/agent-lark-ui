@@ -50,6 +50,7 @@ export const COMPACTED_STATUS = 'compacted';
 export const DEFAULT_MAX_KNOWN_COMPACTED_HASHES = 10_000;
 
 const TERMINAL_STATUSES = new Set(['resolved', 'applied', 'failed', 'expired', 'invalidated', 'cancelled']);
+export const VALID_DECISION_LIFECYCLE_STATUSES = new Set(['pending', 'processing', ...TERMINAL_STATUSES]);
 const COMPACTION_STATUSES = new Set(['applied', 'failed', 'invalidated', 'cancelled', 'expired', 'resolved']);
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
@@ -967,6 +968,60 @@ export class HitlRequestStore {
     const raw = legacy.requests.get(requestId);
     if (!raw || typeof raw !== 'object') return null;
     return normalizeLegacyRecord(raw, requestId);
+  }
+
+  /**
+   * Pure-read revision inspection that distinguishes `compacted` tombstones
+   * from untracked `not_found` requests and exposes the monotonic envelope
+   * revision without performing any disk writes.
+   *
+   * @param {string} requestId
+   * @returns {{ found: boolean, compacted: boolean, revision: number, record: any }}
+   */
+  getRevisionState(requestId) {
+    if (typeof requestId !== 'string' || requestId === '') {
+      return { found: false, compacted: false, revision: 0, record: null };
+    }
+    if (!this.#filePath) {
+      const state = this.#readMemoryState(requestId);
+      return {
+        found: state.found,
+        compacted: state.compacted,
+        revision: state.revision,
+        record: state.found && !state.compacted ? normalizeRecord(state.record) : null,
+      };
+    }
+    const state = this.#readState(requestId);
+    if (state.compacted) {
+      return {
+        found: true,
+        compacted: true,
+        revision: state.revision,
+        record: null,
+      };
+    }
+    if (state.found) {
+      return {
+        found: true,
+        compacted: false,
+        revision: state.revision,
+        record: normalizeRecord(state.record),
+      };
+    }
+    const legacy = this.#legacyAbsent ? null : this.#readLegacyFile();
+    if (!legacy) {
+      return { found: false, compacted: false, revision: 0, record: null };
+    }
+    const raw = legacy.requests.get(requestId);
+    if (!raw || typeof raw !== 'object') {
+      return { found: false, compacted: false, revision: 0, record: null };
+    }
+    return {
+      found: true,
+      compacted: false,
+      revision: 0,
+      record: normalizeLegacyRecord(raw, requestId),
+    };
   }
 
   async getAsync(requestId) {
@@ -2336,9 +2391,19 @@ export class HitlRequestStore {
         }
         const terminal = terminalGuard('resolve', state.record);
         if (terminal) return { result: terminal };
+        if (state.record.status === 'processing' && !this.#isStaleInternal(state.record, opNow)) {
+          return {
+            result: {
+              ok: false,
+              reason: 'processing',
+              record: normalizeRecord(state.record),
+            },
+          };
+        }
         if (this.isExpired(state.record, opNow)) {
           const next = structuredClone(state.record);
           next.status = 'expired';
+          next.processing = null;
           next.expired_reason = 'expires_at passed before resolution';
           next.updated_at = nowIso(opNow);
           return {
@@ -2353,6 +2418,7 @@ export class HitlRequestStore {
         const next = structuredClone(state.record);
         next.status = 'resolved';
         next.resolution = resolution ?? null;
+        next.processing = null;
         next.updated_at = nowIso(opNow);
         return { nextRecord: next };
       }),
@@ -2521,9 +2587,19 @@ export class HitlRequestStore {
         }
         const terminal = terminalGuard('beginProcessing', state.record);
         if (terminal) return { result: terminal };
+        if (state.record.status === 'processing' && !this.#isStaleInternal(state.record, opNow)) {
+          return {
+            result: {
+              ok: false,
+              reason: 'already_processing',
+              record: normalizeRecord(state.record),
+            },
+          };
+        }
         if (state.record.status === 'expired' || this.isExpired(state.record, opNow)) {
           const next = structuredClone(state.record);
           next.status = 'expired';
+          next.processing = null;
           next.expired_reason = 'expires_at passed before processing';
           next.updated_at = nowIso(opNow);
           return {
@@ -2533,15 +2609,6 @@ export class HitlRequestStore {
               reason: 'expired',
               record: structuredClone(record),
             }),
-          };
-        }
-        if (state.record.status === 'processing' && !this.#isStaleInternal(state.record, opNow)) {
-          return {
-            result: {
-              ok: false,
-              reason: 'already_processing',
-              record: normalizeRecord(state.record),
-            },
           };
         }
         const startedAt = processing.started_at ? nowIso(processing.started_at) : nowIso(opNow);
@@ -2686,8 +2753,18 @@ export class HitlRequestStore {
         }
         const terminal = terminalGuard('markExpired', state.record);
         if (terminal) return { result: terminal };
+        if (state.record.status === 'processing' && !this.#isStaleInternal(state.record, opNow)) {
+          return {
+            result: {
+              ok: false,
+              reason: 'processing',
+              record: normalizeRecord(state.record),
+            },
+          };
+        }
         const next = structuredClone(state.record);
         next.status = 'expired';
+        next.processing = null;
         next.expired_reason = reason;
         next.updated_at = nowIso(opNow);
         return { nextRecord: next };

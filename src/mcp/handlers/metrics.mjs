@@ -4,8 +4,8 @@
 
 import path from 'node:path';
 
-import { computeDecisionMetrics, createAuditLog, reconcileFromStoreAsync } from '../../audit-metrics.mjs';
-import { resolveAuditPath, resolveOutboxPath } from '../../config.mjs';
+import { computeDecisionMetrics, reconcileFromStoreAsync } from '../../audit-metrics.mjs';
+import { resolveOutboxPath } from '../../config.mjs';
 import { scrubConfiguredSecrets } from '../../secret-scrub.mjs';
 import { invalidToolArguments } from '../validator.mjs';
 
@@ -16,6 +16,7 @@ export function createMetricsHandler(ctx) {
     serverOptions,
     clock,
     resolveStorePath,
+    resolveAuditStore,
     sanitizer: { activeSecrets },
   } = ctx;
 
@@ -69,22 +70,10 @@ export function createMetricsHandler(ctx) {
         return null;
       }
     };
-    const auditPath = resolveOptionalPath(
-      ['AGENT_LARK_AUDIT_PATH', 'FEISHU_AUDIT_PATH'],
-      configuredConfig?.auditPath,
-      resolveAuditPath,
-    );
     const secrets = activeSecrets();
-    const scrubber = (text) => scrubConfiguredSecrets(text, secrets);
     let auditLog = null;
     try {
-      auditLog = auditPath
-        ? createAuditLog({
-            filePath: auditPath,
-            scrubber,
-            now: clock,
-          })
-        : null;
+      auditLog = typeof resolveAuditStore === 'function' ? resolveAuditStore({ throwOnError: true }) : null;
     } catch {
       return {
         ok: false,

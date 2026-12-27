@@ -300,8 +300,23 @@ export function createCardActionHandler({
     }
   };
 
+  const readExpectedRevision = (requestId) => {
+    if (!requestId || typeof hitlStore?.getRevisionState !== 'function') return undefined;
+    try {
+      const revState = hitlStore.getRevisionState(requestId);
+      if (revState?.found && !revState.compacted && Number.isInteger(revState.revision) && revState.revision > 0) {
+        return revState.revision;
+      }
+    } catch {
+      // Best-effort revision capture; omit on read failure.
+    }
+    return undefined;
+  };
+
   const safePatch = async (messageId, card, requestId = null, targetState = 'resolved') => {
     if (typeof patchCard !== 'function' || !messageId) return;
+    const effectiveRequestId = requestId ?? card?.request_id ?? null;
+    const expectedRevision = readExpectedRevision(effectiveRequestId);
     try {
       await patchCard({ messageId, card });
     } catch (error) {
@@ -313,12 +328,19 @@ export function createCardActionHandler({
       // drain can retry it. Best-effort — never breaks the callback response.
       if (outboxStore && typeof outboxStore.enqueueUnique === 'function') {
         try {
+          const cardRevision = cardRevisionOf(card);
           outboxStore.enqueueUnique('card_patch', {
-            request_id: requestId ?? card?.request_id ?? null,
+            request_id: effectiveRequestId,
             message_id: messageId,
             target_state: targetState,
-            card_revision: cardRevisionOf(card),
-            payload: { messageId, card, targetState, cardRevision: cardRevisionOf(card) },
+            card_revision: cardRevision,
+            payload: {
+              messageId,
+              card,
+              targetState,
+              cardRevision,
+              ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
+            },
           });
         } catch (enqueueError) {
           logger?.warn?.('Failed to enqueue card_patch into outbox', {
@@ -739,15 +761,6 @@ export function createCardActionHandler({
         ),
       };
     }
-    if (record.status === 'expired' || hitlStore.isExpired(record, now())) {
-      let current = record;
-      if (record.status !== 'expired') {
-        const marked = hitlStore.markExpired(recordId, '该决策已超过有效期');
-        if (marked.record) current = marked.record;
-      }
-      auditTerminal(current, 'decision_expired', 'expired');
-      return expiredResponse(current, '该决策已处理或已失效', now());
-    }
     if (record.status === 'processing') {
       const checkNow = now();
       if (hitlStore.isProcessingStale(record, checkNow, processingLeaseMs)) {
@@ -759,6 +772,23 @@ export function createCardActionHandler({
     }
     if (record.status === 'processing') {
       return processingResponse(record.request, record.processing, '⏳ 正在处理中，请勿重复点击', targetLabel);
+    }
+    if (record.status === 'expired' || (record.status === 'pending' && hitlStore.isExpired(record, now()))) {
+      let current = record;
+      if (record.status !== 'expired') {
+        const marked = hitlStore.markExpired(recordId, '该决策已超过有效期', now());
+        if (marked.reason === 'processing' && marked.record) {
+          return processingResponse(
+            marked.record.request,
+            marked.record.processing,
+            '⏳ 正在处理中，请勿重复点击',
+            targetLabel,
+          );
+        }
+        if (marked.record) current = marked.record;
+      }
+      auditTerminal(current, 'decision_expired', 'expired');
+      return expiredResponse(current, '该决策已处理或已失效', now());
     }
     if (duplicate) {
       return toast('warning', '该操作正在处理中，请稍候');

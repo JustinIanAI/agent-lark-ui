@@ -9,10 +9,17 @@ import { MCP_TOOLS } from '../src/mcp/schemas.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ENV_EXAMPLE_PATH = path.join(REPO_ROOT, '.env.example');
-const CONFIG_SRC_PATH = path.join(REPO_ROOT, 'src', 'config.mjs');
-const REPLY_DELIVERY_SRC_PATH = path.join(REPO_ROOT, 'src', 'reply-delivery.mjs');
+const SRC_DIR = path.join(REPO_ROOT, 'src');
 const DECISION_SEND_CLI_ARGS_SRC_PATH = path.join(REPO_ROOT, 'src', 'decision-send-cli-args.mjs');
 const PROTOCOL_DOC_PATH = path.join(REPO_ROOT, 'docs', 'protocol.md');
+const CONTRACT_DOC_PATHS = [
+  'docs/protocol.md',
+  'docs/INTEGRATIONS.md',
+  'docs/QUICKSTART.md',
+  'docs/AGENT-ONBOARDING.md',
+  'skills/agent-lark-ui/SKILL.md',
+];
+const PROJECT_ENV_PREFIX_RE = /^(?:AGENT|FEISHU|LARK|ALLOWED|WEBHOOK|MEDIA|LOG)_[A-Z0-9_]+$/;
 
 /**
  * Extract all flag keys (`'--...'` or `'-...'`) from a named flag table object
@@ -30,48 +37,90 @@ function extractFlagTableKeys(source, constName) {
 }
 
 /**
- * Extract every environment variable key actively read in `src/config.mjs`
- * (via `raw('...')`, `getAny(['...'])`, `env.KEY`, or `values.KEY`).
+ * Recursively collect all `.mjs` source files under a directory.
+ *
+ * @param {string} dir
+ * @returns {string[]}
+ */
+function walkMjsFiles(dir) {
+  /** @type {string[]} */
+  const files = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...walkMjsFiles(fullPath));
+    } else if (entry.isFile() && entry.name.endsWith('.mjs')) {
+      files.push(fullPath);
+    }
+  }
+  return files.sort();
+}
+
+/**
+ * Extract every project-prefixed environment variable key actively read in a
+ * source module across `raw('...')`, `getAny(['...'])`,
+ * `env`/`fileVars`/`values`/`process.env` property or bracket accesses, and
+ * `*_ENV` constant declarations.
  *
  * @param {string} source
  * @returns {string[]}
  */
-function extractConfigEnvKeys(source) {
+function extractEnvKeysFromSource(source) {
   const keys = new Set();
-  const isEnvKey = (name) => /^(?:AGENT|FEISHU|LARK|ALLOWED|WEBHOOK|MEDIA|LOG)_[A-Z0-9_]+$/.test(name);
+  const addKey = (name) => {
+    if (PROJECT_ENV_PREFIX_RE.test(name)) keys.add(name);
+  };
 
   for (const match of source.matchAll(/\braw\(\s*['"]([A-Z0-9_]+)['"]\s*\)/g)) {
-    if (isEnvKey(match[1])) keys.add(match[1]);
+    addKey(match[1]);
   }
   for (const match of source.matchAll(/\bgetAny\(\s*\[([\s\S]*?)\]\s*\)/g)) {
     for (const literal of match[1].matchAll(/['"]([A-Z0-9_]+)['"]/g)) {
-      if (isEnvKey(literal[1])) keys.add(literal[1]);
+      addKey(literal[1]);
     }
   }
-  for (const match of source.matchAll(/\b(?:env|values)\s*\??\.\s*([A-Z][A-Z0-9_]+)\b/g)) {
-    if (isEnvKey(match[1])) keys.add(match[1]);
+  for (const match of source.matchAll(/\b(?:process\.env|env|fileVars|values)\s*\??\.\s*([A-Z][A-Z0-9_]+)\b/g)) {
+    addKey(match[1]);
+  }
+  for (const match of source.matchAll(
+    /\b(?:process\.env|env|fileVars|values)\s*(?:\?\.\s*)?\[\s*['"]([A-Z][A-Z0-9_]+)['"]\s*\]/g,
+  )) {
+    addKey(match[1]);
+  }
+  for (const match of source.matchAll(/\b(?:const|let|var)\s+[A-Z0-9_]+_ENV\s*=\s*['"]([A-Z0-9_]+)['"]/g)) {
+    addKey(match[1]);
   }
   return [...keys].sort();
 }
 
-test('parity: .env.example covers every active env variable parsed by src/config.mjs and src/reply-delivery.mjs', () => {
+test('parity: .env.example covers every active project env variable read across src/**/*.mjs', () => {
   const envExample = fs.readFileSync(ENV_EXAMPLE_PATH, 'utf8');
-  const configSrc = fs.readFileSync(CONFIG_SRC_PATH, 'utf8');
-  const replySrc = fs.readFileSync(REPLY_DELIVERY_SRC_PATH, 'utf8');
+  const sourceFiles = walkMjsFiles(SRC_DIR);
+  assert.ok(sourceFiles.length > 0, 'Expected at least one .mjs file under src/');
 
-  const configKeys = extractConfigEnvKeys(configSrc);
-  assert.ok(configKeys.length >= 40, `Expected at least 40 env keys from src/config.mjs, found ${configKeys.length}`);
-
-  const extraActiveKeys = [];
-  for (const match of replySrc.matchAll(/\b(?:env|fileVars)\s*\??\.\s*(AGENT_LARK_[A-Z0-9_]+)\b/g)) {
-    extraActiveKeys.push(match[1]);
+  const discovered = new Set();
+  for (const filePath of sourceFiles) {
+    const source = fs.readFileSync(filePath, 'utf8');
+    for (const key of extractEnvKeysFromSource(source)) {
+      discovered.add(key);
+    }
   }
-  assert.ok(
-    extraActiveKeys.includes('AGENT_LARK_DEFAULT_TITLE'),
-    'Expected AGENT_LARK_DEFAULT_TITLE in reply-delivery',
-  );
 
-  const allKeys = [...new Set([...configKeys, ...extraActiveKeys])].sort();
+  const allKeys = [...discovered].sort();
+  assert.ok(allKeys.length >= 45, `Expected at least 45 project env keys across src/**/*.mjs, found ${allKeys.length}`);
+
+  for (const expectedKey of [
+    'AGENT_LARK_DEFAULT_TITLE',
+    'AGENT_LARK_MCP_MAX_CONCURRENT_WAITERS',
+    'AGENT_LARK_TEMPLATES_DIR',
+    'AGENT_LARK_AUDIT_SALT',
+    'AGENT_WEBHOOK_TIMEOUT_MS',
+    'WEBHOOK_TIMEOUT_MS',
+    'AGENT_WEBHOOK_MAX_RETRIES',
+  ]) {
+    assert.ok(discovered.has(expectedKey), `Expected env scanner to discover ${expectedKey} in src/**/*.mjs`);
+  }
+
   const missing = allKeys.filter((key) => !new RegExp(`\\b${key}\\b`).test(envExample));
 
   assert.deepEqual(missing, [], `.env.example is missing active env variable(s): ${missing.join(', ')}`);
@@ -139,7 +188,24 @@ test('parity: MCP schemas and docs/protocol.md document runtime-root path contai
     protocolDoc,
     /\{ok,\s*acked,\s*already_acked,\s*received,\s*in_flight,\s*dead_letter,\s*recalled,\s*unknown,\s*errors\}/,
   );
-  assert.doesNotMatch(protocolDoc, /CLI `agent-lark-ui inbox ack` currently rebuilds a narrower/);
+
+  // None of the primary contract docs claim CLI inbox ack omits the recalled bucket.
+  const staleRecalledOmissionRe =
+    /\bCLI\b[^\n.;]*\binbox ack\b[\s\S]{0,80}\b(?:omits?|currently\s+rebuilds\s+a\s+narrower)\b/i;
+  for (const relPath of CONTRACT_DOC_PATHS) {
+    const content = fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
+    assert.doesNotMatch(
+      content,
+      staleRecalledOmissionRe,
+      `${relPath} must not claim CLI inbox ack omits the recalled bucket`,
+    );
+  }
+
+  // docs/protocol.md documents wait_for_decision concurrency cap and TOO_MANY_WAITERS fields.
+  assert.match(protocolDoc, /\bTOO_MANY_WAITERS\b/);
+  assert.match(protocolDoc, /\bmax_concurrent_waiters\b/);
+  assert.match(protocolDoc, /\bactive_waiters\b/);
+  assert.match(protocolDoc, /\bAGENT_LARK_MCP_MAX_CONCURRENT_WAITERS\b/);
 
   // docs/protocol.md documents full 6-step resolveEnvFilePath precedence.
   assert.match(

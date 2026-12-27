@@ -24,6 +24,7 @@ export function createLifecycleHandlers(ctx) {
   const {
     clock,
     resolveStorePath,
+    resolveAuditStore,
     resolveChannel,
     sanitizer: { activeSecrets },
   } = ctx;
@@ -94,6 +95,8 @@ export function createLifecycleHandlers(ctx) {
       };
     }
 
+    const auditStore = typeof resolveAuditStore === 'function' ? resolveAuditStore({ config }) : null;
+
     try {
       const result = await updateDecisionLifecycle({
         channel,
@@ -103,6 +106,7 @@ export function createLifecycleHandlers(ctx) {
         reason,
         dryRun: false,
         now: clock,
+        auditStore,
       });
       if (typeof result?.patch_error === 'string') {
         result.patch_error = scrubConfiguredSecrets(result.patch_error, secrets).split(/\r?\n/)[0];
@@ -199,6 +203,8 @@ export function createLifecycleHandlers(ctx) {
       };
     }
 
+    const auditStore = typeof resolveAuditStore === 'function' ? resolveAuditStore({ config }) : null;
+
     try {
       const result = await updateDecisionExecution({
         channel,
@@ -211,6 +217,7 @@ export function createLifecycleHandlers(ctx) {
         dryRun: false,
         now: clock,
         secrets,
+        auditStore,
       });
       if (typeof result?.patch_error === 'string') {
         result.patch_error = scrubConfiguredSecrets(result.patch_error, secrets).split(/\r?\n/)[0];

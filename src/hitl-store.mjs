@@ -969,6 +969,60 @@ export class HitlRequestStore {
     return normalizeLegacyRecord(raw, requestId);
   }
 
+  /**
+   * Pure-read revision inspection that distinguishes `compacted` tombstones
+   * from untracked `not_found` requests and exposes the monotonic envelope
+   * revision without performing any disk writes.
+   *
+   * @param {string} requestId
+   * @returns {{ found: boolean, compacted: boolean, revision: number, record: any }}
+   */
+  getRevisionState(requestId) {
+    if (typeof requestId !== 'string' || requestId === '') {
+      return { found: false, compacted: false, revision: 0, record: null };
+    }
+    if (!this.#filePath) {
+      const state = this.#readMemoryState(requestId);
+      return {
+        found: state.found,
+        compacted: state.compacted,
+        revision: state.revision,
+        record: state.found && !state.compacted ? normalizeRecord(state.record) : null,
+      };
+    }
+    const state = this.#readState(requestId);
+    if (state.compacted) {
+      return {
+        found: true,
+        compacted: true,
+        revision: state.revision,
+        record: null,
+      };
+    }
+    if (state.found) {
+      return {
+        found: true,
+        compacted: false,
+        revision: state.revision,
+        record: normalizeRecord(state.record),
+      };
+    }
+    const legacy = this.#legacyAbsent ? null : this.#readLegacyFile();
+    if (!legacy) {
+      return { found: false, compacted: false, revision: 0, record: null };
+    }
+    const raw = legacy.requests.get(requestId);
+    if (!raw || typeof raw !== 'object') {
+      return { found: false, compacted: false, revision: 0, record: null };
+    }
+    return {
+      found: true,
+      compacted: false,
+      revision: 0,
+      record: normalizeLegacyRecord(raw, requestId),
+    };
+  }
+
   async getAsync(requestId) {
     if (typeof requestId !== 'string' || requestId === '') return null;
     if (!this.#filePath) {

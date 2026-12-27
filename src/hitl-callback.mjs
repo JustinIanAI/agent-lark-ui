@@ -300,8 +300,23 @@ export function createCardActionHandler({
     }
   };
 
+  const readExpectedRevision = (requestId) => {
+    if (!requestId || typeof hitlStore?.getRevisionState !== 'function') return undefined;
+    try {
+      const revState = hitlStore.getRevisionState(requestId);
+      if (revState?.found && !revState.compacted && Number.isInteger(revState.revision) && revState.revision > 0) {
+        return revState.revision;
+      }
+    } catch {
+      // Best-effort revision capture; omit on read failure.
+    }
+    return undefined;
+  };
+
   const safePatch = async (messageId, card, requestId = null, targetState = 'resolved') => {
     if (typeof patchCard !== 'function' || !messageId) return;
+    const effectiveRequestId = requestId ?? card?.request_id ?? null;
+    const expectedRevision = readExpectedRevision(effectiveRequestId);
     try {
       await patchCard({ messageId, card });
     } catch (error) {
@@ -313,12 +328,19 @@ export function createCardActionHandler({
       // drain can retry it. Best-effort — never breaks the callback response.
       if (outboxStore && typeof outboxStore.enqueueUnique === 'function') {
         try {
+          const cardRevision = cardRevisionOf(card);
           outboxStore.enqueueUnique('card_patch', {
-            request_id: requestId ?? card?.request_id ?? null,
+            request_id: effectiveRequestId,
             message_id: messageId,
             target_state: targetState,
-            card_revision: cardRevisionOf(card),
-            payload: { messageId, card, targetState, cardRevision: cardRevisionOf(card) },
+            card_revision: cardRevision,
+            payload: {
+              messageId,
+              card,
+              targetState,
+              cardRevision,
+              ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
+            },
           });
         } catch (enqueueError) {
           logger?.warn?.('Failed to enqueue card_patch into outbox', {

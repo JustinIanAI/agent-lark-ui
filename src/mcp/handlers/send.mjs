@@ -72,8 +72,8 @@ function validateAckArguments(args) {
   return { ackMessageId: result.ackMessageId, ackLeaseId: result.ackLeaseId };
 }
 
-function validateAllowedApproversArg(rawAllowedApprovers) {
-  const result = validateAllowedApproversList(rawAllowedApprovers);
+function validateAllowedApproversArg(rawAllowedApprovers, options = {}) {
+  const result = validateAllowedApproversList(rawAllowedApprovers, options);
   if (result.ok) return null;
   return invalidToolArguments('send_decision_card', [
     {
@@ -200,6 +200,8 @@ export function createSendHandler(ctx) {
     resolveAllowedRuntimeRoot,
     resolveStorePath,
     resolveAuditStore,
+    peekChannel,
+    resolveActiveChannelId,
     resolveChannel,
     sanitizer: {
       activeSecrets,
@@ -253,7 +255,7 @@ export function createSendHandler(ctx) {
     message: sanitizeTemplateDiagnostic(message, activeSecrets()),
   });
 
-  const resolveLiveChatId = (argChatId) => {
+  const resolveLiveChatId = (argChatId, validateChatId = isValidChatId) => {
     let chatId = typeof argChatId === 'string' && argChatId !== '' ? argChatId : '';
     if (chatId === '') {
       let defaultChatId = '';
@@ -277,7 +279,7 @@ export function createSendHandler(ctx) {
           defaultChatId = '';
         }
       }
-      if (isValidChatId(defaultChatId)) chatId = defaultChatId;
+      if (validateChatId(defaultChatId)) chatId = defaultChatId;
     }
     return chatId;
   };
@@ -360,8 +362,24 @@ export function createSendHandler(ctx) {
     }
 
     const rawAllowedApprovers = args.allowed_approvers;
-    const approversError = validateAllowedApproversArg(rawAllowedApprovers);
-    if (approversError) return approversError;
+    const preRegisteredChannel = typeof peekChannel === 'function' ? peekChannel() : null;
+    const activeChannelId = typeof resolveActiveChannelId === 'function' ? resolveActiveChannelId() : 'feishu';
+    const preRegisteredApproverValidator =
+      typeof preRegisteredChannel?.validateApproverId === 'function' ? preRegisteredChannel.validateApproverId : null;
+
+    // Always enforce structural bounds (array, non-empty, <= 32, non-blank,
+    // no control characters) before compilation. Dry-run previews stay offline
+    // using any pre-registered channel validator (or Feishu default). Live
+    // sends defer channel-specific format validation until after resolveChannel
+    // unless no custom channel is registered and the active channel is default
+    // Feishu.
+    const preflightApproversError =
+      args.dry_run === true
+        ? validateAllowedApproversArg(rawAllowedApprovers, { validateApproverId: preRegisteredApproverValidator })
+        : preRegisteredChannel === null && activeChannelId === 'feishu'
+          ? validateAllowedApproversArg(rawAllowedApprovers)
+          : validateAllowedApproversArg(rawAllowedApprovers, { structuralOnly: true });
+    if (preflightApproversError) return preflightApproversError;
 
     let resolvedAdapter = null;
     if (composerAdapterName !== undefined) {
@@ -406,6 +424,7 @@ export function createSendHandler(ctx) {
       layoutHint,
       adapter: resolvedAdapter,
       hooks: pipelineHooks,
+      validateApproverId: preRegisteredApproverValidator,
     });
     if (!compileResult.ok) {
       if (compileResult.kind === 'compile_threw') {
@@ -471,35 +490,35 @@ export function createSendHandler(ctx) {
       };
     }
 
-    const decorated = decorateDecisionCard({
-      request: compileResult.request,
-      card: compileResult.card,
-      isTemplate: compileResult.isTemplate,
-      allowedApprovers: rawAllowedApprovers,
-      intent,
-      hooks: pipelineHooks,
-    });
-    /** @type {any} */
-    const compiled = {
-      ...compileResult,
-      request: decorated.request,
-      card: decorated.card,
-    };
-
     const templateField = templateName ?? null;
     if (args.dry_run === true) {
+      const decoratedDry = decorateDecisionCard({
+        request: compileResult.request,
+        card: compileResult.card,
+        isTemplate: compileResult.isTemplate,
+        allowedApprovers: rawAllowedApprovers,
+        intent,
+        hooks: pipelineHooks,
+        validateApproverId: preRegisteredApproverValidator,
+      });
+      /** @type {any} */
+      const compiledDry = {
+        ...compileResult,
+        request: decoratedDry.request,
+        card: decoratedDry.card,
+      };
       const preview = {
         ok: true,
         dry_run: true,
         template: templateField,
-        request_id: compiled.request.request_id,
+        request_id: compiledDry.request.request_id,
         card_schema: '2.0',
-        request: compiled.request,
-        card: compiled.card,
+        request: compiledDry.request,
+        card: compiledDry.card,
       };
-      if (compiled.blocks !== undefined) preview.blocks = compiled.blocks;
-      if (Array.isArray(compiled.warnings) && compiled.warnings.length > 0) {
-        preview.warnings = compiled.warnings;
+      if (compiledDry.blocks !== undefined) preview.blocks = compiledDry.blocks;
+      if (Array.isArray(compiledDry.warnings) && compiledDry.warnings.length > 0) {
+        preview.warnings = compiledDry.warnings;
       }
       try {
         return sanitizeTemplateOutward(preview, activeSecrets());
@@ -508,15 +527,23 @@ export function createSendHandler(ctx) {
       }
     }
 
-    const chatId = resolveLiveChatId(args.chat_id);
-    if (!isValidChatId(chatId)) {
+    // Reject completely missing chat_id (no explicit arg and no configured/env
+    // default) before loading credentials, while deferring channel-specific
+    // chat_id format validation until after resolveChannel.
+    const rawLiveChatId = resolveLiveChatId(args.chat_id, (value) => typeof value === 'string' && value.trim() !== '');
+    if (rawLiveChatId === '') {
+      const why =
+        activeChannelId && activeChannelId !== 'feishu'
+          ? `must be a valid ${activeChannelId} chat id when dry_run is false`
+          : 'must be a Feishu chat id (oc_...) when dry_run is false (or set FEISHU_CHAT_ID/LARK_CHAT_ID)';
       return invalidToolArguments('send_decision_card', [
         {
           path: 'arguments.chat_id',
-          why: 'must be a Feishu chat id (oc_...) when dry_run is false (or set FEISHU_CHAT_ID/LARK_CHAT_ID)',
+          why,
         },
       ]);
     }
+
     const resolvedConfig = resolveHandlerConfig(ctx);
     if (!resolvedConfig.ok) {
       return {
@@ -534,6 +561,76 @@ export function createSendHandler(ctx) {
     const secrets = activeSecrets();
     const scrubFeedDedupFailure = makeFeedDedupScrubber(feedDedupOptions, secrets);
 
+    // Resolve the active channel adapter BEFORE validating target chat_id and
+    // allowed_approvers so non-Feishu adapters validate their own ID formats.
+    let channel;
+    try {
+      channel = await resolveChannel({ config, secrets });
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'CHANNEL_INIT_ERROR',
+        template: templateField === null ? null : safeTemplateName(templateField, secrets),
+        message: sanitizeTemplateDiagnostic(error?.message ?? 'channel initialization failed', secrets),
+        ...(ackMessageId !== undefined ? { ack: { ok: false, skipped: true, reason: 'send_failed' } } : {}),
+      };
+    }
+
+    const supportsDecisionCards =
+      channel?.capabilities !== undefined
+        ? channel.capabilities?.features?.decision_cards === true
+        : typeof channel?.sendDecisionCard === 'function';
+    if (!supportsDecisionCards) {
+      return {
+        ok: false,
+        code: 'CHANNEL_UNSUPPORTED_FEATURE',
+        tool: 'send_decision_card',
+        template: templateField === null ? null : safeTemplateName(templateField, secrets),
+        request_id: compileResult.request.request_id,
+        message: sanitizeTemplateDiagnostic(
+          `Channel "${channel?.id ?? 'unknown'}" does not support decision_cards.`,
+          secrets,
+        ),
+        ...(ackMessageId !== undefined ? { ack: { ok: false, skipped: true, reason: 'send_failed' } } : {}),
+      };
+    }
+
+    const validateChatId = typeof channel?.validateChatId === 'function' ? channel.validateChatId : isValidChatId;
+    const validateApproverId = typeof channel?.validateApproverId === 'function' ? channel.validateApproverId : null;
+
+    const chatId = resolveLiveChatId(args.chat_id, validateChatId);
+    if (!validateChatId(chatId)) {
+      const why =
+        channel?.id && channel.id !== 'feishu'
+          ? `must be a valid ${channel.id} chat id when dry_run is false`
+          : 'must be a Feishu chat id (oc_...) when dry_run is false (or set FEISHU_CHAT_ID/LARK_CHAT_ID)';
+      return invalidToolArguments('send_decision_card', [
+        {
+          path: 'arguments.chat_id',
+          why,
+        },
+      ]);
+    }
+
+    const liveApproversError = validateAllowedApproversArg(rawAllowedApprovers, { validateApproverId });
+    if (liveApproversError) return liveApproversError;
+
+    const decorated = decorateDecisionCard({
+      request: compileResult.request,
+      card: compileResult.card,
+      isTemplate: compileResult.isTemplate,
+      allowedApprovers: rawAllowedApprovers,
+      intent,
+      hooks: pipelineHooks,
+      validateApproverId,
+    });
+    /** @type {any} */
+    const compiled = {
+      ...compileResult,
+      request: decorated.request,
+      card: decorated.card,
+    };
+
     const resanitized = resanitizeCompiledPayloadIfNeeded({
       request: compiled.request,
       card: compiled.card,
@@ -543,6 +640,7 @@ export function createSendHandler(ctx) {
       previousSecrets: compileSecrets,
       nextSecrets: secrets,
       hooks: pipelineHooks,
+      validateApproverId,
     });
     if (!resanitized.ok) {
       return failClosedInternal(resanitized.message);
@@ -580,19 +678,6 @@ export function createSendHandler(ctx) {
       };
     }
     const ackInbox = ackPreflight.inbox;
-
-    let channel;
-    try {
-      channel = await resolveChannel({ config, secrets });
-    } catch (error) {
-      return {
-        ok: false,
-        code: 'CHANNEL_INIT_ERROR',
-        template: templateField === null ? null : safeTemplateName(templateField, secrets),
-        message: sanitizeTemplateDiagnostic(error?.message ?? 'channel initialization failed', secrets),
-        ...(ackMessageId !== undefined ? { ack: { ok: false, skipped: true, reason: 'send_failed' } } : {}),
-      };
-    }
 
     const storePath = prevalidatedStorePath ?? resolveStorePath(args.store_path);
     let feedContext = {};
@@ -645,6 +730,7 @@ export function createSendHandler(ctx) {
         logger: silentReactionLogger,
         skipReaction: false,
         sanitizeReaction: sanitizeReactionOutcome,
+        secrets,
       });
       const result = outcome.result;
       if (!outcome.ok) {

@@ -59,15 +59,18 @@ export function normalizeAllowedApproversList(rawAllowedApprovers) {
  * stripping the legacy `protocol: 'agent_hitl_v1'` field on a shallow copy.
  *
  * @param {unknown} request
+ * @param {{ validateApproverId?: ((approverId: string) => boolean) | null }} [options]
  * @returns {object}
  */
-export function checkTemplateDecisionRequest(request) {
+export function checkTemplateDecisionRequest(request, options = {}) {
+  const validateOptions =
+    typeof options?.validateApproverId === 'function' ? { validateApproverId: options.validateApproverId } : undefined;
   if (isPlainObject(request) && request.protocol === 'agent_hitl_v1') {
     const legacy = { ...request };
     delete legacy.protocol;
-    return validateDecisionRequest(legacy);
+    return validateDecisionRequest(legacy, validateOptions);
   }
-  return validateDecisionRequest(request);
+  return validateDecisionRequest(request, validateOptions);
 }
 
 /**
@@ -94,11 +97,12 @@ export function isValidTemplateCard(card) {
  * @param {unknown} [params.card]
  * @param {unknown} [params.blocks]
  * @param {any} [params.hooks]
+ * @param {((approverId: string) => boolean) | null} [params.validateApproverId]
  * @returns {{ ok: true } | { ok: false, reason: string, message: string }}
  */
-export function validateCompiledPayload({ request, card, blocks, hooks } = {}) {
+export function validateCompiledPayload({ request, card, blocks, hooks, validateApproverId = null } = {}) {
   hooks?.onValidatePayload?.();
-  if (!checkTemplateDecisionRequest(request).ok) {
+  if (!checkTemplateDecisionRequest(request, { validateApproverId }).ok) {
     return {
       ok: false,
       reason: 'request_bounds',
@@ -142,6 +146,7 @@ export function validateCompiledPayload({ request, card, blocks, hooks } = {}) {
  * @param {number} [params.composerTimeoutMs]
  * @param {any} [params.adapter]
  * @param {any} [params.hooks]
+ * @param {((approverId: string) => boolean) | null} [params.validateApproverId]
  * @returns {Promise<any>}
  */
 export async function compileDecisionPayload({
@@ -155,6 +160,7 @@ export async function compileDecisionPayload({
   composerTimeoutMs,
   adapter = null,
   hooks,
+  validateApproverId = null,
 } = {}) {
   const resolvedTemplateName =
     typeof templateName === 'string' && templateName.length > 0
@@ -244,6 +250,7 @@ export async function compileDecisionPayload({
       card: compiled.card,
       blocks: compiled.blocks,
       hooks,
+      validateApproverId,
     });
     if (validation.ok === false) {
       return {
@@ -265,7 +272,10 @@ export async function compileDecisionPayload({
     };
   }
 
-  const validated = validateDecisionRequest(payload);
+  const validated = validateDecisionRequest(
+    payload,
+    typeof validateApproverId === 'function' ? { validateApproverId } : undefined,
+  );
   if (!validated.ok) {
     return {
       ok: false,
@@ -279,7 +289,10 @@ export async function compileDecisionPayload({
     isTemplate: false,
     compiled: null,
     request: validated.request,
-    card: renderDecisionCard(validated.request),
+    card: renderDecisionCard(
+      validated.request,
+      typeof validateApproverId === 'function' ? { validateApproverId } : undefined,
+    ),
   };
 }
 
@@ -299,6 +312,7 @@ export async function compileDecisionPayload({
  * @param {string[]|null|undefined} [params.allowedApprovers]
  * @param {string|undefined} [params.intent]
  * @param {any} [params.hooks]
+ * @param {((approverId: string) => boolean) | null} [params.validateApproverId]
  * @returns {{ request: any, card: any }}
  */
 export function decorateDecisionCard({
@@ -308,11 +322,16 @@ export function decorateDecisionCard({
   allowedApprovers = null,
   intent,
   hooks,
+  validateApproverId = null,
 } = {}) {
   const normalizedApprovers = normalizeAllowedApproversList(allowedApprovers);
   let decoratedRequest = request;
   let decoratedCard = card;
   let renderedWithIntent = false;
+  const renderOpts = {
+    ...(intent !== undefined ? { intent } : {}),
+    ...(typeof validateApproverId === 'function' ? { validateApproverId } : {}),
+  };
 
   if (normalizedApprovers !== null) {
     decoratedRequest = {
@@ -323,11 +342,11 @@ export function decorateDecisionCard({
       hooks?.onAttachAuthorizationBadge?.();
       decoratedCard = attachAuthorizationBadgeToCard(decoratedCard);
     } else {
-      decoratedCard = renderDecisionCard(decoratedRequest, intent === undefined ? {} : { intent });
+      decoratedCard = renderDecisionCard(decoratedRequest, renderOpts);
       renderedWithIntent = true;
     }
   } else if (decoratedCard == null) {
-    decoratedCard = renderDecisionCard(decoratedRequest, intent === undefined ? {} : { intent });
+    decoratedCard = renderDecisionCard(decoratedRequest, renderOpts);
     renderedWithIntent = true;
   }
 
@@ -379,6 +398,7 @@ export function hasNewSecrets(previousSecrets = [], nextSecrets = []) {
  * @param {string[]} [params.previousSecrets]
  * @param {string[]} [params.nextSecrets]
  * @param {any} [params.hooks]
+ * @param {((approverId: string) => boolean) | null} [params.validateApproverId]
  * @returns {any}
  */
 export function resanitizeCompiledPayloadIfNeeded({
@@ -390,6 +410,7 @@ export function resanitizeCompiledPayloadIfNeeded({
   previousSecrets = [],
   nextSecrets = [],
   hooks,
+  validateApproverId = null,
 } = {}) {
   const secretSetExpanded = hasNewSecrets(previousSecrets, nextSecrets);
   const requestNeedsSanitize = isTemplate
@@ -447,6 +468,7 @@ export function resanitizeCompiledPayloadIfNeeded({
     card: outboundCard,
     blocks: outboundBlocks,
     hooks,
+    validateApproverId,
   });
   if (validation.ok === false) {
     return {

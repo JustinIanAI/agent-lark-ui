@@ -214,6 +214,10 @@ export function createMcpServer(options = {}) {
   };
 
   const hasChannel = (requestedId) => channelRegistry.has(resolveActiveChannelId(requestedId));
+  const peekChannel = (requestedId) => {
+    const id = resolveActiveChannelId(requestedId);
+    return channelRegistry.has(id) ? channelRegistry.get(id) : null;
+  };
 
   const pendingChannelInits = new Map();
   const resolveChannel = async ({ config = undefined, secrets = undefined, channelId = undefined } = {}) => {
@@ -307,6 +311,8 @@ export function createMcpServer(options = {}) {
     resolveAuditStore,
     channelRegistry,
     hasChannel,
+    peekChannel,
+    resolveActiveChannelId,
     resolveChannel,
     sanitizer,
   };

@@ -29,6 +29,8 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       tarball: ${{ steps.meta.outputs.tarball }}
       artifact_name: ${{ steps.meta.outputs.artifact_name }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      npm_tag: ${{ steps.meta.outputs.npm_tag }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -78,6 +80,21 @@ jobs:
             exit 1
           fi
 
+          if [[ "${TAG}" == *-* ]]; then
+            IS_PRERELEASE="true"
+            PRERELEASE="${TAG#*-}"
+            FIRST_ID="${PRERELEASE%%.*}"
+            FIRST_ID_LOWER="$(printf '%s' "${FIRST_ID}" | LC_ALL=C tr 'A-Z' 'a-z')"
+            if [[ "${FIRST_ID_LOWER}" =~ ^[a-z][a-z0-9-]*$ ]] && [ "${FIRST_ID_LOWER}" != "latest" ]; then
+              NPM_TAG="${FIRST_ID_LOWER}"
+            else
+              NPM_TAG="next"
+            fi
+          else
+            IS_PRERELEASE="false"
+            NPM_TAG="latest"
+          fi
+
           TARBALL="agent-lark-ui-${PKG_VERSION}.tgz"
           ARTIFACT_NAME="release-${TAG}-${RUN_ID}-${RUN_ATTEMPT}"
 
@@ -86,6 +103,8 @@ jobs:
             echo "version=${PKG_VERSION}"
             echo "tarball=${TARBALL}"
             echo "artifact_name=${ARTIFACT_NAME}"
+            echo "is_prerelease=${IS_PRERELEASE}"
+            echo "npm_tag=${NPM_TAG}"
           } >> "${GITHUB_OUTPUT}"
 
       - name: Run typecheck
@@ -292,9 +311,10 @@ jobs:
       - name: Publish tarball to npm with provenance
         env:
           TARBALL: ${{ needs.verify-and-pack.outputs.tarball }}
+          NPM_TAG: ${{ needs.verify-and-pack.outputs.npm_tag }}
         run: |
           set -euo pipefail
-          npm publish "dist-release/${TARBALL}" --provenance --access public
+          npm publish "dist-release/${TARBALL}" --tag "${NPM_TAG}" --provenance --access public
 
   github-release:
     name: Publish GitHub Release
@@ -327,6 +347,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.verify-and-pack.outputs.tag }}
           TARBALL: ${{ needs.verify-and-pack.outputs.tarball }}
+          IS_PRERELEASE: ${{ needs.verify-and-pack.outputs.is_prerelease }}
         run: |
           set -euo pipefail
           NOTES_FILE="docs/releases/${TAG}.md"
@@ -335,12 +356,22 @@ jobs:
             exit 1
           fi
 
+          if [ "${IS_PRERELEASE}" = "true" ]; then
+            RELEASE_FLAGS=(--prerelease --latest=false)
+          elif [ "${IS_PRERELEASE}" = "false" ]; then
+            RELEASE_FLAGS=(--prerelease=false --latest)
+          else
+            echo "::error::Invalid IS_PRERELEASE value '${IS_PRERELEASE}' (expected 'true' or 'false')."
+            exit 1
+          fi
+
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release edit "${TAG}" --title "${TAG}" --notes-file "${NOTES_FILE}"
+            gh release edit "${TAG}" --title "${TAG}" --notes-file "${NOTES_FILE}" "${RELEASE_FLAGS[@]}"
             gh release upload "${TAG}" "dist-release/${TARBALL}" "dist-release/SHA256SUMS.txt" --clobber
           else
             gh release create "${TAG}" "dist-release/${TARBALL}" "dist-release/SHA256SUMS.txt" \
               --title "${TAG}" \
               --notes-file "${NOTES_FILE}" \
-              --verify-tag
+              --verify-tag \
+              "${RELEASE_FLAGS[@]}"
           fi

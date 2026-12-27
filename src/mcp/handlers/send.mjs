@@ -199,6 +199,7 @@ export function createSendHandler(ctx) {
     inboxNow,
     resolveAllowedRuntimeRoot,
     resolveStorePath,
+    resolveAuditStore,
     resolveChannel,
     sanitizer: {
       activeSecrets,
@@ -622,6 +623,8 @@ export function createSendHandler(ctx) {
       });
     }
 
+    const auditStore = typeof resolveAuditStore === 'function' ? resolveAuditStore({ config }) : null;
+
     try {
       const outcome = await executeLiveDecisionSend({
         channel,
@@ -631,6 +634,7 @@ export function createSendHandler(ctx) {
         storePath,
         now: serverOptions.now,
         intent,
+        auditStore,
         feedContext,
         compiledWarnings: compiled.warnings,
         ackMessageId,

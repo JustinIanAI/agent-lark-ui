@@ -63,6 +63,7 @@ export const PEEK_UNACKED_MAX_LIMIT = 500;
 const RECORD_RE = /^i-([0-9a-f]{64})\.r(\d{6})\.json$/;
 const TMP_FILE_PREFIX = '.tmp-';
 const RECALL_CAS_MAX_ATTEMPTS = 3;
+const CLAIM_STALE_TERMINAL_MAX_RETRIES = 16;
 const RECALL_TYPES = new Set(['message_owner', 'group_owner', 'group_manager', 'enterprise_manager']);
 const PRIOR_BATCH_STATES = new Set(['in_flight', 'dispatched', 'acked']);
 
@@ -373,21 +374,60 @@ export function createInboundInbox({
     return withRecordDefaults({ ...scan.entry, state_version: scan.revision });
   }
 
+  function promoteTerminalFileToTerminalDir(fileName) {
+    const activeFile = path.join(activeDir, fileName);
+    const terminalFile = path.join(terminalDir, fileName);
+    try {
+      ensurePrivateDir(terminalDir, { mkdirSync });
+      linkSync(activeFile, terminalFile);
+    } catch (error) {
+      if (error?.code !== 'EEXIST') return false;
+    }
+    unlinkBestEffort(activeFile, unlinkSync);
+    return true;
+  }
+
+  function selfHealStaleActiveFiles(conflict) {
+    if (!conflict?.entry || !isTerminalState(conflict.entry.state)) return false;
+    const highestRev = conflict.highestRevision;
+    const highestDir = conflict.highestDir;
+    const highestName = conflict.highestName;
+    const candidates = Array.isArray(conflict.candidates) ? conflict.candidates : [];
+    if (!Number.isInteger(highestRev) || highestRev < 1) return false;
+    if (highestDir === activeDir) {
+      if (!highestName || !promoteTerminalFileToTerminalDir(highestName)) return false;
+    }
+    for (const candidate of candidates) {
+      if (candidate.dir === activeDir && candidate.revision <= highestRev) {
+        unlinkBestEffort(path.join(candidate.dir, candidate.name), unlinkSync);
+      } else if (
+        candidate.dir === inboxDir &&
+        (highestDir === inboxDir ? candidate.revision < highestRev : candidate.revision <= highestRev)
+      ) {
+        unlinkBestEffort(path.join(candidate.dir, candidate.name), unlinkSync);
+      }
+    }
+    return true;
+  }
+
   /**
-   * wx temp + fsync + linkSync CAS publish. Returns { ok: false, conflict:
-   * true } on EEXIST — a stale writer loses the race, never a silent
-   * overwrite. Other I/O failures (including fsync) throw INBOX_IO_ERROR
-   * and are NOT swallowed.
+   * wx temp + fsync + linkSync CAS publish fenced in `activeDir`. Every
+   * revision claims `active/i-<hash>.r<N>.json` first so active and terminal
+   * writers compete on the same directory entry. Winning terminal revisions
+   * are then hard-linked into `terminal/` before unlinking the temporary
+   * fence and superseded `active/` / legacy root files. Returns
+   * `{ ok: false, conflict: true, ... }` on CAS loss — never a silent
+   * overwrite or uncommitted terminal shadow. Other I/O failures throw
+   * INBOX_IO_ERROR and are NOT swallowed.
    */
   function publish(messageId, envelope, rev) {
     const terminal = isTerminalState(envelope?.state);
-    const targetDir = terminal ? terminalDir : activeDir;
-    const target = recordPath(messageId, rev, targetDir);
+    const activeTarget = recordPath(messageId, rev, activeDir);
     const published = publishCasFile({
-      dir: targetDir,
+      dir: activeDir,
       tmpPrefix: TMP_FILE_PREFIX,
       ensureDir: true,
-      targetPath: target,
+      targetPath: activeTarget,
       payload: envelope,
       fsync: true,
       mkdirSync,
@@ -396,25 +436,72 @@ export function createInboundInbox({
       unlinkSync,
       onError: (error) => inboxError('INBOX_IO_ERROR', 'Unable to publish inbox revision.', { cause: error }),
     });
-    if (!published.ok) return { ok: false, conflict: true };
+    if (!published.ok) {
+      const fresh = readHighestWithCandidates(messageId);
+      return {
+        ok: false,
+        conflict: true,
+        revision: rev,
+        entry: fresh.entry,
+        highestDir: fresh.dir,
+        highestRevision: fresh.revision,
+        highestName: fresh.name,
+        candidates: fresh.candidates,
+      };
+    }
     // Mandatory post-link highest-revision re-scan across active, terminal, and legacy root.
     const fresh = readHighestWithCandidates(messageId);
     const sameRevInOtherDir = fresh.candidates.some(
-      (candidate) => candidate.revision === rev && candidate.dir !== targetDir,
+      (candidate) => candidate.revision === rev && candidate.dir !== activeDir,
     );
-    if (!sameRevInOtherDir && fresh.entry && fresh.revision === rev && fresh.dir === targetDir) {
-      if (terminal) {
-        // Best-effort cleanup of superseded revisions in active/ and legacy root.
-        for (const candidate of fresh.candidates) {
-          if ((candidate.dir === activeDir || candidate.dir === inboxDir) && candidate.revision < rev) {
-            unlinkBestEffort(path.join(candidate.dir, candidate.name), unlinkSync);
-          }
-        }
-      }
+    const wonFence =
+      !fresh.corrupt && !sameRevInOtherDir && fresh.entry !== null && fresh.revision === rev && fresh.dir === activeDir;
+    if (!wonFence) {
+      unlinkBestEffort(activeTarget, unlinkSync);
+      return {
+        ok: false,
+        conflict: true,
+        revision: rev,
+        entry: fresh.entry,
+        highestDir: fresh.dir,
+        highestRevision: fresh.revision,
+        highestName: fresh.name,
+        candidates: fresh.candidates,
+      };
+    }
+    if (!terminal) {
       return { ok: true, revision: rev, entry: fresh.entry, conflict: false };
     }
-    unlinkBestEffort(target, unlinkSync);
-    return { ok: false, conflict: true, revision: rev, entry: fresh.entry };
+    const terminalTarget = recordPath(messageId, rev, terminalDir);
+    try {
+      ensurePrivateDir(terminalDir, { mkdirSync });
+      linkSync(activeTarget, terminalTarget);
+    } catch (error) {
+      if (error?.code === 'EEXIST') {
+        unlinkBestEffort(activeTarget, unlinkSync);
+        const afterConflict = readHighestWithCandidates(messageId);
+        return {
+          ok: false,
+          conflict: true,
+          revision: rev,
+          entry: afterConflict.entry,
+          highestDir: afterConflict.dir,
+          highestRevision: afterConflict.revision,
+          highestName: afterConflict.name,
+          candidates: afterConflict.candidates,
+        };
+      }
+      unlinkBestEffort(activeTarget, unlinkSync);
+      throw inboxError('INBOX_IO_ERROR', 'Unable to publish inbox revision.', { cause: error });
+    }
+    // Unlink temporary active fence link and superseded active/legacy revisions.
+    unlinkBestEffort(activeTarget, unlinkSync);
+    for (const candidate of fresh.candidates) {
+      if ((candidate.dir === activeDir || candidate.dir === inboxDir) && candidate.revision < rev) {
+        unlinkBestEffort(path.join(candidate.dir, candidate.name), unlinkSync);
+      }
+    }
+    return { ok: true, revision: rev, entry: fresh.entry, conflict: false };
   }
 
   /**
@@ -560,7 +647,7 @@ export function createInboundInbox({
   }
 
   function liveRecords() {
-    return scanRecords(hotDirs);
+    return scanRecords(hotDirs).filter((entry) => !isTerminalState(entry.state));
   }
 
   function allHistoryRecords() {
@@ -910,63 +997,96 @@ export function createInboundInbox({
   function claimBatch(chatId, options = {}) {
     const { at, steerOnly = false, records, bypassCoalesce = false } = options ?? {};
     const nowMs = at ?? clock();
-    const allRecords = Array.isArray(records) ? records : liveRecords();
-    const candidates = buildClaimCandidates(chatId, allRecords, {
-      nowMs,
-      bypassCoalesce: bypassCoalesce === true,
-    });
-    const eligible = steerOnly === true ? candidates.filter((candidate) => candidate.rank <= 1) : candidates;
-    if (eligible.length === 0) return [];
-    const selected = eligible[0];
-    const orderedMembers = selected.members;
-    const batchId = selected.batch_id;
-    const appendOf = !appendMerge
-      ? null
-      : selected.kind === 'existing' && !selected.rederived
-        ? storedAppendOfForGroup(orderedMembers)
-        : resolveAppendOf({
-            chatId,
-            records: orderedMembers,
-            excludeMessageIds: orderedMembers.map((member) => member.message_id),
-            at: nowMs,
-            allRecords,
-          });
-    const leaseId = randomUUID();
-    const leaseExpiresAt = nowMs + leaseMs;
-    const claimed = [];
-    const publishedOriginals = [];
-    for (const member of orderedMembers) {
-      const next = {
-        ...member,
-        state: 'in_flight',
-        attempts: member.attempts + 1,
-        batch_id: batchId,
-        lease_id: leaseId,
-        lease_expires_at: leaseExpiresAt,
-        last_error: null,
-        append_of: appendOf,
-        state_version: member.state_version + 1,
-      };
-      let published;
-      try {
-        published = publish(member.message_id, scrubEnvelope(next), next.state_version);
-      } catch (error) {
-        rollbackClaimedMembers(publishedOriginals, leaseId);
-        throw error;
+    let pool = Array.isArray(records) ? [...records] : liveRecords();
+    const excludedIds = new Set();
+
+    for (let attempt = 0; attempt <= CLAIM_STALE_TERMINAL_MAX_RETRIES; attempt += 1) {
+      const currentPool = excludedIds.size > 0 ? pool.filter((entry) => !excludedIds.has(entry.message_id)) : pool;
+      const candidates = buildClaimCandidates(chatId, currentPool, {
+        nowMs,
+        bypassCoalesce: bypassCoalesce === true,
+      });
+      const eligible = steerOnly === true ? candidates.filter((candidate) => candidate.rank <= 1) : candidates;
+      if (eligible.length === 0) return [];
+      const selected = eligible[0];
+      const orderedMembers = selected.members;
+      const batchId = selected.batch_id;
+      const appendOf = !appendMerge
+        ? null
+        : selected.kind === 'existing' && !selected.rederived
+          ? storedAppendOfForGroup(orderedMembers)
+          : resolveAppendOf({
+              chatId,
+              records: orderedMembers,
+              excludeMessageIds: orderedMembers.map((member) => member.message_id),
+              at: nowMs,
+              allRecords: currentPool,
+            });
+      const leaseId = randomUUID();
+      const leaseExpiresAt = nowMs + leaseMs;
+      const claimed = [];
+      const publishedOriginals = [];
+      let terminalConflictMember = null;
+      let terminalConflict = null;
+      for (const member of orderedMembers) {
+        const next = {
+          ...member,
+          state: 'in_flight',
+          attempts: member.attempts + 1,
+          batch_id: batchId,
+          lease_id: leaseId,
+          lease_expires_at: leaseExpiresAt,
+          last_error: null,
+          append_of: appendOf,
+          state_version: member.state_version + 1,
+        };
+        let published;
+        try {
+          published = publish(member.message_id, scrubEnvelope(next), next.state_version);
+        } catch (error) {
+          rollbackClaimedMembers(publishedOriginals, leaseId);
+          throw error;
+        }
+        if (!published.ok) {
+          rollbackClaimedMembers(publishedOriginals, leaseId);
+          if (published.entry && isTerminalState(published.entry.state)) {
+            terminalConflictMember = member;
+            terminalConflict = published;
+            break;
+          }
+          return [];
+        }
+        publishedOriginals.push(member);
+        claimed.push(
+          withRecordDefaults({
+            ...(published.entry ?? next),
+            state_version: published.revision,
+          }),
+        );
       }
-      if (!published.ok) {
-        rollbackClaimedMembers(publishedOriginals, leaseId);
-        return [];
+      if (!terminalConflictMember) {
+        return claimed;
       }
-      publishedOriginals.push(member);
-      claimed.push(
-        withRecordDefaults({
-          ...(published.entry ?? next),
-          state_version: published.revision,
-        }),
-      );
+      selfHealStaleActiveFiles(terminalConflict);
+      excludedIds.add(terminalConflictMember.message_id);
+      if (publishedOriginals.length > 0) {
+        const refreshedById = new Map();
+        for (const original of publishedOriginals) {
+          try {
+            const latest = readRecord(original.message_id);
+            if (isTerminalState(latest.state)) {
+              excludedIds.add(original.message_id);
+            } else {
+              refreshedById.set(original.message_id, latest);
+            }
+          } catch {
+            excludedIds.add(original.message_id);
+          }
+        }
+        pool = pool.map((entry) => refreshedById.get(entry.message_id) ?? entry);
+      }
     }
-    return claimed;
+    return [];
   }
 
   function transitionMany(messageIds, expected, action, build) {
@@ -1336,6 +1456,8 @@ export function createInboundInbox({
             state_version: published.revision,
           }),
         );
+      } else if (published.entry && isTerminalState(published.entry.state)) {
+        selfHealStaleActiveFiles(published);
       }
     }
     return recovered;
@@ -1779,7 +1901,11 @@ export function createInboundInbox({
         state_version: parsed.state_version + 1,
       };
       const published = publish(parsed.message_id, scrubEnvelope(next), next.state_version);
-      if (published.ok) recovered.push({ ...(published.entry ?? next), state_version: published.revision });
+      if (published.ok) {
+        recovered.push({ ...(published.entry ?? next), state_version: published.revision });
+      } else if (published.entry && isTerminalState(published.entry.state)) {
+        selfHealStaleActiveFiles(published);
+      }
     }
     return recovered;
   }
@@ -2106,6 +2232,11 @@ export function createInboundInbox({
         // Active delivery lease: defer pruning this record group.
         continue;
       }
+      if (latest.dir === activeDir && isTerminalState(entry.state)) {
+        if (promoteTerminalFileToTerminalDir(latest.name)) {
+          latest = { ...latest, dir: terminalDir };
+        }
+      }
       const latestIsTerminalPartition = latest.dir === terminalDir && isTerminalState(entry.state);
       // Keep the highest revision and the newest `maxRevisionsPerRecord`, while
       // always reclaiming stale active/legacy copies superseded by terminal/.
@@ -2115,7 +2246,7 @@ export function createInboundInbox({
         (latestIsTerminalPartition &&
           (candidate.dir === activeDir || candidate.dir === inboxDir) &&
           candidate.revision <= latest.revision);
-      if (!candidates.some((candidate) => shouldPruneCandidate(candidate))) {
+      if (!candidates.some((candidate, index) => index !== latestIndex && shouldPruneCandidate(candidate))) {
         continue;
       }
 

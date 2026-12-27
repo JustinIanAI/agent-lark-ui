@@ -1148,3 +1148,256 @@ test('store.defer reschedules without incrementing attempts or dead-lettering an
     (/** @type {any} */ err) => err.code === 'STALE_LEASE',
   );
 });
+
+test('store.defer increments defer_count, persists webhook_delivered_at, dead-letters at max_defers, and emits outbox_dead_letter', async (t) => {
+  const file = outboxFile(t);
+  let clockMs = NOW_MS;
+  const auditEvents = [];
+  const auditLog = {
+    record: (ev) => auditEvents.push(ev),
+  };
+  const store = createOutboxStore({
+    filePath: file,
+    now: () => new Date(clockMs).toISOString(),
+    maxAttempts: 2,
+    maxDefers: 3,
+    leaseMs: 5_000,
+    auditLog,
+  });
+
+  const enqueued = store.enqueueUnique('webhook', {
+    request_id: 'req_defer_bound_1',
+    execution_id: null,
+    payload: { request_id: 'req_defer_bound_1', choice_id: 'approve' },
+  });
+  assert.equal(enqueued.defer_count, 0);
+  assert.equal(enqueued.max_defers, 3);
+  assert.equal(enqueued.webhook_delivered_at, null);
+
+  // Defer 1: sets webhook_delivered_at checkpoint, defer_count -> 1, attempts stays 0.
+  const c1 = store.claimNext(new Date(clockMs).toISOString());
+  assert.ok(c1);
+  const checkpointIso = '2026-12-18T00:00:01.000Z';
+  const d1 = store.defer(c1.outbox_id, c1.lease_id, {
+    generation: c1.generation,
+    now: new Date(clockMs).toISOString(),
+    delayMs: 1_000,
+    reason: 'decision commit not applied (not_processing)',
+    webhookDeliveredAt: checkpointIso,
+  });
+  assert.equal(d1.state, 'pending');
+  assert.equal(d1.attempts, 0);
+  assert.equal(d1.defer_count, 1);
+  assert.equal(d1.max_defers, 3);
+  assert.equal(d1.webhook_delivered_at, checkpointIso);
+  clockMs += 1_001;
+
+  // Defer 2: omits webhookDeliveredAt, must preserve existing checkpoint, defer_count -> 2.
+  const c2 = store.claimNext(new Date(clockMs).toISOString());
+  assert.ok(c2);
+  assert.equal(c2.defer_count, 1);
+  assert.equal(c2.webhook_delivered_at, checkpointIso);
+  const d2 = store.defer(c2.outbox_id, c2.lease_id, {
+    generation: c2.generation,
+    now: new Date(clockMs).toISOString(),
+    delayMs: 1_000,
+    reason: 'decision processing lease active',
+  });
+  assert.equal(d2.state, 'pending');
+  assert.equal(d2.attempts, 0);
+  assert.equal(d2.defer_count, 2);
+  assert.equal(d2.webhook_delivered_at, checkpointIso);
+  clockMs += 1_001;
+
+  // Defer 3: hits max_defers=3 -> transitions to dead_letter and emits outbox_dead_letter.
+  const c3 = store.claimNext(new Date(clockMs).toISOString());
+  assert.ok(c3);
+  const d3 = store.defer(c3.outbox_id, c3.lease_id, {
+    generation: c3.generation,
+    now: new Date(clockMs).toISOString(),
+    delayMs: 1_000,
+    reason: 'decision commit not applied (lease_mismatch)',
+  });
+  assert.equal(d3.state, 'dead_letter');
+  assert.equal(d3.defer_count, 3);
+  assert.equal(d3.max_defers, 3);
+  assert.equal(d3.webhook_delivered_at, checkpointIso);
+  assert.equal(store.status().dead_letter, 1);
+  assert.equal(store.claimNext(new Date(clockMs + 10_000).toISOString()), null);
+
+  const deadEvents = auditEvents.filter((ev) => ev.event === 'outbox_dead_letter');
+  assert.equal(deadEvents.length, 1);
+  assert.equal(deadEvents[0].request_id, 'req_defer_bound_1');
+});
+
+test('defer_count, max_defers, and webhook_delivered_at survive claimNext, markFailed, reclaimExpiredLease, and recover; claimNext and recover enforce defer_count >= max_defers lock', async (t) => {
+  const file = outboxFile(t);
+  let clockMs = NOW_MS;
+  const auditEvents = [];
+  const store = createOutboxStore({
+    filePath: file,
+    now: () => new Date(clockMs).toISOString(),
+    maxAttempts: 5,
+    maxDefers: 4,
+    leaseMs: 1_000,
+    auditLog: { record: (ev) => auditEvents.push(ev) },
+  });
+
+  const entry = store.enqueueUnique('webhook', {
+    request_id: 'req_preserve_1',
+    execution_id: null,
+    payload: { request_id: 'req_preserve_1', choice_id: 'approve' },
+  });
+
+  // Claim -> defer with checkpoint.
+  const c1 = store.claimNext(new Date(clockMs).toISOString());
+  assert.ok(c1);
+  const checkpoint = '2026-12-18T00:00:00.500Z';
+  store.defer(c1.outbox_id, c1.lease_id, {
+    generation: c1.generation,
+    now: new Date(clockMs).toISOString(),
+    delayMs: 500,
+    webhookDeliveredAt: checkpoint,
+  });
+  clockMs += 600;
+
+  // Claim -> markFailed preserves fields.
+  const c2 = store.claimNext(new Date(clockMs).toISOString());
+  assert.ok(c2);
+  assert.equal(c2.defer_count, 1);
+  assert.equal(c2.max_defers, 4);
+  assert.equal(c2.webhook_delivered_at, checkpoint);
+  const failed = store.markFailed(c2.outbox_id, c2.lease_id, 'transient', {
+    generation: c2.generation,
+    now: new Date(clockMs).toISOString(),
+    backoffMs: 500,
+  });
+  assert.equal(failed.defer_count, 1);
+  assert.equal(failed.max_defers, 4);
+  assert.equal(failed.webhook_delivered_at, checkpoint);
+  clockMs += 600;
+
+  // Claim -> reclaimExpiredLease preserves fields.
+  const c3 = store.claimNext(new Date(clockMs).toISOString());
+  assert.ok(c3);
+  clockMs += 2_000;
+  const reclaimed = store.reclaimExpiredLease(c3.outbox_id, new Date(clockMs).toISOString());
+  assert.equal(reclaimed.state, 'pending');
+  assert.equal(reclaimed.defer_count, 1);
+  assert.equal(reclaimed.max_defers, 4);
+  assert.equal(reclaimed.webhook_delivered_at, checkpoint);
+
+  // Claim -> expire -> recover preserves fields.
+  const c4 = store.claimNext(new Date(clockMs).toISOString());
+  assert.ok(c4);
+  clockMs += 2_000;
+  const rec = store.recover(new Date(clockMs).toISOString());
+  assert.equal(rec.recovered, 1);
+  const pendingAfterRecover = store.list({ state: 'pending' }).find((e) => e.outbox_id === entry.outbox_id);
+  assert.ok(pendingAfterRecover);
+  assert.equal(pendingAfterRecover.defer_count, 1);
+  assert.equal(pendingAfterRecover.max_defers, 4);
+  assert.equal(pendingAfterRecover.webhook_delivered_at, checkpoint);
+
+  // Seed a pending entry already at defer_count >= max_defers -> claimNext dead-letters it directly.
+  const storeDir = `${file}.d`;
+  const preBound = store.enqueueUnique('webhook', {
+    request_id: 'req_pre_defer_lock',
+    execution_id: null,
+  });
+  const preBoundRev1 = readEntry(storeDir, preBound.outbox_id, 1);
+  const preBoundRev2 = {
+    ...preBoundRev1,
+    revision: 2,
+    defer_count: 4,
+    max_defers: 4,
+    next_attempt_at: new Date(clockMs).toISOString(),
+  };
+  fs.writeFileSync(entryPath(storeDir, preBound.outbox_id, 2), JSON.stringify(preBoundRev2));
+  const claimStats = { deadLettered: 0, skippedFuture: null };
+  // Claiming should dead-letter req_pre_defer_lock and return the other pending entry (req_preserve_1).
+  const nextClaimed = store.claimNext(new Date(clockMs).toISOString(), { stats: claimStats });
+  assert.ok(nextClaimed);
+  assert.equal(nextClaimed.outbox_id, entry.outbox_id);
+  assert.equal(claimStats.deadLettered, 1);
+  const deadPre = store.list({ state: 'dead_letter' }).find((e) => e.outbox_id === preBound.outbox_id);
+  assert.ok(deadPre);
+  assert.equal(deadPre.error, 'max_defers_exceeded_before_claim');
+
+  // Seed an expired in_flight entry at defer_count >= max_defers -> recover dead-letters it directly.
+  const recBound = store.enqueueUnique('webhook', {
+    request_id: 'req_recover_defer_lock',
+    execution_id: null,
+  });
+  const recRev1 = readEntry(storeDir, recBound.outbox_id, 1);
+  const recRev2 = {
+    ...recRev1,
+    revision: 2,
+    state: 'in_flight',
+    attempts: 1,
+    defer_count: 4,
+    max_defers: 4,
+    lease_id: 'lease-expired',
+    generation: 1,
+    lease_expires_at: new Date(clockMs - 1_000).toISOString(),
+  };
+  fs.writeFileSync(entryPath(storeDir, recBound.outbox_id, 2), JSON.stringify(recRev2));
+  const recDead = store.recover(new Date(clockMs).toISOString());
+  assert.equal(recDead.dead_lettered, 1);
+  const deadRec = store.list({ state: 'dead_letter' }).find((e) => e.outbox_id === recBound.outbox_id);
+  assert.ok(deadRec);
+  assert.equal(deadRec.error, 'max_defers_exceeded_after_crash');
+});
+
+test('legacy v1 envelopes without defer_count, max_defers, or webhook_delivered_at load cleanly with safe defaults', async (t) => {
+  const file = outboxFile(t);
+  const storeDir = `${file}.d`;
+  fs.mkdirSync(storeDir, { recursive: true });
+  const legacyId = `o-${'a'.repeat(64)}`;
+  const legacyEnvelope = {
+    store_version: 1,
+    revision: 1,
+    outbox_id: legacyId,
+    kind: 'webhook',
+    state: 'pending',
+    attempts: 0,
+    max_attempts: 5,
+    lease_id: null,
+    generation: 0,
+    next_attempt_at: NOW_ISO,
+    lease_expires_at: null,
+    created_at: NOW_ISO,
+    updated_at: NOW_ISO,
+    identity: { request_id: 'req_legacy_1', execution_id: null },
+    payload: { request_id: 'req_legacy_1', choice_id: 'approve' },
+    error: null,
+  };
+  fs.writeFileSync(entryPath(storeDir, legacyId, 1), JSON.stringify(legacyEnvelope));
+
+  const store = createOutboxStore({
+    filePath: file,
+    now: () => NOW_ISO,
+    maxDefers: 16,
+  });
+  const st = store.status();
+  assert.equal(st.corrupt, 0);
+  assert.equal(st.pending, 1);
+
+  const claimed = store.claimNext(NOW_ISO);
+  assert.ok(claimed);
+  assert.equal(claimed.outbox_id, legacyId);
+  assert.equal(claimed.defer_count, 0);
+  assert.equal(claimed.max_defers, 16);
+  assert.equal(claimed.webhook_delivered_at, null);
+
+  const deferred = store.defer(claimed.outbox_id, claimed.lease_id, {
+    generation: claimed.generation,
+    now: NOW_ISO,
+    delayMs: 1_000,
+    reason: 'transient contention',
+  });
+  assert.equal(deferred.state, 'pending');
+  assert.equal(deferred.defer_count, 1);
+  assert.equal(deferred.max_defers, 16);
+  assert.equal(deferred.webhook_delivered_at, null);
+});

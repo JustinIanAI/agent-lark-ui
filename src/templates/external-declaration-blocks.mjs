@@ -1,7 +1,7 @@
 import { CALLOUT_TONES } from '../blocks.mjs';
 import { containsPlaceholder, tokenizeTemplate } from './external-interpolation.mjs';
 import { sanitizeTemplateText } from './sanitize.mjs';
-import { errorEntry, isDenseArray, isPlainObject } from './shared.mjs';
+import { errorEntry, isDenseArray, isPlainObject, readOwnData } from './shared.mjs';
 
 export const MAX_EXTERNAL_BLOCKS = 32;
 
@@ -33,15 +33,6 @@ const BLOCK_ALLOWED_KEYS = Object.freeze({
 
 const IMG_KEY_RE = /^img_[A-Za-z0-9._-]{1,252}$/;
 const issue = errorEntry;
-
-function readOwnData(object, key) {
-  const desc = Object.getOwnPropertyDescriptor(object, key);
-  if (!desc) return { present: false, value: undefined };
-  if (!Object.hasOwn(desc, 'value')) {
-    return { present: true, accessor: true, value: undefined };
-  }
-  return { present: true, accessor: false, value: desc.value };
-}
 
 export function validateDeclaredBlocks(rawInput, declaredNames, errors, secrets) {
   const normalizedBlocks = [];

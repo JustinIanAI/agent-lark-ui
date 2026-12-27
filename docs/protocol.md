@@ -1278,8 +1278,15 @@ effects; invalid values return `INVALID_TOOL_ARGUMENTS` at
 `arguments.intent`). Live sends resolve the Store canonically (`store_path` >
 configured `storePath` > `AGENT_HITL_STORE` > `FEISHU_HITL_STORE` > package
 default; unresolved/blank paths fail closed with `STORE_PATH_UNRESOLVED`),
-persist via `registerAndSupersede`, and verify a fresh readback (`status`,
-`message_id`, `chat_id`, `request_id`). Persist or readback failure returns
+persist via `registerAndSupersede`, and verify a fresh readback confirming
+strict identity binding (`message_id`, `chat_id`, `request_id`) and a valid
+post-registration lifecycle `status` (`pending`, `processing`, `resolved`,
+`applied`, `failed`, `invalidated`, `cancelled`, `expired`) rather than
+requiring `pending` exclusively (so concurrent operator clicks or concurrent
+supersession do not trigger false orphan overwrites; when readback observes
+`invalidated` with `superseded_by`, the sender best-effort patches the newly
+sent card with the recorded supersession reason instead of writing a readback
+error). Persist rejection (`ok: false` or thrown error) or readback failure returns
 `{ ok: false, code, message, persisted: false, delivery: "orphan", request_id,
 message_id, chat_id, orphan_card_patched, error: { code: "STORE_PERSIST_FAILED"
 | "STORE_READBACK_FAILED" | "STORE_PATH_UNRESOLVED", message, reason? } }` (MCP

@@ -116,14 +116,16 @@ insufficient: protected roots under the real home (such as `~/.claude`,
      `needs: [verify-and-pack, release-gate]`) downloads the verified artifact,
      checks `SHA256SUMS.txt`, and generates a GitHub build provenance
      attestation via `actions/attest-build-provenance`.
-   - `publish-npm` (`id-token: write`,
-     `needs: [verify-and-pack, release-gate, attest]`) pauses at the protected
-     `npm-release` GitHub Environment with required human reviewers to preserve
-     Human Gate 2 approval. After owner approval in GitHub Actions, it verifies
-     `SHA256SUMS.txt` and runs
+   - `publish-npm` (`contents: read`, `id-token: write`, Node.js 24 with npm
+     `>= 11.5.1`, `needs: [verify-and-pack, release-gate, attest]`) pauses at
+     the protected `npm-release` GitHub Environment with required human
+     reviewers to preserve Human Gate 2 approval. After owner approval in
+     GitHub Actions, it verifies `npm --version` is at least `11.5.1`, verifies
+     `SHA256SUMS.txt`, and runs
      `npm publish dist-release/agent-lark-ui-1.1.0.tgz --provenance --access public`
-     using OIDC provenance (`publishConfig` in `package.json` enforces
-     `access: "public"` and `provenance: true`).
+     using native OIDC trusted publishing with zero stored `NPM_TOKEN` secrets
+     (`publishConfig` in `package.json` enforces `access: "public"` and
+     `provenance: true`).
    - `github-release` (`contents: write`) creates or updates the GitHub Release
      whose body is sourced from `docs/releases/v1.1.0.md` and attaches both
      `agent-lark-ui-1.1.0.tgz` and `SHA256SUMS.txt`.
@@ -156,9 +158,11 @@ publishing:
 - [ ] **Name availability.** Check `npm view agent-lark-ui version` to confirm
   registry reachability and that `1.1.0` is not already published.
 - [ ] **Authentication & environment gate.** Confirm the `npm-release` GitHub
-  Environment has required human reviewers configured and OIDC trusted
-  publishing (or the `NPM_TOKEN` environment secret) is active for
-  `.github/workflows/release.yml`. For emergency manual fallback only, verify
+  Environment exists with at least one required human reviewer and a `v*.*.*`
+  tag deployment restriction (`gh api repos/JustinIanAI/agent-lark-ui/environments`),
+  confirm npmjs Trusted Publishing is bound to `.github/workflows/release.yml`
+  and environment `npm-release`, and confirm no long-lived `NPM_TOKEN` secret
+  is stored in GitHub Actions. For emergency manual fallback only, verify
   `npm whoami` succeeds for the owner account and confirm 2FA/OTP is available.
 - [ ] **Explicit access & provenance.** Confirm `package.json` sets
   `"publishConfig": { "access": "public", "provenance": true }` and the
@@ -187,6 +191,37 @@ The release-prep worker runs only the non-publishing structural `npm publish
 --dry-run --access public` manifest check; the fresh-pack SHA-256 equality
 and post-publish metadata checks are executed by the operator post-`H1` and
 pre-publish, then re-verified on `H2` by `c9-evidence --final`.
+
+### One-time OIDC and `npm-release` environment setup
+
+Before pushing a release tag, a repository and npm package administrator must
+complete these one-time settings outside the git repository:
+
+1. **Create the protected `npm-release` GitHub Environment.**
+   - Open repository **Settings → Environments → New environment** and name it
+     `npm-release`.
+   - Enable **Required reviewers** and add at least one human maintainer/owner
+     so every `v*.*.*` tag push pauses for Human Gate 2 approval.
+   - Under **Deployment branches and tags**, select **Selected branches and
+     tags** and add a tag rule matching `v*.*.*`.
+   - Do not configure a long-lived `NPM_TOKEN` repository or environment secret
+     when OIDC trusted publishing is active.
+   - Verify the live environment configuration before tagging:
+     ```sh
+     gh api repos/JustinIanAI/agent-lark-ui/environments
+     ```
+     Confirm `npm-release` is present with at least one required reviewer and
+     the `v*.*.*` tag deployment policy.
+2. **Register the npmjs Trusted Publisher binding.**
+   - On npmjs.com, open `agent-lark-ui` → **Settings → Trusted Publisher** and
+     add a **GitHub Actions** publisher with:
+     - **Organization or user**: `JustinIanAI`
+     - **Repository**: `agent-lark-ui`
+     - **Workflow filename**: `release.yml` (`.github/workflows/release.yml`)
+     - **Environment name**: `npm-release`
+   - Keep `publish-npm` on Node.js 24 (which bundles npm `>= 11.5.1`) without
+     `registry-url` or `NODE_AUTH_TOKEN` so npm exchanges the GitHub OIDC token
+     directly and publishes with provenance.
 
 ## Post-publish verification
 

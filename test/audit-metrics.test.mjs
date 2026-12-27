@@ -147,7 +147,7 @@ test('S1-T4: actor_hash is HMAC-SHA256 keyed from salt, never raw open_id', asyn
   assert.ok(rawText.includes('****'));
 });
 
-test('S1-T4: computeDecisionMetrics on empty events — zeros and null rate', async (t) => {
+test('S1-T4: computeDecisionMetrics on empty events — zeros and null rate', async () => {
   const metrics = computeDecisionMetrics({ events: [], outboxStatus: null });
   assert.equal(metrics.counts_by_state.sent, 0);
   assert.equal(metrics.counts_by_state.resolved, 0);
@@ -159,7 +159,7 @@ test('S1-T4: computeDecisionMetrics on empty events — zeros and null rate', as
   assert.equal(metrics.response_latency_ms.samples, 0);
 });
 
-test('S1-T4: closed_loop_rate set formula with worked truth-table examples', async (t) => {
+test('S1-T4: closed_loop_rate set formula with worked truth-table examples', async () => {
   const resolvedThenApplied = computeDecisionMetrics({
     events: [
       event({ request_id: 'r1' }),
@@ -211,7 +211,7 @@ test('S1-T4: closed_loop_rate set formula with worked truth-table examples', asy
   assert.equal(conflictLatestWins.closed_loop_rate, 1);
 });
 
-test('S1-T4: exact percentiles — nearest-rank S[ceil(p*N)-1]', async (t) => {
+test('S1-T4: exact percentiles — nearest-rank S[ceil(p*N)-1]', async () => {
   const events = [];
   for (let i = 1; i <= 10; i += 1) {
     events.push(
@@ -231,7 +231,7 @@ test('S1-T4: exact percentiles — nearest-rank S[ceil(p*N)-1]', async (t) => {
   assert.equal(metrics.response_latency_ms.p95, 60_000);
 });
 
-test('S1-T4: outbox counts injected; unmatched latency samples skipped', async (t) => {
+test('S1-T4: outbox counts injected; unmatched latency samples skipped', async () => {
   const metrics = computeDecisionMetrics({
     events: [
       event({ request_id: 'u1' }),
@@ -415,7 +415,7 @@ test('B3: missing audit directory with AGENT_LARK_AUDIT_SALT works', async (t) =
   }
 });
 
-test('B3: in-memory readEvents returns recorded events', async (t) => {
+test('B3: in-memory readEvents returns recorded events', async () => {
   const log = createAuditLog({
     now: () => NOW_ISO,
   });
@@ -426,7 +426,7 @@ test('B3: in-memory readEvents returns recorded events', async (t) => {
   assert.equal(events[0].request_id, 'mem1');
 });
 
-test('B4: resolved -> applied, 2 unauthorized, corrupt=3 exact truth table', async (t) => {
+test('B4: resolved -> applied, 2 unauthorized, corrupt=3 exact truth table', async () => {
   const events = [
     {
       event: 'decision_resolved',
@@ -599,7 +599,7 @@ test('R2-B3: concurrent rotation + readback keeps every event exactly once', asy
   assert.equal(new Set(requestIds).size, 8, 'no duplicate events after rotation');
 });
 
-test('R2-polish: response_latency_ms dedupes strictly by request_id', async (t) => {
+test('R2-polish: response_latency_ms dedupes strictly by request_id', async () => {
   const metrics = computeDecisionMetrics({
     events: [
       event({ request_id: 'lat1' }),
@@ -611,7 +611,7 @@ test('R2-polish: response_latency_ms dedupes strictly by request_id', async (t) 
   assert.equal(metrics.response_latency_ms.samples, 1, 'resolved + applied for one request_id = 1 sample');
 });
 
-test('R2-polish: execution_latency_ms dedupes by (request_id, execution_id)', async (t) => {
+test('R2-polish: execution_latency_ms dedupes by (request_id, execution_id)', async () => {
   const metrics = computeDecisionMetrics({
     events: [
       event({
@@ -731,7 +731,7 @@ for (let i = 0; i < 80; i += 1) {
 // R4 (Codex Round 4): token-fenced rotation claim + delayed-rotator fencing
 // ---------------------------------------------------------------------------
 
-function seedClaim(t, file, { pid, token, ageMs }) {
+function seedClaim(_t, file, { pid, token, ageMs }) {
   const claimPath = `${file}.rotate`;
   fs.writeFileSync(claimPath, JSON.stringify({ pid, token, created_at: Date.now() - ageMs }), { mode: 0o600 });
   fs.utimesSync(claimPath, new Date(Date.now() - ageMs), new Date(Date.now() - ageMs));

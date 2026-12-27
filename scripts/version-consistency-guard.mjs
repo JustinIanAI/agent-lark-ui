@@ -200,7 +200,7 @@ function scanStatic(root, expectedVersion, findings) {
     }
     if (lock) {
       const rootVersion = lock.version;
-      const pkgRootVersion = lock.packages && lock.packages[''] ? lock.packages[''].version : undefined;
+      const pkgRootVersion = lock.packages?.['']?.version;
       if (typeof rootVersion !== 'string' || typeof pkgRootVersion !== 'string') {
         push(findings, 'VERSION_LOCKFILE_INVALID', 'package-lock.json', 'lockfile root version fields are missing');
       } else if (rootVersion !== version || pkgRootVersion !== version) {
@@ -232,7 +232,7 @@ function scanStatic(root, expectedVersion, findings) {
   }
 
   const webhookText = readText(root, 'src/adapters/webhook.mjs');
-  if (webhookText === null || !webhookText.includes('agent-lark-ui/${readPackageVersion({ packageRoot })}')) {
+  if (webhookText === null || !webhookText.includes(`agent-lark-ui/\${readPackageVersion({ packageRoot })}`)) {
     push(
       findings,
       'VERSION_UA_NOT_DYNAMIC',

@@ -1859,7 +1859,7 @@ export class HitlRequestStore {
       if (id === excludeRequestId) continue;
       let state = initialState;
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        if (!state || !state.found || state.compacted) break;
+        if (!state?.found || state.compacted) break;
         const record = state.record;
         if (id === excludeRequestId || record.request_id === excludeRequestId) {
           break;
@@ -2367,8 +2367,8 @@ export class HitlRequestStore {
       const ids = [...active.keys()].sort((a, b) => a.localeCompare(b));
       const reclaimed = [];
       for (const id of ids) {
-        let state = active.get(id);
-        if (!state || !state.found || state.compacted) continue;
+        const state = active.get(id);
+        if (!state?.found || state.compacted) continue;
         if (state.record.status !== 'processing') continue;
         const isStale =
           explicitLease === undefined
@@ -2475,7 +2475,7 @@ export class HitlRequestStore {
         if (supersededByValue && id === supersededByValue) continue;
         let state = initialState;
         for (let attempt = 0; attempt < 3; attempt += 1) {
-          if (!state || !state.found || state.compacted) break;
+          if (!state?.found || state.compacted) break;
           const record = state.record;
           if (supersededByValue && record.request_id === supersededByValue) break;
           if (record.request?.subject_id !== subject) break;

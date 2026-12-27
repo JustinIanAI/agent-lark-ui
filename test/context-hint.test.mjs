@@ -199,7 +199,7 @@ test('context-hint: buildIncomingMessagePayload omits context_hint when argument
     text: 'hi',
     receivedAt: '2026-01-01T00:00:00.000Z',
   });
-  assert.equal(Object.prototype.hasOwnProperty.call(payload, 'context_hint'), false);
+  assert.equal(Object.hasOwn(payload, 'context_hint'), false);
   assert.deepEqual(payload, {
     event_type: 'im.message.receive_v1',
     sender_open_id: 'ou_user',
@@ -417,7 +417,7 @@ test('context-hint: batch payload always has top-level context_hint for new and 
   const legacyHandler = createIncomingHandler({
     config: makeConfig(),
     logger: captureLogger(),
-    fetchImpl: async (url, options) => {
+    fetchImpl: async (_url, options) => {
       legacyCalls.push(JSON.parse(options.body));
       return { ok: true, status: 202, text: async () => '' };
     },

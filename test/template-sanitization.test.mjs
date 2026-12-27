@@ -121,7 +121,7 @@ test('sanitizeTemplatePayload: domain-aware bounded deep copy and normalization'
   assert.deepEqual(sanitizeTemplatePayload(clean, []), clean);
   assert.notEqual(sanitizeTemplatePayload(clean, []), clean);
 
-  let cyclic = {};
+  const cyclic = {};
   cyclic.self = cyclic;
   assert.throws(() => sanitizeTemplatePayload(cyclic, []));
   const sparse = [];
@@ -135,7 +135,7 @@ test('sanitizeTemplatePayload: domain-aware bounded deep copy and normalization'
   let depth16 = 'leaf';
   for (let i = 0; i < 16; i += 1) depth16 = { next: depth16 };
   assert.doesNotThrow(() => sanitizeTemplatePayload(depth16, []));
-  let depth17 = { next: depth16 };
+  const depth17 = { next: depth16 };
   assert.throws(() => sanitizeTemplatePayload(depth17, []));
 
   const keyScrubbed = sanitizeTemplatePayload({ mysecret_url: 'https://x.test/a?token=1', mysecret: 'x' }, [
@@ -149,7 +149,7 @@ test('sanitizeTemplatePayload: domain-aware bounded deep copy and normalization'
   const polluted = JSON.parse('{"__proto__":{"polluted":true}}');
   const sanitizedPolluted = sanitizeTemplatePayload(polluted, []);
   assert.equal({}.polluted, undefined);
-  assert.equal(Object.prototype.hasOwnProperty.call(sanitizedPolluted, '__proto__'), true);
+  assert.equal(Object.hasOwn(sanitizedPolluted, '__proto__'), true);
 });
 
 test('sanitizeTemplateDiagnostic: single-line scrub, controls, safe truncation', () => {

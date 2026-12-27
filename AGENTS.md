@@ -34,7 +34,7 @@ npm run gate:release -- --stage static,c1,c2,c3,c4,c5,c6,c7,c10,release-docs
 #### What Each Command Runs
 
 - `npm run typecheck` — runs `tsc --noEmit` (TypeScript JSDoc type checking via `tsconfig.json` across `src/`, `bin/`, `scripts/`, and `test/`) and `npm run check:arch` (`scripts/check-arch.mjs`) to verify zero circular dependencies and one-way layering boundaries across `src/**/*.mjs`.
-- `npm run lint` — runs `biome check` (strict linting and formatting checks via `biome.json` across `src/`, `bin/`, `scripts/`, and `test/`), `npm run check:leaks`, `npm run check:docs-onboarding`, and `npm run check:links`.
+- `npm run lint` — runs `biome check --error-on-warnings` (strict linting and formatting checks via `biome.json` across `src/`, `bin/`, `scripts/`, and `test/`), `npm run check:leaks`, `npm run check:docs-onboarding`, and `npm run check:links`.
 - `npm run format` — runs `biome format --write` to auto-format `.mjs` modules in `src/`, `bin/`, `scripts/`, and `test/`.
 - `npm run build` — runs `npm run check:version && npm run check:tarball` (`scripts/tarball-hygiene-guard.mjs`) to validate version consistency and npm tarball hygiene.
 - `npm test` — runs `node --test test/*.test.mjs`.

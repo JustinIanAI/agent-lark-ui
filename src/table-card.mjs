@@ -637,7 +637,7 @@ function resolvePercentColumnWidths(columns, rows) {
 
   const base = shares.map((share) => Math.floor(share));
   const remainders = shares.map((share, index) => share - base[index]);
-  let deficit = budget - base.reduce((sum, value) => sum + value, 0);
+  const deficit = budget - base.reduce((sum, value) => sum + value, 0);
   if (deficit > 0) {
     const order = base
       .map((_, index) => ({ index, remainder: remainders[index] }))

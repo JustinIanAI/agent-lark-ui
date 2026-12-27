@@ -26,11 +26,7 @@ test('src/internal/utils.mjs helpers are private and not re-exported from src/in
     'escapeRegExp',
     'safeSlice',
   ]) {
-    assert.equal(
-      Object.prototype.hasOwnProperty.call(publicApi, name),
-      false,
-      `${name} must not be exported from src/index.mjs`,
-    );
+    assert.equal(Object.hasOwn(publicApi, name), false, `${name} must not be exported from src/index.mjs`);
   }
 });
 

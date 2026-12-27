@@ -342,7 +342,7 @@ export async function runC7({ repoRoot = undefined, packageDir = undefined, keep
         const harness = writeHarness(sandbox.root, 'seed-store.mjs', [
           "import assert from 'node:assert/strict';",
           `const pkg = ${JSON.stringify(effectivePackageDir)};`,
-          'const { normalizeDecisionRequest, HitlRequestStore } = await import(`file://${pkg}/src/index.mjs`);',
+          `const { normalizeDecisionRequest, HitlRequestStore } = await import(\`file://\${pkg}/src/index.mjs\`);`,
           `const store = new HitlRequestStore({ filePath: ${JSON.stringify(storePath)} });`,
           "const pending = normalizeDecisionRequest({ request_id: 'req_gate_pending', source_bot: 'release-gate', kind: 'approval', title: 'Gate', summary: 'Pending seed' });",
           'store.register(pending, {});',
@@ -482,7 +482,7 @@ export async function runC7({ repoRoot = undefined, packageDir = undefined, keep
       const harness = writeHarness(sandbox.root, 'seed-inbox.mjs', [
         "import assert from 'node:assert/strict';",
         `const pkg = ${JSON.stringify(effectivePackageDir)};`,
-        'const { createInboundInbox } = await import(`file://${pkg}/src/index.mjs`);',
+        `const { createInboundInbox } = await import(\`file://\${pkg}/src/index.mjs\`);`,
         "const t0 = Date.parse('2026-12-21T00:00:00.000Z');",
         `const inbox = createInboundInbox({ dir: ${JSON.stringify(inboxDir)}, now: () => t0, ackTimeoutMs: 60000, scrubber: (t) => String(t) });`,
         'const records = [',

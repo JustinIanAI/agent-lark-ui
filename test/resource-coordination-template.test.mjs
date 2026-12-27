@@ -542,7 +542,7 @@ test('Round 1 regression: normalizeMultiline collapses real CRLF/CR to LF', () =
   assert.equal(compiled.ok, true, JSON.stringify(compiled.errors));
   assert.ok(!compiled.request.summary.includes('\r'), 'summary must not contain CR');
   assert.equal(compiled.request.summary.split('\n').length, 400);
-  assert.ok(!compiled.blocks.some((b) => b.markdown && b.markdown.includes('\r')));
+  assert.ok(!compiled.blocks.some((b) => b.markdown?.includes('\r')));
 });
 
 test('Round 1 regression: chunkMarkdown splits on real newlines', () => {
@@ -602,7 +602,7 @@ test('Round 1 regression: summary markdown renders real revision interpolation',
   const summary = compiled.blocks[0].markdown;
   assert.ok(summary.includes('v2.0'), 'summary must render the real revision');
   assert.ok(summary.includes('[查看决策]'), 'summary must render the decision link');
-  assert.ok(!summary.includes('${decision.revision}'), 'no literal template placeholder');
+  assert.ok(!summary.includes(`\${decision.revision}`), 'no literal template placeholder');
 });
 
 test('Round 1 hardening: subject_id overlapping a configured secret fails closed SECRET_IN_SUBJECT', () => {

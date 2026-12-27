@@ -47,7 +47,7 @@ export function createOutboxWorker({
   leaseMs,
   backoffMs: backoffOverride,
   concurrency = DEFAULT_OUTBOX_CONCURRENCY,
-  auditLog = null,
+  auditLog: _auditLog = null,
 } = {}) {
   if (!store || typeof store.claimNext !== 'function') {
     throw new OutboxWorkerError('store must expose claimNext().');
@@ -195,7 +195,7 @@ export function createOutboxWorker({
     };
     const claimed = store.claimNext(nowFn(), claimOpts);
     // B1 guard: never deliver a terminal (dead_letter) entry.
-    if (!claimed || claimed.state !== 'in_flight') {
+    if (claimed?.state !== 'in_flight') {
       return {
         claimed: 0,
         delivered: 0,
@@ -303,7 +303,7 @@ export function createOutboxWorker({
         const claimed = store.claimNext(nowFn(), claimOpts);
         summary.dead_lettered += claimStats.deadLettered;
         // B1 guard: never deliver a terminal (dead_letter) entry.
-        if (!claimed || claimed.state !== 'in_flight') {
+        if (claimed?.state !== 'in_flight') {
           lastSkippedFuture = claimStats.skippedFuture;
           break;
         }

@@ -73,20 +73,6 @@ const NATIVE_TABLE = {
   ],
 };
 
-const LONG_TABLE = {
-  title: '发布方案对比',
-  columns: [
-    { name: 'plan', display_name: '方案' },
-    { name: 'detail', display_name: '说明' },
-  ],
-  rows: [
-    {
-      plan: '方案 A',
-      detail: '先在灰度环境观察核心指标，确认稳定后再逐步放量到全部线上实例。',
-    },
-  ],
-};
-
 const WIDE_TABLE = {
   title: '多区域容量矩阵',
   mode: 'wide_fallback',
@@ -373,7 +359,7 @@ test('CLI main --help prints usage without touching config', async () => {
   assert.equal(stderr.text, '');
 });
 
-test('CLI main --dry-run --json prints machine-readable plans for every mode', async (t) => {
+test('CLI main --dry-run --json prints machine-readable plans for every mode', async () => {
   const cases = /** @type {any[]} */ ([
     ['examples/table-native-metrics.json', 'native_table', 4, 5],
     ['examples/table-long-comparison.json', 'kv_cards', 3, 3],
@@ -548,6 +534,7 @@ test('bin/agent-lark-table.mjs dry-run proofs exit 0 for the three shipped examp
 });
 
 test('public API exports the table surface', () => {
+  const publicExports = /** @type {Record<string, any>} */ ({ ...publicApi });
   for (const name of [
     'NATIVE_TABLE_MAX_COLUMNS',
     'NATIVE_TABLE_MAX_CELL_VISUAL_WIDTH',
@@ -558,6 +545,6 @@ test('public API exports the table surface', () => {
     'renderTableCard',
     'sendTableCard',
   ]) {
-    assert.notEqual(publicApi[name], undefined, name);
+    assert.notEqual(publicExports[name], undefined, name);
   }
 });

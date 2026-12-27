@@ -280,7 +280,7 @@ test('catalog direct collisions fail closed and leave the global registry usable
   }
 });
 
-test('loader collision policy covers builtin, registered custom and duplicate external names atomically', (t) => {
+test('loader collision policy covers builtin, registered custom and duplicate external names atomically', () => {
   const dir = makeTempDir();
 
   const builtinFile = writeTemplate(dir, 'builtin-collision.json', definition({ template: 'pr-review' }));

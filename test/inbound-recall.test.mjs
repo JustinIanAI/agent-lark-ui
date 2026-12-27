@@ -138,7 +138,6 @@ test('V11-T2 recall: legacy v1.0 records get additive recall defaults and recall
 test('V11-T2 recall: received -> recalled and repeat is already_recalled without a new revision', (t) => {
   const { dir, inbox } = makeInbox(t);
   inbox.enqueue(baseRecord());
-  const before = recordFiles(dir).length;
   const result = inbox.markRecalled('om_1', {
     at: 1_700_000_000_500,
     recallType: 'group_owner',
@@ -450,7 +449,7 @@ test('V11-T2 recall: assertDispatchable validates members read-only and never wr
 });
 
 test('V11-T2 recall: markDispatched pre-checks all members and post-2xx finalizes recalled + peers', (t) => {
-  const { dir, inbox } = makeInbox(t);
+  const { inbox } = makeInbox(t);
   enqueueReady(inbox, { message_id: 'om_a' });
   enqueueReady(inbox, { message_id: 'om_b' });
   const claimed = inbox.claimBatch('oc_1', { at: 1000 });

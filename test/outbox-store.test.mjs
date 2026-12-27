@@ -38,11 +38,9 @@ function listStoreFiles(dir) {
 }
 
 test('S1-T1: versioned immutable revision layout with zero renameSync and zero lock files', async (t) => {
-  const dir = tmpDir(t);
   const file = outboxFile(t);
   const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
 
-  const webhookTuple = ['webhook', 'req:foo', null];
   const enqueued = store.enqueueUnique('webhook', {
     request_id: 'req:foo',
     execution_id: null,
@@ -79,7 +77,6 @@ test('S1-T1: versioned immutable revision layout with zero renameSync and zero l
 });
 
 test('S1-T1: O_NOFOLLOW hardening, bounded reads, quarantine oversized/non-regular files', async (t) => {
-  const dir = tmpDir(t);
   const file = outboxFile(t);
   const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
 
@@ -108,7 +105,6 @@ test('S1-T1: O_NOFOLLOW hardening, bounded reads, quarantine oversized/non-regul
 });
 
 test('S1-T1: enqueueUnique idempotency on the canonical tuple', async (t) => {
-  const dir = tmpDir(t);
   const file = outboxFile(t);
   const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
 
@@ -149,7 +145,6 @@ test('S1-T1: enqueueUnique idempotency on the canonical tuple', async (t) => {
 });
 
 test('S1-T1: claimNext increments attempts on claim and blocks second claim', async (t) => {
-  const dir = tmpDir(t);
   const file = outboxFile(t);
   const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
 
@@ -161,7 +156,6 @@ test('S1-T1: claimNext increments attempts on claim and blocks second claim', as
 });
 
 test('S1-T1: markDelivered/markFailed lease fencing rejects stale completions', async (t) => {
-  const dir = tmpDir(t);
   const file = outboxFile(t);
   const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
 
@@ -191,7 +185,6 @@ test('S1-T1: markDelivered/markFailed lease fencing rejects stale completions', 
 });
 
 test('S1-T1: markFailed schedules backoff and dead-letters at the bound', async (t) => {
-  const dir = tmpDir(t);
   const file = outboxFile(t);
   // Injectable clock: each claim advances time past the scheduled backoff.
   let clockMs = Date.parse(NOW_ISO);
@@ -230,7 +223,6 @@ test('S1-T1: markFailed schedules backoff and dead-letters at the bound', async 
 });
 
 test('S1-T1: reclaimExpiredLease returns expired in_flight to pending with attempts intact', async (t) => {
-  const dir = tmpDir(t);
   const file = outboxFile(t);
   const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
 
@@ -245,7 +237,6 @@ test('S1-T1: reclaimExpiredLease returns expired in_flight to pending with attem
 });
 
 test('S1-T1: compact publishes a tombstone revision first, then unlinks enumerated revisions', async (t) => {
-  const dir = tmpDir(t);
   const file = outboxFile(t);
   const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
 
@@ -288,7 +279,6 @@ test('S1-T1: compact publishes a tombstone revision first, then unlinks enumerat
 });
 
 test('S1-T1: scrub removes configured secrets from persisted payloads and errors', async (t) => {
-  const dir = tmpDir(t);
   const file = outboxFile(t);
   const store = createOutboxStore({
     filePath: file,
@@ -302,7 +292,7 @@ test('S1-T1: scrub removes configured secrets from persisted payloads and errors
     payload: { note: 'password hunter2 in payload' },
   });
   const claimed = store.claimNext(NOW_ISO);
-  const failed = store.markFailed(claimed.outbox_id, claimed.lease_id, 'secret hunter2 leaked');
+  store.markFailed(claimed.outbox_id, claimed.lease_id, 'secret hunter2 leaked');
 
   const persisted = readEntry(`${file}.d`, entry.outbox_id, 3);
   assert.equal(persisted.payload.note, 'password [REDACTED] in payload');
@@ -314,7 +304,6 @@ test('S1-T1: scrub removes configured secrets from persisted payloads and errors
 // ============================================================
 
 test('B1: claimNext returns null (never a dead_letter entry) at the bound', async (t) => {
-  const dir = tmpDir(t);
   const file = outboxFile(t);
   const store = createOutboxStore({
     filePath: file,
@@ -336,7 +325,6 @@ test('B1: claimNext returns null (never a dead_letter entry) at the bound', asyn
 });
 
 test('B1: markFailed computes next_attempt_at from failure now, not claim updated_at', async (t) => {
-  const dir = tmpDir(t);
   const file = outboxFile(t);
   const store = createOutboxStore({
     filePath: file,
@@ -358,7 +346,6 @@ test('B1: markFailed computes next_attempt_at from failure now, not claim update
 });
 
 test('B2: expired lease markDelivered throws STALE_LEASE (never commits delivered)', async (t) => {
-  const dir = tmpDir(t);
   const file = outboxFile(t);
   const store = createOutboxStore({
     filePath: file,
@@ -380,7 +367,6 @@ test('B2: expired lease markDelivered throws STALE_LEASE (never commits delivere
 });
 
 test('B2: wrong generation throws STALE_LEASE', async (t) => {
-  const dir = tmpDir(t);
   const file = outboxFile(t);
   const store = createOutboxStore({
     filePath: file,
@@ -398,7 +384,6 @@ test('B2: wrong generation throws STALE_LEASE', async (t) => {
 });
 
 test('B2: custom maxAttempts and original created_at preserved across transitions', async (t) => {
-  const dir = tmpDir(t);
   const file = outboxFile(t);
   const store = createOutboxStore({
     filePath: file,
@@ -435,11 +420,10 @@ test('B2: custom maxAttempts and original created_at preserved across transition
 });
 
 test('B7: status() twice on r1 valid + r2 corrupt is deterministic {pending:0, corrupt:1}', async (t) => {
-  const dir = tmpDir(t);
   const file = outboxFile(t);
   const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
 
-  const entry = store.enqueueUnique('webhook', { request_id: 'b7', execution_id: null });
+  store.enqueueUnique('webhook', { request_id: 'b7', execution_id: null });
   // Claim to create r2, then corrupt it directly (simulates torn write).
   store.claimNext(NOW_ISO);
   const storeDir = `${file}.d`;
@@ -456,7 +440,6 @@ test('B7: status() twice on r1 valid + r2 corrupt is deterministic {pending:0, c
 });
 
 test('B7: orphan .tmp-* files are cleaned up on recover()', async (t) => {
-  const dir = tmpDir(t);
   const file = outboxFile(t);
   const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
   store.enqueueUnique('webhook', { request_id: 'b7b', execution_id: null });
@@ -474,7 +457,6 @@ test('B7: orphan .tmp-* files are cleaned up on recover()', async (t) => {
 });
 
 test('B7: symlink entry is rejected and counted as corrupt', async (t) => {
-  const dir = tmpDir(t);
   const file = outboxFile(t);
   const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
   store.enqueueUnique('webhook', { request_id: 'b7c', execution_id: null });
@@ -495,7 +477,6 @@ test('B7: symlink entry is rejected and counted as corrupt', async (t) => {
 
 test('R2-B1: worker maxAttempts is honored — effective bound = min(entry, worker)', async (t) => {
   const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
-  const dir = tmpDir(t);
   const file = outboxFile(t);
   // DEFAULT store bound (8): the worker's maxAttempts:1 must tighten it.
   const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
@@ -517,7 +498,6 @@ test('R2-B1: worker maxAttempts is honored — effective bound = min(entry, work
 });
 
 test('R2-B1: entry.identity survives claimNext, markFailed, recover, markDelivered', async (t) => {
-  const dir = tmpDir(t);
   const file = outboxFile(t);
   const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
   const enqueued = store.enqueueUnique('card_patch', {
@@ -547,7 +527,6 @@ test('R2-B1: entry.identity survives claimNext, markFailed, recover, markDeliver
 });
 
 test('R2-B5: card_patch target_state "expired" is a valid enqueue identity', async (t) => {
-  const dir = tmpDir(t);
   const file = outboxFile(t);
   const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
   const entry = store.enqueueUnique('card_patch', {
@@ -562,7 +541,6 @@ test('R2-B5: card_patch target_state "expired" is a valid enqueue identity', asy
 });
 
 test('R2-B7: recover() preserves fresh .tmp-* files and deletes stale ones (10min age gate)', async (t) => {
-  const dir = tmpDir(t);
   const file = outboxFile(t);
   const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
   store.enqueueUnique('webhook', { request_id: 'r2b7', execution_id: null });
@@ -912,7 +890,7 @@ test('statusAsync matches status() across all states, archive, symlinks, dirs, o
   // 1. pending (1 rev)
   store.enqueueUnique('webhook', { request_id: 'sa_pending', execution_id: null });
   // 2. in_flight (2 revs)
-  const eInFlight = store.enqueueUnique('webhook', { request_id: 'sa_in_flight', execution_id: null });
+  store.enqueueUnique('webhook', { request_id: 'sa_in_flight', execution_id: null });
   // 3. delivered (3 revs: enqueue -> claim -> deliver)
   const eDelivered = store.enqueueUnique('webhook', { request_id: 'sa_delivered', execution_id: null });
   // 4. compacted (archived)

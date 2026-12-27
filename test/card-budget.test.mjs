@@ -305,7 +305,7 @@ test('unfit path returns closest fit plus exactly one CARD_BUDGET_UNFIT warning'
     { tag: 'markdown', content: 'passive ' + 'p'.repeat(3000) },
   ]);
   const tight = smallProfile({ card_byte_limit: 700 });
-  const { card: degraded, warnings } = degradeCardBudget(card, tight);
+  const { warnings } = degradeCardBudget(card, tight);
   assert.equal(warnings.length, 1);
   assert.equal(warnings[0].code, 'CARD_BUDGET_UNFIT');
   assert.equal(typeof warnings[0].bytes_over, 'number');

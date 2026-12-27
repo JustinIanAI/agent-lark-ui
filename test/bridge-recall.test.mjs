@@ -130,14 +130,6 @@ function makeEvent({ message: messageOverrides = {}, ...rest } = {}) {
   };
 }
 
-async function waitFor(predicate, { attempts = 1000 } = {}) {
-  for (let i = 0; i < attempts; i += 1) {
-    if (predicate()) return;
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-  throw new Error('waitFor timed out');
-}
-
 test('V11-T3: startBridge registers im.message.recalled_v1 alongside existing handlers and wires recall transitions', async (t) => {
   const dir = tempDir(t);
   /** @type {any} */
@@ -920,7 +912,7 @@ test('V11-T3: a failed lease-fenced releaseClaim during webhook failure never de
     },
   };
   let handler;
-  const fetchImpl = async (url, options) => {
+  const fetchImpl = async (_url, options) => {
     fetchCalls.push(JSON.parse(options.body));
     await handler.handleRecallEvent(
       recallEvent({
@@ -995,7 +987,7 @@ test('V11-T3: a stale claim cannot dead-letter an exhausted peer when lease owne
     inbox: wrappedInbox,
     sleep: async () => {},
     nowMs: () => T0 + 100,
-    fetchImpl: async (url, options) => {
+    fetchImpl: async (_url, options) => {
       fetchCalls.push(JSON.parse(options.body));
       return { ok: false, status: 500, text: async () => 'server down' };
     },
@@ -1034,7 +1026,7 @@ test('V11-T3: a post-2xx markDispatched failure is logged sanitized and never ro
     inbox: wrappedInbox,
     sleep: async () => {},
     nowMs: () => T0 + 100,
-    fetchImpl: async (url, options) => {
+    fetchImpl: async (_url, options) => {
       fetchCalls.push(options);
       return { ok: true, status: 202, text: async () => '' };
     },

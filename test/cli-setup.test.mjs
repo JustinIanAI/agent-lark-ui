@@ -600,8 +600,6 @@ test('setup claude dry-run previews planned merge without writes and fails on co
 test('setup env path precedence: --env-file > AGENT_ENV_FILE > FEISHU_ENV_FILE > existing resolver > MISSING_ENV_FILE', async (t) => {
   const dir = tmpDir(t);
   const pkgRoot = makePkgRoot(dir);
-  const command = defaultCommand(pkgRoot);
-  const flagPath = path.join(dir, 'flag.env');
   const agentPath = path.join(dir, 'agent.env');
   const feishuPath = path.join(dir, 'feishu.env');
   const cwdDir = path.join(dir, 'proj');

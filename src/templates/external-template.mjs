@@ -908,7 +908,7 @@ export function buildExternalTemplate(input, options = {}) {
   } catch {
     exampleResult = null;
   }
-  if (!exampleResult || !exampleResult.ok) {
+  if (!exampleResult?.ok) {
     const compileCode =
       exampleResult && typeof exampleResult.code === 'string' && exampleResult.code.length > 0
         ? exampleResult.code

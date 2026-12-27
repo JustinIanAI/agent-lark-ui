@@ -234,7 +234,7 @@ test('P1-2 reclaimStaleProcessing syncs with its operation clock', (t) => {
 
 const STORE_MODULE_URL = new URL('../src/hitl-store.mjs', import.meta.url).href;
 
-function childScript({ mode }) {
+function childScript({ mode: _mode }) {
   return `
 import fs from 'node:fs';
 import { HitlRequestStore } from ${JSON.stringify(STORE_MODULE_URL)};

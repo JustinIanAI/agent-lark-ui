@@ -251,21 +251,6 @@ function assertNoLockArtifacts(dir) {
   );
 }
 
-function seedTerminalRecords(file, specs) {
-  for (const spec of specs) {
-    writeRawRevision(
-      file,
-      spec.id,
-      1,
-      rawRecord(spec.id, spec.status, {
-        updated_at: spec.updated_at,
-        subject_id: spec.subject_id ?? null,
-        subject_generation: spec.subject_generation ?? null,
-      }),
-    );
-  }
-}
-
 function seedManyTerminal(file, count, { status = 'invalidated', baseMs = undefined, offsetMs = 1_000 } = {}) {
   const dir = storeDir(file);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -548,7 +533,7 @@ test('S1-T2.1 active lifecycle retains every revision file r000001..r(k)', (t) =
 
 test('S1-T2.1 all existing operations and in-memory mode preserve semantics', (t) => {
   const file = path.join(tmpDir(t), 'requests.json');
-  let clock = NOW_MS;
+  const clock = NOW_MS;
   const store = new HitlRequestStore({ filePath: file, now: () => new Date(clock) });
   store.register(normalized({ request_id: 'req_t2' }), { message_id: 'om', chat_id: 'oc' });
   assert.equal(store.get('req_t2').execution, null);

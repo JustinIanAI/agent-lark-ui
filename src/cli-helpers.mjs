@@ -92,7 +92,7 @@ export function shouldResolveDefaultChatId(
   for (const token of argv) {
     const name = argFlagName(token);
     if (skipSet.has(name)) return false;
-    if (reqSet !== null && reqSet.has(name)) hasRequired = true;
+    if (reqSet?.has(name)) hasRequired = true;
     if (targetSet.has(name)) hasTarget = true;
   }
   return hasRequired && !hasTarget;

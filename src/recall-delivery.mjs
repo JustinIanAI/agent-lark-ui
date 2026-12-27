@@ -92,7 +92,7 @@ export async function recallOutboundMessage({ client = undefined, messageId = un
     return { ok: false, code: INVALID_MESSAGE_ID_CODE, message: INVALID_MESSAGE_ID_MESSAGE };
   }
   const secretList = normalizeSecrets(secrets);
-  const api = client && client.im && client.im.message ? client.im.message : null;
+  const api = client?.im?.message ? client.im.message : null;
   if (!api || typeof api.delete !== 'function') {
     return {
       ok: false,

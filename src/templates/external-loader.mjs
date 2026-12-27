@@ -211,7 +211,7 @@ function readRegularFileFd(filePath, source, basename, secrets) {
     } catch {
       return { ok: false, error: ioError(source, basename, secrets) };
     }
-    if (!before || !before.isFile()) {
+    if (!before?.isFile()) {
       return { ok: false, error: pathUnsafe(source, basename, secrets, 'template path is not a regular file') };
     }
     if (typeof before.size !== 'number' || before.size > MAX_TEMPLATE_FILE_BYTES) {
@@ -242,13 +242,7 @@ function readRegularFileFd(filePath, source, basename, secrets) {
     } catch {
       return { ok: false, error: ioError(source, basename, secrets) };
     }
-    if (
-      !after ||
-      !after.isFile() ||
-      after.dev !== before.dev ||
-      after.ino !== before.ino ||
-      after.size !== before.size
-    ) {
+    if (!after?.isFile() || after.dev !== before.dev || after.ino !== before.ino || after.size !== before.size) {
       return {
         ok: false,
         error: pathUnsafe(source, basename, secrets, 'template file changed while reading'),
@@ -544,7 +538,7 @@ function loadDirectorySource(rawPath, source, secrets, seenNames) {
     } catch {
       return { ok: false, result: failure(ioError(source, rootBasename, secrets), secrets) };
     }
-    if (!fdStat || !fdStat.isDirectory()) {
+    if (!fdStat?.isDirectory()) {
       return { ok: false, result: failure(pathUnsafe(source, rootBasename, secrets), secrets) };
     }
   } finally {

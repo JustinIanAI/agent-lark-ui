@@ -675,7 +675,7 @@ function normalizeProtocolDiagnosticPath(path) {
   let fields = null;
   let pendingArray = null;
   let pendingScalar = false;
-  let spec = protocolFieldSpec(PROTOCOL_ROOT_FIELDS[rootField]);
+  const spec = protocolFieldSpec(PROTOCOL_ROOT_FIELDS[rootField]);
   if (spec.scalar) {
     pendingScalar = true;
   } else if (spec.array) {

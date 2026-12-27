@@ -402,10 +402,7 @@ test('buildEnvelopeJsonSchema and getSchema() sanitize and return defensive copi
   assert.deepEqual(PILOT_SCHEMA.required, ['request_id', 'topic']);
   assert.deepEqual(PILOT_SCHEMA.anyOf, [{ required: ['source_bot'] }, { required: ['source_agent'] }]);
   for (const field of COMMON_ENVELOPE_FIELDS) {
-    assert.ok(
-      Object.prototype.hasOwnProperty.call(PILOT_SCHEMA.properties, field),
-      `missing envelope property ${field}`,
-    );
+    assert.ok(Object.hasOwn(PILOT_SCHEMA.properties, field), `missing envelope property ${field}`);
   }
 
   const tpl = new PilotTemplate();

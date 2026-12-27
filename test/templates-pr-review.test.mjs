@@ -616,7 +616,7 @@ test('S2-T3: default guard activation — an over-budget input comes back fittin
   const overBudget = baseInput({
     diff_summary: 'z'.repeat(20_000),
     evidence_markdown: 'z'.repeat(20_000),
-    risks: Array.from({ length: 20 }, (_, index) => `风险 ${'w'.repeat(300)}`),
+    risks: Array.from({ length: 20 }, () => `风险 ${'w'.repeat(300)}`),
     checks: Array.from({ length: 50 }, (_, index) => ({
       name: `c${index}`,
       status: 'passed',

@@ -139,7 +139,7 @@ test('programmatic custom template is compiled and post-sanitized fail-closed', 
     name: 'registry-test-custom',
     version: '0.9',
     description: 'Custom template for registry tests',
-    validate(input) {
+    validate() {
       return { ok: true };
     },
     getSchema() {
@@ -150,7 +150,7 @@ test('programmatic custom template is compiled and post-sanitized fail-closed', 
         minimal_example: {},
       };
     },
-    compile(input, context) {
+    compile(input) {
       if (input?.throwSecret) {
         throw new Error(`boom pok-secret-token ${input.throwSecret}`);
       }

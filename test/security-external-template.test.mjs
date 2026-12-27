@@ -85,7 +85,6 @@ test('source audit: external modules contain no dynamic code execution or regexp
 });
 
 test('placeholder scanner stays linear under malformed amplification payloads', () => {
-  const raw = baseDefinition();
   const hostile = [
     '{{'.repeat(5000),
     '}}'.repeat(5000),
@@ -295,7 +294,6 @@ test('prototype pollution attempts through definition, example and input stay is
 });
 
 test('fuzz malformed declarations and inputs return structured envelopes without throwing', () => {
-  const base = baseDefinition();
   const mutations = [
     (raw) => {
       raw.template_schema_version = null;
@@ -395,6 +393,7 @@ test('fuzz malformed declarations and inputs return structured envelopes without
 });
 
 test('S2-T7 public API exports locked Slice 1/2 names and preserves existing exports', () => {
+  const rootExports = /** @type {Record<string, any>} */ ({ ...rootApi });
   for (const name of [
     'CONTRACT_CHANGE_TEMPLATE',
     'CONTRACT_CHANGE_SCHEMA_VERSION',
@@ -419,10 +418,10 @@ test('S2-T7 public API exports locked Slice 1/2 names and preserves existing exp
     'BUILTIN_TEMPLATE_NAMES',
     'createTemplateCatalog',
   ]) {
-    assert.notEqual(rootApi[name], undefined, `missing Slice 1 export ${name}`);
+    assert.notEqual(rootExports[name], undefined, `missing Slice 1 export ${name}`);
   }
   for (const numberName of ['CONTRACT_CHANGE_TEMPLATE', 'TECH_DECISION_TEMPLATE']) {
-    assert.equal(typeof rootApi[numberName], 'string');
+    assert.equal(typeof rootExports[numberName], 'string');
   }
   for (const fnName of [
     'contractChangeTemplate',
@@ -437,9 +436,9 @@ test('S2-T7 public API exports locked Slice 1/2 names and preserves existing exp
     'getTechDecisionSchema',
   ]) {
     if (fnName.endsWith('Template')) {
-      assert.equal(typeof rootApi[fnName], 'object', fnName);
+      assert.equal(typeof rootExports[fnName], 'object', fnName);
     } else {
-      assert.equal(typeof rootApi[fnName], 'function', fnName);
+      assert.equal(typeof rootExports[fnName], 'function', fnName);
     }
   }
   for (const fnName of [
@@ -448,7 +447,7 @@ test('S2-T7 public API exports locked Slice 1/2 names and preserves existing exp
     'buildExternalTemplate',
     'parseStrictJson',
   ]) {
-    assert.equal(typeof rootApi[fnName], 'function', fnName);
+    assert.equal(typeof rootExports[fnName], 'function', fnName);
   }
   assert.equal(rootApi.AGENT_LARK_TEMPLATES_ENV, 'AGENT_LARK_TEMPLATES_DIR');
   assert.equal(rootApi.MAX_TEMPLATE_FILE_BYTES, 262144);
@@ -484,7 +483,7 @@ test('S2-T7 public API exports locked Slice 1/2 names and preserves existing exp
     'runMcpStdio',
     'MCP_TOOLS',
   ]) {
-    assert.notEqual(rootApi[existing], undefined, `existing export missing: ${existing}`);
+    assert.notEqual(rootExports[existing], undefined, `existing export missing: ${existing}`);
   }
   assert.equal(new Set(Object.keys(rootApi)).size, Object.keys(rootApi).length);
 });

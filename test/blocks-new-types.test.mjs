@@ -215,18 +215,6 @@ test('diff_summary rejects negative counts and over-long key_files', () => {
   );
 });
 
-function matrixBlock(categories) {
-  return {
-    type: 'review_bug_matrix',
-    categories: categories.map((category) => ({
-      category,
-      p0: 1,
-      p1: 2,
-      p2: 3,
-    })),
-  };
-}
-
 test('review_bug_matrix renders native table with auto-summed totals', () => {
   const block = {
     type: 'review_bug_matrix',
@@ -492,7 +480,7 @@ test('R2-P2-5: guarded normalization descends into nested collapsible markdown',
   assert.ok(outer, 'outer collapsible_panel emitted');
   const innerMarkdown = outer.elements.find((el) => el.tag === 'markdown');
   assert.ok(
-    innerMarkdown && innerMarkdown.content.includes('⬜'),
+    innerMarkdown?.content.includes('⬜'),
     'nested markdown normalized by the descent (GFM task marker converted)',
   );
   assert.equal(

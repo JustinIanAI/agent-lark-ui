@@ -811,7 +811,7 @@ export function createInboundInbox({
     chatId = undefined,
     records = undefined,
     excludeMessageIds = undefined,
-    at = undefined,
+    at: _at = undefined,
     allRecords = undefined,
   } = {}) {
     if (!appendMerge) return null;
@@ -1348,7 +1348,7 @@ export function createInboundInbox({
    * re-derived from the exact re-queued membership; `append_of` is preserved
    * only when every requeued member carries the identical non-null object.
    */
-  function requeueUnacked(messageIds, { at = undefined } = {}) {
+  function requeueUnacked(messageIds, { at: _at = undefined } = {}) {
     const currents = [];
     for (const messageId of messageIds) {
       const record = readRecord(messageId);
@@ -1735,7 +1735,7 @@ export function createInboundInbox({
    * retry) vs terminal (>= max_retries → failed; the record still dispatches
    * with the raw text + failure note).
    */
-  function failEnrichment(messageId, { error = undefined, at = undefined } = {}) {
+  function failEnrichment(messageId, { error = undefined, at: _at = undefined } = {}) {
     const current = readRecord(messageId);
     if (isRecalledRecord(current)) return current;
     if (current.enrichment !== 'claimed') {

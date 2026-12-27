@@ -1177,7 +1177,7 @@ export function createOutboxStore({
     if (retentionOpt !== null && archiveTouched) {
       for (const [outboxId, items] of groupEntries(readDirNames(archiveDir)).entries()) {
         const entry = readLatestEntryInDir(archiveDir, items);
-        if (!entry || entry.state !== 'compacted') continue;
+        if (entry?.state !== 'compacted') continue;
         if (isoMs(entry.updated_at, NaN) <= nowMs - retentionOpt) {
           for (const item of items) {
             unlinkBestEffort(path.join(archiveDir, item.name));

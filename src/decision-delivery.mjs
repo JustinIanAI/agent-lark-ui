@@ -1043,7 +1043,7 @@ export async function sendDecisionRequest({
     return orphanFailure('STORE_READBACK_FAILED', `Store readback failed: ${detail}`, 'read_error');
   }
   let readbackReason = null;
-  if (!readbackStatus || readbackStatus.found !== true || !readbackRecord) {
+  if (readbackStatus?.found !== true || !readbackRecord) {
     readbackReason = 'missing_record';
   } else if (readbackStatus.status !== 'pending') {
     readbackReason = 'status_mismatch';

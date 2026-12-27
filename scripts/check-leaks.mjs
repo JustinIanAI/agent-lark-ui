@@ -106,7 +106,7 @@ export function runCheckLeaks({ cwd = process.cwd(), env = process.env } = {}) {
         // Deleted unstaged path still listed in the git index.
         continue;
       }
-      const code = error && error.code ? error.code : 'ERR_READ';
+      const code = error?.code ? error.code : 'ERR_READ';
       const message = error instanceof Error ? error.message : String(error);
       readErrors.push({ file, code, message });
       continue;

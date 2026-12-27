@@ -10,6 +10,16 @@
 
 export const DEFAULT_OUTBOX_CONCURRENCY = 4;
 const MAX_DRAIN_CLAIMS = 10_000;
+const DEFAULT_SYNC_METHOD_SYMBOL = Symbol.for('agent-lark-ui.outbox.defaultSyncMethod');
+
+function shouldUseAsyncMethod(store, syncName, asyncName) {
+  if (typeof store?.[asyncName] !== 'function') return false;
+  const syncFn = store?.[syncName];
+  if (typeof syncFn === 'function' && !syncFn[DEFAULT_SYNC_METHOD_SYMBOL]) {
+    return false;
+  }
+  return true;
+}
 
 export class OutboxWorkerError extends Error {
   /**
@@ -96,6 +106,34 @@ export function createOutboxWorker({
     return backoffFn(attempts);
   }
 
+  async function claimNextEntry(nowValue, claimOpts) {
+    if (shouldUseAsyncMethod(store, 'claimNext', 'claimNextAsync')) {
+      return await store.claimNextAsync(nowValue, claimOpts);
+    }
+    return store.claimNext(nowValue, claimOpts);
+  }
+
+  async function markEntryDelivered(outboxId, leaseId, opts) {
+    if (shouldUseAsyncMethod(store, 'markDelivered', 'markDeliveredAsync')) {
+      return await store.markDeliveredAsync(outboxId, leaseId, opts);
+    }
+    return store.markDelivered(outboxId, leaseId, opts);
+  }
+
+  async function markEntryFailed(outboxId, leaseId, error, opts) {
+    if (shouldUseAsyncMethod(store, 'markFailed', 'markFailedAsync')) {
+      return await store.markFailedAsync(outboxId, leaseId, error, opts);
+    }
+    return store.markFailed(outboxId, leaseId, error, opts);
+  }
+
+  async function deferEntry(outboxId, leaseId, opts) {
+    if (shouldUseAsyncMethod(store, 'defer', 'deferAsync')) {
+      return await store.deferAsync(outboxId, leaseId, opts);
+    }
+    return store.defer(outboxId, leaseId, opts);
+  }
+
   async function deliverEntry(entry) {
     let delivered = false;
     let deferred = false;
@@ -125,7 +163,7 @@ export function createOutboxWorker({
         // R2-B1: pass the claimed entry's generation and worker clock so
         // completion fencing is strict (never completes on a superseded
         // generation or expired lease).
-        store.markDelivered(entry.outbox_id, entry.lease_id, {
+        await markEntryDelivered(entry.outbox_id, entry.lease_id, {
           generation: entry.generation,
           now: nowFn(),
         });
@@ -140,8 +178,8 @@ export function createOutboxWorker({
       const resolvedDelayMs =
         deferDelayMs !== undefined ? deferDelayMs : backoffOverride !== undefined ? backoffMs(1) : baseBackoffMs;
       try {
-        if (typeof store.defer === 'function') {
-          store.defer(entry.outbox_id, entry.lease_id, {
+        if (typeof store.defer === 'function' || typeof store.deferAsync === 'function') {
+          await deferEntry(entry.outbox_id, entry.lease_id, {
             generation: entry.generation,
             now: nowFn(),
             delayMs: resolvedDelayMs,
@@ -149,7 +187,7 @@ export function createOutboxWorker({
           });
           return 'deferred';
         }
-        store.markFailed(entry.outbox_id, entry.lease_id, deferReason, {
+        await markEntryFailed(entry.outbox_id, entry.lease_id, deferReason, {
           generation: entry.generation,
           now: nowFn(),
           baseBackoffMs,
@@ -166,7 +204,7 @@ export function createOutboxWorker({
 
     const resolvedBackoffMs = backoffOverride !== undefined ? backoffMs(entry.attempts) : undefined;
     try {
-      const updated = store.markFailed(entry.outbox_id, entry.lease_id, failureError, {
+      const updated = await markEntryFailed(entry.outbox_id, entry.lease_id, failureError, {
         generation: entry.generation,
         now: nowFn(),
         baseBackoffMs,
@@ -193,7 +231,7 @@ export function createOutboxWorker({
       ...(leaseMs !== undefined ? { leaseMs } : {}),
       stats,
     };
-    const claimed = store.claimNext(nowFn(), claimOpts);
+    const claimed = await claimNextEntry(nowFn(), claimOpts);
     // B1 guard: never deliver a terminal (dead_letter) entry.
     if (!claimed || claimed.state !== 'in_flight') {
       return {
@@ -235,21 +273,55 @@ export function createOutboxWorker({
       return summary;
     }
 
-    const activeSlots = new Set();
     const activeRequestIds = new Set();
     const deferredRequestIds = new Set();
     let hitSafetyValve = false;
     let firstError = null;
+    let lastSkippedFuture = null;
+    let claimingCount = 0;
 
-    const launchEntry = (claimed) => {
-      const requestId = claimed.identity?.request_id ?? claimed.payload?.request_id ?? null;
-      const hasRequestId = typeof requestId === 'string' && requestId !== '';
-      if (hasRequestId) {
-        activeRequestIds.add(requestId);
-      }
-      summary.claimed += 1;
-
-      const slotPromise = (async () => {
+    const runSlot = async () => {
+      for (;;) {
+        if (signal?.aborted) {
+          summary.cancelled = true;
+          return;
+        }
+        if (firstError !== null) {
+          return;
+        }
+        if (summary.claimed + claimingCount >= MAX_DRAIN_CLAIMS) {
+          hitSafetyValve = true;
+          return;
+        }
+        claimingCount += 1;
+        let claimed = null;
+        const claimStats = { deadLettered: 0, skippedFuture: null };
+        try {
+          const claimOpts = { stats: claimStats };
+          if (leaseMs !== undefined) claimOpts.leaseMs = leaseMs;
+          if (activeRequestIds.size > 0 || deferredRequestIds.size > 0 || concurrency > 1) {
+            claimOpts.excludeRequestIds =
+              deferredRequestIds.size === 0 ? activeRequestIds : new Set([...activeRequestIds, ...deferredRequestIds]);
+          }
+          claimed = await claimNextEntry(nowFn(), claimOpts);
+        } catch (error) {
+          if (firstError === null) firstError = error;
+          return;
+        } finally {
+          claimingCount -= 1;
+        }
+        summary.dead_lettered += claimStats.deadLettered;
+        // B1 guard: never deliver a terminal (dead_letter) entry.
+        if (!claimed || claimed.state !== 'in_flight') {
+          lastSkippedFuture = claimStats.skippedFuture;
+          return;
+        }
+        const requestId = claimed.identity?.request_id ?? claimed.payload?.request_id ?? null;
+        const hasRequestId = typeof requestId === 'string' && requestId !== '';
+        if (hasRequestId) {
+          activeRequestIds.add(requestId);
+        }
+        summary.claimed += 1;
         try {
           const outcome = await deliverEntry(claimed);
           if (outcome === 'delivered') {
@@ -267,69 +339,18 @@ export function createOutboxWorker({
           }
         } catch (error) {
           if (firstError === null) firstError = error;
+          return;
         } finally {
           if (hasRequestId) {
             activeRequestIds.delete(requestId);
           }
-          activeSlots.delete(slotPromise);
         }
-      })();
-
-      activeSlots.add(slotPromise);
+      }
     };
 
-    let lastSkippedFuture = null;
+    const slots = Array.from({ length: concurrency }, () => runSlot());
+    await Promise.all(slots);
 
-    for (;;) {
-      while (activeSlots.size < concurrency) {
-        if (signal?.aborted) {
-          summary.cancelled = true;
-          break;
-        }
-        if (firstError !== null) {
-          break;
-        }
-        if (summary.claimed >= MAX_DRAIN_CLAIMS) {
-          hitSafetyValve = true;
-          break;
-        }
-        const claimStats = { deadLettered: 0, skippedFuture: null };
-        const claimOpts = { stats: claimStats };
-        if (leaseMs !== undefined) claimOpts.leaseMs = leaseMs;
-        if (activeRequestIds.size > 0 || deferredRequestIds.size > 0) {
-          claimOpts.excludeRequestIds =
-            deferredRequestIds.size === 0 ? activeRequestIds : new Set([...activeRequestIds, ...deferredRequestIds]);
-        }
-        const claimed = store.claimNext(nowFn(), claimOpts);
-        summary.dead_lettered += claimStats.deadLettered;
-        // B1 guard: never deliver a terminal (dead_letter) entry.
-        if (!claimed || claimed.state !== 'in_flight') {
-          lastSkippedFuture = claimStats.skippedFuture;
-          break;
-        }
-        launchEntry(claimed);
-        // Yield a microtask so fast/synchronous deliveries and AbortSignal
-        // cancellations settle promptly while async I/O stays in flight.
-        await Promise.resolve();
-      }
-
-      if (signal?.aborted) {
-        summary.cancelled = true;
-        break;
-      }
-      if (firstError !== null || hitSafetyValve) {
-        break;
-      }
-      if (activeSlots.size === 0) {
-        break;
-      }
-
-      await Promise.race(activeSlots);
-    }
-
-    if (activeSlots.size > 0) {
-      await Promise.all(activeSlots);
-    }
     if (firstError !== null) {
       throw firstError;
     }

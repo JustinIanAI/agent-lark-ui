@@ -9,6 +9,7 @@ import {
   groupRevisionFiles,
   mapBoundedAsync,
   publishCasFile,
+  publishCasFileAsync,
   readDirSafe,
   readDirSafeAsync,
   readHardenedText,
@@ -744,4 +745,172 @@ test('mapBoundedAsync bounds concurrency and yields between batches', async () =
   );
   assert.ok(maxInFlight <= 4, `expected maxInFlight <= 4, got ${maxInFlight}`);
   assert.equal(immediateRan, true);
+});
+
+test('publishCasFileAsync publishes atomically with 0o600, runs fh.sync before link, handles EEXIST, and cleans up temps', async (t) => {
+  const root = makeTmpDir(t);
+  const target = path.join(root, 'r1.json');
+  const temp1 = path.join(root, '.tmp-async-1');
+  const order = [];
+  const origOpen = fs.promises.open;
+  const origLink = fs.promises.link;
+
+  const res1 = await publishCasFileAsync({
+    tempPath: temp1,
+    targetPath: target,
+    text: '{"rev":1}',
+    fsync: true,
+    open: /** @type {any} */ (
+      async (p, flags, mode) => {
+        const fh = await origOpen(p, flags, mode);
+        const origSync = fh.sync.bind(fh);
+        fh.sync = async () => {
+          order.push('sync');
+          return origSync();
+        };
+        return fh;
+      }
+    ),
+    link: /** @type {any} */ (
+      async (src, dst) => {
+        order.push('link');
+        return origLink(src, dst);
+      }
+    ),
+  });
+  assert.deepEqual(res1, { ok: true });
+  assert.deepEqual(order, ['sync', 'link']);
+  assert.equal(fs.readFileSync(target, 'utf8'), '{"rev":1}');
+  assert.equal(fs.statSync(target).mode & 0o777, 0o600);
+  assert.equal(fs.existsSync(temp1), false);
+
+  // EEXIST conflict leaves existing target intact and cleans up temp file
+  const temp2 = path.join(root, '.tmp-async-2');
+  const res2 = await publishCasFileAsync({
+    tempPath: temp2,
+    targetPath: target,
+    text: '{"rev":2}',
+    fsync: true,
+  });
+  assert.deepEqual(res2, { ok: false, conflict: true });
+  assert.equal(fs.readFileSync(target, 'utf8'), '{"rev":1}');
+  assert.equal(fs.existsSync(temp2), false);
+});
+
+test('publishCasFileAsync cleans up temp on write/sync/link errors, respects onWriteError, and supports fsync:false + stampMs', async (t) => {
+  const root = makeTmpDir(t);
+  const origOpen = fs.promises.open;
+
+  // Write failure cleans up temp file and calls onWriteError
+  const tempWriteFail = path.join(root, '.tmp-async-write-fail');
+  let unlinkCalls = 0;
+  await assert.rejects(
+    () =>
+      publishCasFileAsync({
+        tempPath: tempWriteFail,
+        targetPath: path.join(root, 'write-fail.json'),
+        text: 'payload',
+        open: /** @type {any} */ (
+          async (p, flags, mode) => {
+            const fh = await origOpen(p, flags, mode);
+            fh.writeFile = async () => {
+              throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+            };
+            return fh;
+          }
+        ),
+        unlink: async (p) => {
+          unlinkCalls += 1;
+          await fs.promises.unlink(p);
+        },
+        onWriteError: (err) => Object.assign(new Error('write-wrapped'), { cause: err }),
+      }),
+    /** @type {(err: any) => any} */ ((err) => err.message === 'write-wrapped' && err.cause?.code === 'ENOSPC'),
+  );
+  assert.equal(unlinkCalls, 1);
+  assert.equal(fs.existsSync(tempWriteFail), false);
+
+  // Sync failure is not swallowed and cleans up temp file
+  const tempSyncFail = path.join(root, '.tmp-async-sync-fail');
+  await assert.rejects(
+    () =>
+      publishCasFileAsync({
+        tempPath: tempSyncFail,
+        targetPath: path.join(root, 'sync-fail.json'),
+        text: 'payload',
+        fsync: true,
+        open: /** @type {any} */ (
+          async (p, flags, mode) => {
+            const fh = await origOpen(p, flags, mode);
+            fh.sync = async () => {
+              throw Object.assign(new Error('EIO'), { code: 'EIO' });
+            };
+            return fh;
+          }
+        ),
+        onError: (err) => Object.assign(new Error('sync-wrapped'), { cause: err }),
+      }),
+    /** @type {(err: any) => any} */ ((err) => err.message === 'sync-wrapped' && err.cause?.code === 'EIO'),
+  );
+  assert.equal(fs.existsSync(tempSyncFail), false);
+
+  // Non-EEXIST link failure cleans up temp file and calls onLinkError
+  const tempLinkFail = path.join(root, '.tmp-async-link-fail');
+  await assert.rejects(
+    () =>
+      publishCasFileAsync({
+        tempPath: tempLinkFail,
+        targetPath: path.join(root, 'link-fail.json'),
+        text: 'payload',
+        link: async () => {
+          throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+        },
+        onLinkError: (err) => Object.assign(new Error('link-wrapped'), { cause: err }),
+      }),
+    /** @type {(err: any) => any} */ ((err) => err.message === 'link-wrapped' && err.cause?.code === 'EACCES'),
+  );
+  assert.equal(fs.existsSync(tempLinkFail), false);
+
+  // Write-phase EEXIST with onWriteError does not unlink pre-existing temp
+  const existingTemp = path.join(root, '.tmp-async-collision');
+  fs.writeFileSync(existingTemp, 'already-exists', 'utf8');
+  await assert.rejects(
+    () =>
+      publishCasFileAsync({
+        tempPath: existingTemp,
+        targetPath: path.join(root, 'collision-target.json'),
+        payload: { v: 1 },
+        onWriteError: (err, { phase, tempPath }) =>
+          Object.assign(new Error(`write-eexist:${phase}:${tempPath}`), { cause: err }),
+      }),
+    /** @type {(err: any) => any} */ (
+      (err) => err.message === `write-eexist:write:${existingTemp}` && err.cause?.code === 'EEXIST'
+    ),
+  );
+  assert.equal(fs.existsSync(existingTemp), true);
+
+  // fsync: false skips fh.sync and stampMs applies utimes
+  let syncCalled = false;
+  const stampMs = Date.UTC(2025, 0, 15, 12, 0, 0);
+  const targetStamp = path.join(root, 'async-stamp.json');
+  const stampRes = await publishCasFileAsync({
+    dir: root,
+    ensureDir: true,
+    targetPath: targetStamp,
+    text: '{"stamped":true}',
+    fsync: false,
+    stampMs,
+    open: /** @type {any} */ (
+      async (p, flags, mode) => {
+        const fh = await origOpen(p, flags, mode);
+        fh.sync = async () => {
+          syncCalled = true;
+        };
+        return fh;
+      }
+    ),
+  });
+  assert.deepEqual(stampRes, { ok: true });
+  assert.equal(syncCalled, false);
+  assert.equal(Math.trunc(fs.statSync(targetStamp).mtimeMs / 1000), Math.trunc(stampMs / 1000));
 });

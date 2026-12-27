@@ -1170,3 +1170,169 @@ test('store.defer reschedules without incrementing attempts or dead-lettering an
     (/** @type {any} */ err) => err.code === 'STALE_LEASE',
   );
 });
+
+test('async lifecycle: claimNextAsync, markDeliveredAsync, markFailedAsync, and deferAsync preserve B-02, fencing, scrubbing, and audit invariants', async (t) => {
+  const file = outboxFile(t);
+  let clockMs = NOW_MS;
+  const auditEvents = [];
+  const store = createOutboxStore({
+    filePath: file,
+    now: () => new Date(clockMs).toISOString(),
+    maxAttempts: 2,
+    leaseMs: 5_000,
+    scrubber: (text) => text.replace(/SECRET_TOKEN/g, '[REDACTED]'),
+    auditLog: {
+      record: (ev) => auditEvents.push(ev),
+    },
+  });
+
+  // 1. Delivered path + fencing errors
+  store.enqueueUnique('webhook', { request_id: 'async_ok', execution_id: null });
+  const c1 = await store.claimNextAsync(new Date(clockMs).toISOString());
+  assert.ok(c1);
+  assert.equal(c1.state, 'in_flight');
+  assert.equal(c1.attempts, 1);
+
+  await assert.rejects(
+    () => store.markDeliveredAsync(c1.outbox_id, 'wrong-lease', { generation: c1.generation }),
+    (/** @type {any} */ err) => err.code === 'STALE_LEASE',
+  );
+  await assert.rejects(
+    () => store.markDeliveredAsync(c1.outbox_id, c1.lease_id, { generation: c1.generation + 1 }),
+    (/** @type {any} */ err) => err.code === 'STALE_LEASE',
+  );
+
+  const delivered = await store.markDeliveredAsync(c1.outbox_id, c1.lease_id, {
+    generation: c1.generation,
+    now: new Date(clockMs).toISOString(),
+  });
+  assert.equal(delivered.state, 'delivered');
+  await assert.rejects(
+    () => store.markFailedAsync(c1.outbox_id, c1.lease_id, 'late'),
+    (/** @type {any} */ err) => err.code === 'ALREADY_TERMINAL',
+  );
+
+  // 2. Defer -> retry -> fail (scrubbed) -> dead_letter + terminal-only audit
+  store.enqueueUnique('webhook', { request_id: 'async_fail', execution_id: null });
+  const c2 = await store.claimNextAsync(new Date(clockMs).toISOString());
+  const deferred = await store.deferAsync(c2.outbox_id, c2.lease_id, {
+    generation: c2.generation,
+    now: new Date(clockMs).toISOString(),
+    delayMs: 1_000,
+    reason: 'busy with SECRET_TOKEN',
+  });
+  assert.equal(deferred.state, 'pending');
+  assert.equal(deferred.attempts, 0);
+  assert.equal(deferred.error, 'busy with [REDACTED]');
+
+  clockMs += 1_001;
+  const c3 = await store.claimNextAsync(new Date(clockMs).toISOString());
+  const failed1 = await store.markFailedAsync(c3.outbox_id, c3.lease_id, 'err SECRET_TOKEN', {
+    generation: c3.generation,
+    now: new Date(clockMs).toISOString(),
+    backoffMs: 1_000,
+  });
+  assert.equal(failed1.state, 'pending');
+  assert.equal(failed1.error, 'err [REDACTED]');
+  assert.equal(auditEvents.filter((e) => e.event === 'outbox_dead_letter').length, 0);
+
+  clockMs += 1_001;
+  const c4 = await store.claimNextAsync(new Date(clockMs).toISOString());
+  const dead = await store.markFailedAsync(c4.outbox_id, c4.lease_id, 'final boom', {
+    generation: c4.generation,
+    now: new Date(clockMs).toISOString(),
+  });
+  assert.equal(dead.state, 'dead_letter');
+  assert.equal(auditEvents.filter((e) => e.event === 'outbox_delivered').length, 1);
+  assert.equal(auditEvents.filter((e) => e.event === 'outbox_dead_letter').length, 1);
+
+  // 3. B-02 pre-claim dead-letter enforcement
+  const preEntry = store.enqueueUnique('webhook', { request_id: 'async_b02', execution_id: null, maxAttempts: 1 });
+  const cPre = await store.claimNextAsync(new Date(clockMs).toISOString());
+  assert.equal(cPre.outbox_id, preEntry.outbox_id);
+  store.reclaimExpiredLease(preEntry.outbox_id, clockMs + 10_000);
+  clockMs += 10_001;
+  const stats = { deadLettered: 0, skippedFuture: null };
+  const afterBound = await store.claimNextAsync(new Date(clockMs).toISOString(), { stats });
+  assert.equal(afterBound, null);
+  assert.equal(stats.deadLettered, 1);
+  assert.equal(store.status().dead_letter, 2);
+});
+
+test('async concurrency: overlapping claimNextAsync calls on same store claim distinct entries without racing', async (t) => {
+  const file = outboxFile(t);
+  const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+  for (let i = 0; i < 6; i += 1) {
+    store.enqueueUnique('webhook', { request_id: `par_${i}`, execution_id: null });
+  }
+
+  const results = await Promise.all(
+    Array.from({ length: 8 }, () => store.claimNextAsync(NOW_ISO, { excludeRequestIds: new Set() })),
+  );
+  const claimed = results.filter(Boolean);
+  assert.equal(claimed.length, 6);
+  const uniqueIds = new Set(claimed.map((e) => e.outbox_id));
+  assert.equal(uniqueIds.size, 6, 'every concurrent claimNextAsync winner must be distinct');
+});
+
+test('async compaction: compactAsync archives expired entries, prunes retained tombstones, and stops promptly on AbortSignal', async (t) => {
+  const file = outboxFile(t);
+  const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+  for (let i = 0; i < 12; i += 1) {
+    store.enqueueUnique('webhook', { request_id: `cmp_async_${i}`, execution_id: null });
+    const c = store.claimNext(NOW_ISO);
+    store.markDelivered(c.outbox_id, c.lease_id);
+  }
+
+  const compactAt = NOW_MS + OUTBOX_COMPACT_AFTER_MS + 10_000;
+
+  // Pre-aborted signal returns cancelled immediately without compacting.
+  const preAborted = new AbortController();
+  preAborted.abort();
+  const cancelled = await store.compactAsync(compactAt, { signal: preAborted.signal });
+  assert.equal(cancelled.compacted, 0);
+  assert.equal(cancelled.cancelled, true);
+
+  // Mid-run abort stops before compacting all 12 entries.
+  const midAbort = new AbortController();
+  let compactedSoFar = 0;
+  const origLink = fs.promises.link;
+  /** @type {any} */ (fs.promises).link = async (src, dst) => {
+    const res = await origLink(src, dst);
+    compactedSoFar += 1;
+    if (compactedSoFar >= 2) {
+      midAbort.abort();
+    }
+    return res;
+  };
+  let partial;
+  try {
+    partial = await store.compactAsync(compactAt, { signal: midAbort.signal });
+  } finally {
+    /** @type {any} */ (fs.promises).link = origLink;
+  }
+  assert.equal(partial.cancelled, true);
+  assert.ok(partial.compacted < 12, `expected partial compaction on abort, got ${partial.compacted}`);
+
+  // Full completion compacts all remaining entries with zero fs.fsyncSync calls.
+  let fsyncSyncCalls = 0;
+  const origFsyncSync = fs.fsyncSync;
+  /** @type {any} */ (fs).fsyncSync = (...args) => {
+    fsyncSyncCalls += 1;
+    return origFsyncSync.apply(fs, args);
+  };
+  let rest;
+  try {
+    rest = await store.compactAsync(compactAt);
+  } finally {
+    /** @type {any} */ (fs).fsyncSync = origFsyncSync;
+  }
+  assert.equal(fsyncSyncCalls, 0);
+  assert.equal(partial.compacted + rest.compacted, 12);
+  assert.equal(store.status().compacted, 12);
+
+  // Prune archived tombstones past retention window.
+  const pruned = await store.compactAsync(compactAt + 60_000, { tombstoneRetentionMs: 1_000 });
+  assert.equal(pruned.pruned, 12);
+  assert.equal(store.status().compacted, 0);
+});

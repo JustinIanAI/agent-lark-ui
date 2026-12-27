@@ -104,8 +104,9 @@ insufficient: protected roots under the real home (such as `~/.claude`,
      `test/`, `scripts/`, `docs/releases/<tag>.md`, and all `!docs/releases/...`
      exclusions from `package.json#files`) are absent from the tarball,
      generates `SHA256SUMS.txt`, and uploads both under a unique artifact name
-     (`release-<tag>-<run_id>`). Operators can also trigger `workflow_dispatch`
-     on `.github/workflows/release.yml` for a non-publishing dry run.
+     (`release-<tag>-<run_id>-<run_attempt>`). Operators can also trigger
+     `workflow_dispatch` on `.github/workflows/release.yml` for a non-publishing
+     dry run.
    - `release-gate` (read-only `contents: read`, Node.js 22, `fetch-depth: 0`)
      runs in parallel with `verify-and-pack` on a clean checkout using
      `npm run gate:release -- --stage all-offline,release-docs --codex-mode skip --report "${{ runner.temp }}/release-gate-report.json"`

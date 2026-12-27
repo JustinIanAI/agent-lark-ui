@@ -800,3 +800,274 @@ test('REQ-W35-016 regression: real HitlRequestStore performs one fresh disk read
   assert.equal(getCalls, 1, 'must perform exactly one fresh disk get() readback');
   assert.equal(getStatusCalls, 0, 'must not perform a redundant getStatus() disk read');
 });
+
+test('decision readback accepts concurrent pending -> processing -> resolved and still patches superseded card', async (t) => {
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'concurrent-resolved.json');
+  const now = () => '2026-12-15T14:00:00.000Z';
+
+  // Seed an older pending decision for the same subject_id.
+  const seedStore = new HitlRequestStore({ filePath: storePath, now });
+  const v1 = request({
+    request_id: 'req-deploy-v1',
+    subject_id: 'subj-deploy',
+    subject_revision: 'rev-1',
+  });
+  const regV1 = seedStore.registerAndSupersede(
+    v1,
+    { message_id: 'om_msg_v1', chat_id: 'oc_test_chat', created_at: now() },
+    { now: now(), reason: '对象版本已更新' },
+  );
+  assert.equal(regV1.ok, true);
+
+  const audit = [];
+  const { client, calls } = makeClient({
+    createImpl: () => ({ code: 0, data: { message_id: 'om_msg_v2' } }),
+  });
+
+  const v2 = request({
+    request_id: 'req-deploy-v2',
+    subject_id: 'subj-deploy',
+    subject_revision: 'rev-2',
+  });
+
+  const result = await sendDecisionRequest({
+    client,
+    request: v2,
+    chatId: 'oc_test_chat',
+    storePath,
+    now,
+    auditStore: { record: (event) => audit.push(event) },
+    storeFactory: ({ filePath, now: clock }) => {
+      const real = new HitlRequestStore({ filePath, now: clock });
+      const origRegister = real.registerAndSupersede.bind(real);
+      real.registerAndSupersede = (reqArg, metaArg, optsArg) => {
+        const res = origRegister(reqArg, metaArg, optsArg);
+        // Simulate fast operator click committing processing -> resolved before readback runs.
+        const workerStore = new HitlRequestStore({ filePath, now: clock });
+        const proc = workerStore.beginProcessing(
+          'req-deploy-v2',
+          {
+            operator_id: 'ou_operator_1',
+            choice_id: 'approve',
+          },
+          '2026-12-15T14:00:01.000Z',
+        );
+        assert.equal(proc.ok, true);
+        const resolved = workerStore.commitResolved(
+          'req-deploy-v2',
+          {
+            operator_id: 'ou_operator_1',
+            choice_id: 'approve',
+            choice_label: 'Approve',
+          },
+          {
+            lease_id: proc.record?.processing?.lease_id,
+            now: '2026-12-15T14:00:02.000Z',
+          },
+        );
+        assert.equal(resolved.ok, true);
+        return res;
+      };
+      return real;
+    },
+  });
+
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.request_id, 'req-deploy-v2');
+  assert.equal(result.message_id, 'om_msg_v2');
+  assert.deepEqual(result.superseded_request_ids, ['req-deploy-v1']);
+  assert.deepEqual(result.superseded_patch_errors, []);
+  assert.equal(
+    audit.some((e) => e.event === 'decision_sent' && e.request_id === 'req-deploy-v2'),
+    true,
+  );
+  // Only the superseded v1 card is patched; live resolved v2 card must stay intact.
+  assert.equal(calls.patch.length, 1);
+  assert.equal(calls.patch[0].path.message_id, 'om_msg_v1');
+  assert.doesNotMatch(calls.patch[0].data.content, /决策状态写入校验失败/);
+});
+
+test('decision readback handles concurrent pending -> invalidated with superseded_by without readback error', async (t) => {
+  const dir = tmpDir(t);
+  const storePath = path.join(dir, 'concurrent-invalidated.json');
+  const now = () => '2026-12-15T14:00:00.000Z';
+
+  const seedStore = new HitlRequestStore({ filePath: storePath, now });
+  const v1 = request({
+    request_id: 'req-deploy-v1',
+    subject_id: 'subj-deploy',
+    subject_revision: 'rev-1',
+  });
+  assert.equal(
+    seedStore.registerAndSupersede(
+      v1,
+      { message_id: 'om_msg_v1', chat_id: 'oc_test_chat', created_at: now() },
+      { now: now(), reason: '对象版本已更新' },
+    ).ok,
+    true,
+  );
+
+  const { client, calls } = makeClient({
+    createImpl: () => ({ code: 0, data: { message_id: 'om_msg_v2' } }),
+  });
+
+  const v2 = request({
+    request_id: 'req-deploy-v2',
+    subject_id: 'subj-deploy',
+    subject_revision: 'rev-2',
+  });
+
+  const result = await sendDecisionRequest({
+    client,
+    request: v2,
+    chatId: 'oc_test_chat',
+    storePath,
+    now,
+    storeFactory: ({ filePath, now: clock }) => {
+      const real = new HitlRequestStore({ filePath, now: clock });
+      const origRegister = real.registerAndSupersede.bind(real);
+      real.registerAndSupersede = (reqArg, metaArg, optsArg) => {
+        const res = origRegister(reqArg, metaArg, optsArg);
+        // Simulate a newer v3 registration superseding v2 before v2 readback finishes.
+        const concurrentStore = new HitlRequestStore({ filePath, now: clock });
+        const v3 = request({
+          request_id: 'req-deploy-v3',
+          subject_id: 'subj-deploy',
+          subject_revision: 'rev-3',
+        });
+        const regV3 = concurrentStore.registerAndSupersede(
+          v3,
+          { message_id: 'om_msg_v3', chat_id: 'oc_test_chat', created_at: '2026-12-15T14:00:01.000Z' },
+          { now: '2026-12-15T14:00:01.000Z', reason: '新版本已发布' },
+        );
+        assert.equal(regV3.ok, true);
+        return res;
+      };
+      return real;
+    },
+  });
+
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.request_id, 'req-deploy-v2');
+  assert.equal(result.message_id, 'om_msg_v2');
+  assert.deepEqual(result.superseded_request_ids, ['req-deploy-v1']);
+  assert.deepEqual(result.superseded_patch_errors, []);
+
+  // Both v1 (older superseded card) and v2 (concurrently superseded card) receive supersession patches,
+  // never a readback error card.
+  const patchByMessage = new Map(calls.patch.map((p) => [p.path.message_id, p.data.content]));
+  assert.equal(patchByMessage.has('om_msg_v1'), true);
+  assert.equal(patchByMessage.has('om_msg_v2'), true);
+  assert.doesNotMatch(patchByMessage.get('om_msg_v2'), /决策状态写入校验失败/);
+  assert.match(patchByMessage.get('om_msg_v2'), /新版本已发布/);
+  assert.match(patchByMessage.get('om_msg_v2'), /req-deploy-v3/);
+});
+
+test('decision readback accepts all valid lifecycle statuses and fails closed on ok:false or unknown status', async (t) => {
+  const dir = tmpDir(t);
+  const req = request();
+  const base = {
+    request: req,
+    chatId: 'oc_test_chat',
+    now: () => '2026-12-15T14:00:00.000Z',
+  };
+
+  const validStatuses = [
+    'pending',
+    'processing',
+    'resolved',
+    'applied',
+    'failed',
+    'invalidated',
+    'cancelled',
+    'expired',
+  ];
+  for (const status of validStatuses) {
+    const record = {
+      request_id: 'req_store_1',
+      request: { request_id: 'req_store_1' },
+      status,
+      message_id: 'om_store_1',
+      chat_id: 'oc_test_chat',
+    };
+    const store = {
+      registerAndSupersede: () => ({ ok: true, superseded: [] }),
+      getStatus: () => ({ ...record, found: true }),
+      get: () => record,
+    };
+    const { client, calls } = makeClient();
+    const res = await sendDecisionRequest({
+      ...base,
+      client,
+      storePath: path.join(dir, `valid-${status}.json`),
+      storeFactory: () => store,
+      readbackStore: store,
+    });
+    assert.equal(res.ok, true, `status=${status}: ${JSON.stringify(res)}`);
+    assert.equal(calls.patch.length, 0, `status=${status} without superseded_by should not patch card`);
+  }
+
+  // registerAndSupersede returning { ok: false, reason: 'conflict' } without throwing fails closed.
+  {
+    const { client, calls } = makeClient();
+    const res = await sendDecisionRequest({
+      ...base,
+      client,
+      storePath: path.join(dir, 'persist-ok-false.json'),
+      storeFactory: () => ({
+        registerAndSupersede: () => ({ ok: false, reason: 'conflict', superseded: [] }),
+      }),
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.persisted, false);
+    assert.equal(res.delivery, 'orphan');
+    assert.equal(res.orphan_card_patched, true);
+    assert.equal(res.error.code, 'STORE_PERSIST_FAILED');
+    assert.equal(res.error.reason, 'conflict');
+    assert.equal(calls.patch.length, 1);
+    assert.match(calls.patch[0].data.content, /决策状态写入校验失败/);
+  }
+
+  // Unknown lifecycle status fails closed with STORE_READBACK_FAILED (status_mismatch).
+  for (const badCase of [
+    {
+      label: 'unknown_in_both',
+      getStatusStatus: 'corrupted',
+      getStatus: 'corrupted',
+    },
+    {
+      label: 'unknown_in_record',
+      getStatusStatus: 'pending',
+      getStatus: 'corrupted',
+    },
+  ]) {
+    const baseRecord = {
+      request_id: 'req_store_1',
+      request: { request_id: 'req_store_1' },
+      message_id: 'om_store_1',
+      chat_id: 'oc_test_chat',
+    };
+    const store = {
+      registerAndSupersede: () => ({ ok: true, superseded: [] }),
+      getStatus: () => ({ ...baseRecord, found: true, status: badCase.getStatusStatus }),
+      get: () => ({ ...baseRecord, status: badCase.getStatus }),
+    };
+    const { client, calls } = makeClient();
+    const res = await sendDecisionRequest({
+      ...base,
+      client,
+      storePath: path.join(dir, `bad-${badCase.label}.json`),
+      storeFactory: () => store,
+      readbackStore: store,
+    });
+    assert.equal(res.ok, false, badCase.label);
+    assert.equal(res.persisted, false, badCase.label);
+    assert.equal(res.delivery, 'orphan', badCase.label);
+    assert.equal(res.error.code, 'STORE_READBACK_FAILED', badCase.label);
+    assert.equal(res.error.reason, 'status_mismatch', badCase.label);
+    assert.equal(res.orphan_card_patched, true, badCase.label);
+    assert.equal(calls.patch.length, 1, badCase.label);
+    assert.match(calls.patch[0].data.content, /决策状态写入校验失败/);
+  }
+});

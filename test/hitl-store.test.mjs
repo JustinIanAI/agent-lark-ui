@@ -496,3 +496,135 @@ test('legacy store rejects prototype-chain keys and preserves valid legacy recor
   assert.equal(migrated.imported, 1);
   assert.equal(validStore.get('req_legacy_1')?.request_id, 'req_legacy_1');
 });
+
+test('active processing lease takes precedence over expires_at in markExpired, beginProcessing, and resolve', (t) => {
+  const store = new HitlRequestStore({
+    filePath: path.join(tmpDir(t), 'active-lease-precedence.json'),
+    now: () => new Date('2026-12-15T14:30:00.000Z'),
+    processingLeaseMs: 120_000,
+  });
+  store.register(request({ expires_at: '2026-12-15T14:35:00.000Z' }), {
+    message_id: 'om_1',
+    chat_id: 'oc_1',
+  });
+
+  const startedAt = '2026-12-15T14:34:30.000Z';
+  const begun = store.beginProcessing(
+    'req_store_1',
+    {
+      operator_id: 'ou_owner',
+      event_id: 'evt_1',
+      choice_id: 'approve',
+      choice_label: '✅ 批准',
+      started_at: startedAt,
+    },
+    startedAt,
+  );
+  assert.equal(begun.ok, true);
+  const leaseId = begun.record.processing.lease_id;
+
+  // Past expires_at (14:35:00Z), but still inside active lease window (lease_expires_at = 14:36:30Z).
+  const afterExpiryWithinLease = '2026-12-15T14:35:30.000Z';
+  assert.equal(store.isExpired(store.get('req_store_1'), afterExpiryWithinLease), true);
+
+  const expiredAttempt = store.markExpired('req_store_1', 'timeout', afterExpiryWithinLease);
+  assert.equal(expiredAttempt.ok, false);
+  assert.equal(expiredAttempt.reason, 'processing');
+  assert.equal(expiredAttempt.record.status, 'processing');
+  assert.equal(expiredAttempt.record.processing.lease_id, leaseId);
+
+  const beginAttempt = store.beginProcessing(
+    'req_store_1',
+    { operator_id: 'ou_owner', event_id: 'evt_2', choice_id: 'reject', choice_label: '❌ 拒绝' },
+    afterExpiryWithinLease,
+  );
+  assert.equal(beginAttempt.ok, false);
+  assert.equal(beginAttempt.reason, 'already_processing');
+  assert.equal(beginAttempt.record.status, 'processing');
+  assert.equal(beginAttempt.record.processing.lease_id, leaseId);
+
+  const resolveAttempt = store.resolve(
+    'req_store_1',
+    { choice_id: 'reject', choice_label: '❌ 拒绝', operator_id: 'ou_owner', resolved_at: afterExpiryWithinLease },
+    afterExpiryWithinLease,
+  );
+  assert.equal(resolveAttempt.ok, false);
+  assert.equal(resolveAttempt.reason, 'processing');
+  assert.equal(resolveAttempt.record.status, 'processing');
+  assert.equal(resolveAttempt.record.processing.lease_id, leaseId);
+
+  // Stored record was never mutated by any of the refused calls.
+  const current = store.get('req_store_1');
+  assert.equal(current.status, 'processing');
+  assert.equal(current.processing.lease_id, leaseId);
+  assert.equal(current.resolution, null);
+
+  // Active lease holder can still commit cleanly after expires_at.
+  const committed = store.commitResolved(
+    'req_store_1',
+    { choice_id: 'approve', choice_label: '✅ 批准', operator_id: 'ou_owner', resolved_at: afterExpiryWithinLease },
+    { lease_id: leaseId, now: afterExpiryWithinLease },
+  );
+  assert.equal(committed.ok, true);
+  assert.equal(committed.record.status, 'resolved');
+  assert.equal(committed.record.processing, null);
+});
+
+test('stale processing lease clears processing when transitioning to expired or resolved', (t) => {
+  const afterBoth = '2026-12-15T14:37:00.000Z';
+  for (const method of ['markExpired', 'beginProcessing', 'resolve']) {
+    const store = new HitlRequestStore({
+      filePath: path.join(tmpDir(t), `stale-${method}.json`),
+      now: () => new Date('2026-12-15T14:30:00.000Z'),
+      processingLeaseMs: 120_000,
+    });
+    store.register(request({ expires_at: '2026-12-15T14:35:00.000Z' }), {
+      message_id: 'om_1',
+      chat_id: 'oc_1',
+    });
+    const begun = store.beginProcessing(
+      'req_store_1',
+      { operator_id: 'ou_owner', event_id: 'evt_1', choice_id: 'approve', started_at: '2026-12-15T14:34:30.000Z' },
+      '2026-12-15T14:34:30.000Z',
+    );
+    assert.equal(begun.ok, true);
+
+    let result;
+    if (method === 'markExpired') {
+      result = store.markExpired('req_store_1', 'stale timeout', afterBoth);
+      assert.equal(result.ok, true, method);
+    } else if (method === 'beginProcessing') {
+      result = store.beginProcessing('req_store_1', { operator_id: 'ou_owner', choice_id: 'reject' }, afterBoth);
+      assert.equal(result.ok, false, method);
+      assert.equal(result.reason, 'expired', method);
+    } else {
+      result = store.resolve('req_store_1', { choice_id: 'reject' }, afterBoth);
+      assert.equal(result.ok, false, method);
+      assert.equal(result.reason, 'expired', method);
+    }
+    assert.equal(result.record.status, 'expired', method);
+    assert.equal(result.record.processing, null, method);
+    assert.equal(store.get('req_store_1').status, 'expired', method);
+    assert.equal(store.get('req_store_1').processing, null, method);
+  }
+
+  // Stale processing lease resolved before expires_at also clears processing.
+  const store = new HitlRequestStore({
+    filePath: path.join(tmpDir(t), 'stale-resolve-before-expiry.json'),
+    now: () => new Date('2026-12-15T14:30:00.000Z'),
+    processingLeaseMs: 60_000,
+  });
+  store.register(request({ expires_at: '2026-12-15T14:40:00.000Z' }), {
+    message_id: 'om_1',
+    chat_id: 'oc_1',
+  });
+  store.beginProcessing(
+    'req_store_1',
+    { operator_id: 'ou_owner', event_id: 'evt_1', choice_id: 'approve', started_at: '2026-12-15T14:31:00.000Z' },
+    '2026-12-15T14:31:00.000Z',
+  );
+  const resolved = store.resolve('req_store_1', { choice_id: 'reject' }, '2026-12-15T14:33:00.000Z');
+  assert.equal(resolved.ok, true);
+  assert.equal(resolved.record.status, 'resolved');
+  assert.equal(resolved.record.processing, null);
+});

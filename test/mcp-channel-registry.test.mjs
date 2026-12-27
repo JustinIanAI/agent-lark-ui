@@ -146,7 +146,7 @@ function seedResolvedDecision(storePath, requestId, messageId = 'om_resolved_1')
     now: '2026-12-20T00:01:00.000Z',
   });
   assert.equal(begin.ok, true);
-  const resolved = store.resolve(
+  const resolved = store.commitResolved(
     requestId,
     {
       choice_id: 'approve',
@@ -154,7 +154,10 @@ function seedResolvedDecision(storePath, requestId, messageId = 'om_resolved_1')
       actor_open_id: 'ou_approver_1',
       resolved_at: '2026-12-20T00:01:01.000Z',
     },
-    '2026-12-20T00:01:01.000Z',
+    {
+      lease_id: begin.record.processing.lease_id,
+      now: '2026-12-20T00:01:01.000Z',
+    },
   );
   assert.equal(resolved.ok, true);
   return store;

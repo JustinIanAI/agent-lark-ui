@@ -558,7 +558,8 @@ test('local-hitl refused commit patches the terminal card matching the store sta
   const store = seeded.store;
   const originalCommit = store.commitResolved.bind(store);
   store.commitResolved = (...args) => {
-    store.markExpired('req_choice_1', 'expired by race');
+    const leaseExpiresAt = store.get('req_choice_1').processing.lease_expires_at;
+    store.markExpired('req_choice_1', 'expired by race', new Date(Date.parse(leaseExpiresAt) + 1_000));
     return originalCommit(...args);
   };
   const h = setupCallback(t, { localHitl: true, store });
@@ -604,7 +605,8 @@ test('local-hitl store error with refused rollback never claims resolved or patc
   const seeded = seedStore(t);
   const store = seeded.store;
   store.commitResolved = () => {
-    store.markExpired('req_choice_1', 'expired before failing commit');
+    const leaseExpiresAt = store.get('req_choice_1').processing.lease_expires_at;
+    store.markExpired('req_choice_1', 'expired before failing commit', new Date(Date.parse(leaseExpiresAt) + 1_000));
     throw new Error('commit failed after terminal transition');
   };
   const h = setupCallback(t, { localHitl: true, store });

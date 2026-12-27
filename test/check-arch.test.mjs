@@ -163,3 +163,53 @@ test('check:arch rejects synthetic protocol -> card-rendering inversion and igno
     `Expected protocol -> card-rendering LAYER_VIOLATION, got: ${JSON.stringify(result.errors)}`,
   );
 });
+
+test('check:arch enforces one-way layering for src/hitl-store/* and src/inbound-inbox/*', (t) => {
+  const rootDir = makeTempFixture(t, {
+    'src/hitl-store/policy.mjs': `import { store } from './storage.mjs';\nexport const p = store;\n`,
+    'src/hitl-store/storage.mjs': `import { leases } from './leases.mjs';\nexport const store = leases;\n`,
+    'src/hitl-store/leases.mjs': `export const leases = 1;\n`,
+    'src/templates/demo.mjs': `import { p } from '../hitl-store/policy.mjs';\nexport const t = p;\n`,
+    'src/security/demo.mjs': `import { p } from '../hitl-store/policy.mjs';\nexport const s = p;\n`,
+    'src/inbound-inbox/policy.mjs': `import { st } from './storage.mjs';\nexport const ip = st;\n`,
+    'src/inbound-inbox/storage.mjs': `import { b } from './batching.mjs';\nexport const st = b;\n`,
+    'src/inbound-inbox/batching.mjs': `export const b = 1;\n`,
+  });
+
+  assert.equal(classifyLayer('src/hitl-store/policy.mjs'), 'leaf');
+  assert.equal(classifyLayer('src/inbound-inbox/policy.mjs'), 'leaf');
+
+  const result = analyzeArchitecture({ rootDir });
+  assert.ok(
+    result.errors.some((err) =>
+      err.includes('FORBIDDEN_EDGE: src/hitl-store/policy.mjs -> src/hitl-store/storage.mjs'),
+    ),
+    `Expected hitl-store policy leaf violation, got: ${JSON.stringify(result.errors)}`,
+  );
+  assert.ok(
+    result.errors.some((err) =>
+      err.includes('FORBIDDEN_EDGE: src/hitl-store/storage.mjs -> src/hitl-store/leases.mjs'),
+    ),
+    `Expected hitl-store storage layering violation, got: ${JSON.stringify(result.errors)}`,
+  );
+  assert.ok(
+    result.errors.some((err) => err.includes('FORBIDDEN_EDGE: src/templates/demo.mjs -> src/hitl-store/policy.mjs')),
+    `Expected templates -> hitl-store/* violation, got: ${JSON.stringify(result.errors)}`,
+  );
+  assert.ok(
+    result.errors.some((err) => err.includes('FORBIDDEN_EDGE: src/security/demo.mjs -> src/hitl-store/policy.mjs')),
+    `Expected security -> hitl-store/* violation, got: ${JSON.stringify(result.errors)}`,
+  );
+  assert.ok(
+    result.errors.some((err) =>
+      err.includes('FORBIDDEN_EDGE: src/inbound-inbox/policy.mjs -> src/inbound-inbox/storage.mjs'),
+    ),
+    `Expected inbound-inbox policy leaf violation, got: ${JSON.stringify(result.errors)}`,
+  );
+  assert.ok(
+    result.errors.some((err) =>
+      err.includes('FORBIDDEN_EDGE: src/inbound-inbox/storage.mjs -> src/inbound-inbox/batching.mjs'),
+    ),
+    `Expected inbound-inbox storage layering violation, got: ${JSON.stringify(result.errors)}`,
+  );
+});

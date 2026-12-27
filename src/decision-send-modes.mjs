@@ -14,7 +14,7 @@ import { computeDecisionMetrics, createAuditLog } from './audit-metrics.mjs';
 import { BLOCKS_SCHEMA } from './blocks.mjs';
 import { resolveFeishuChannel } from './channels/feishu-runtime.mjs';
 import { UsageError, createInboxClock, resolveAckSleep, scrubSecrets } from './cli-helpers.mjs';
-import { ConfigError, loadConfig, resolveFeishuDomain } from './config.mjs';
+import { ConfigError, loadConfig, resolveAuditPath, resolveFeishuDomain } from './config.mjs';
 import {
   buildFeedDedupContext,
   compileDecisionPayload,
@@ -54,13 +54,21 @@ import {
 import { getHostRegisteredComposerAdapter } from './ui-composer.mjs';
 
 function resolveAuditLog({ options, env, config = null, now = undefined }) {
-  const auditPath =
-    options.auditPath ??
-    (typeof env.AGENT_LARK_AUDIT_PATH === 'string' && env.AGENT_LARK_AUDIT_PATH.trim() !== ''
-      ? env.AGENT_LARK_AUDIT_PATH
-      : (config?.auditPath ?? null));
+  const envObj = env ?? {};
+  let auditPath =
+    typeof options.auditPath === 'string' && options.auditPath.trim() !== '' ? options.auditPath.trim() : null;
+  if (!auditPath) {
+    try {
+      auditPath = resolveAuditPath({ env: envObj, envFile: options.envFile });
+    } catch {
+      auditPath = null;
+    }
+  }
+  if (!auditPath && typeof config?.auditPath === 'string' && config.auditPath.trim() !== '') {
+    auditPath = config.auditPath.trim();
+  }
   if (!auditPath) return null;
-  const auditSecrets = collectServiceSecrets(env, config);
+  const auditSecrets = collectServiceSecrets(envObj, config);
   return createAuditLog({
     filePath: auditPath,
     ...(now ? { now } : {}),

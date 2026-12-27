@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   createFeedDedup,
+  DEFAULT_MAX_CAS_ATTEMPTS,
   FEED_COMPACT_AFTER_REVISIONS,
   FEED_DEDUP_VERSION,
   FeedDedupError,
@@ -805,4 +806,304 @@ test('perf regression: compact() compacts chat-* revisions into a single chat_sn
   assert.equal(next.action, 'coalesce');
   assert.equal(next.reason, 'burst_cap_exceeded');
   assert.equal(next.suppressed_count, totalSends);
+});
+
+// ---------------------------------------------------------------------------
+// Bounded iterative CAS loop & on-disk revision watermark regressions
+// ---------------------------------------------------------------------------
+
+test('CAS resilience: maxCasAttempts validates positive integers and defaults safely', () => {
+  assert.equal(Number.isInteger(DEFAULT_MAX_CAS_ATTEMPTS) && DEFAULT_MAX_CAS_ATTEMPTS >= 1, true);
+  for (const invalid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '4']) {
+    assert.throws(
+      () => createFeedDedup({ filePath: null, maxCasAttempts: /** @type {any} */ (invalid) }),
+      (error) => error instanceof TypeError,
+      `must reject maxCasAttempts=${String(invalid)}`,
+    );
+  }
+});
+
+test('CAS resilience: corrupt chat-*-r000002.json leapfrogs to r000003 without RangeError', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'feed.json');
+  const storeDir = `${file}.d`;
+  fs.mkdirSync(storeDir, { recursive: true });
+
+  const chatId = 'oc_corrupt_chat_tail';
+  const chatHash = sha256Hex(chatId);
+  const firstKeyHash = sha256Hex(JSON.stringify([chatId, 'k-1']));
+
+  // Valid chat r1 with 1 live send (cap is 2) + truncated/corrupt chat r2.
+  fs.writeFileSync(
+    path.join(storeDir, `chat-${chatHash}-r000001.json`),
+    JSON.stringify({
+      store_version: FEED_DEDUP_VERSION,
+      revision: 1,
+      chat_hash: chatHash,
+      chat_id: chatId,
+      type: 'chat',
+      window: [{ key: firstKeyHash, at: NOW, priority: 'normal', subject_id: null }],
+      created_at: NOW,
+      updated_at: NOW,
+    }),
+    'utf8',
+  );
+  fs.writeFileSync(path.join(storeDir, `chat-${chatHash}-r000002.json`), '{"store_version":1,"rev', 'utf8');
+
+  const guard = createFeedDedup({
+    filePath: file,
+    now: () => NOW,
+    cooldownMs: 30_000,
+    burstWindowMs: 300_000,
+    burstCapPerWindow: 2,
+  });
+
+  const decision = guard.decide({
+    chatId,
+    dedupKey: 'k-2',
+    priority: 'normal',
+    urgency: 'normal',
+    subjectId: null,
+    eventType: 'run',
+    at: NOW,
+  });
+  assert.equal(decision.action, 'send');
+  assert.equal(decision.reason, 'within_burst_budget');
+
+  const chatR3Path = path.join(storeDir, `chat-${chatHash}-r000003.json`);
+  assert.equal(fs.existsSync(chatR3Path), true, 'new chat revision must leapfrog corrupt r000002 to r000003');
+  const chatR3 = JSON.parse(fs.readFileSync(chatR3Path, 'utf8'));
+  assert.equal(chatR3.revision, 3);
+  assert.equal(chatR3.window.length, 2, 'live window state from r000001 must be preserved in r000003');
+});
+
+test('CAS resilience: corrupt f-*-r000002.json leapfrogs to r000003, uses 1 chat slot, and allows unrelated key', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'feed.json');
+  const storeDir = `${file}.d`;
+  fs.mkdirSync(storeDir, { recursive: true });
+
+  const chatId = 'oc_corrupt_key_tail';
+  const chatHash = sha256Hex(chatId);
+  const keyHash = sha256Hex(JSON.stringify([chatId, 'k-corrupt']));
+  const oldAt = new Date(Date.parse(NOW) - 60_000).toISOString();
+
+  // Valid key r1 (past 30s cooldown) + corrupt key r2.
+  fs.writeFileSync(
+    path.join(storeDir, `f-${keyHash}-r000001.json`),
+    JSON.stringify({
+      store_version: FEED_DEDUP_VERSION,
+      revision: 1,
+      canonical_key: keyHash,
+      chat_id: chatId,
+      type: 'entry',
+      last_sent_at: oldAt,
+      window: [{ at: oldAt, priority: 'normal', subject_id: null }],
+      created_at: oldAt,
+      updated_at: oldAt,
+    }),
+    'utf8',
+  );
+  fs.writeFileSync(path.join(storeDir, `f-${keyHash}-r000002.json`), '{not-valid-json', 'utf8');
+
+  const guard = createFeedDedup({
+    filePath: file,
+    now: () => NOW,
+    cooldownMs: 30_000,
+    burstWindowMs: 300_000,
+    burstCapPerWindow: 2,
+  });
+
+  const first = guard.decide({
+    chatId,
+    dedupKey: 'k-corrupt',
+    priority: 'normal',
+    urgency: 'normal',
+    subjectId: null,
+    eventType: 'run',
+    at: NOW,
+  });
+  assert.equal(first.action, 'send');
+  assert.equal(first.reason, 'within_burst_budget');
+
+  const keyR3Path = path.join(storeDir, `f-${keyHash}-r000003.json`);
+  assert.equal(fs.existsSync(keyR3Path), true, 'new key revision must leapfrog corrupt r000002 to r000003');
+
+  const chatFilesAfterFirst = fs.readdirSync(storeDir).filter((name) => name.startsWith(`chat-${chatHash}-`));
+  assert.deepEqual(chatFilesAfterFirst, [`chat-${chatHash}-r000001.json`], 'exactly one chat revision written');
+
+  // Unrelated key in the same chat must still have remaining burst budget (cap is 2).
+  const unrelated = guard.decide({
+    chatId,
+    dedupKey: 'k-unrelated',
+    priority: 'normal',
+    urgency: 'normal',
+    subjectId: null,
+    eventType: 'run',
+    at: NOW,
+  });
+  assert.equal(unrelated.action, 'send', 'unrelated key must not be falsely coalesced');
+  assert.equal(unrelated.reason, 'within_burst_budget');
+});
+
+test('CAS resilience: persistent EEXIST in reserveChatWindow terminates after maxCasAttempts with FeedDedupError', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'feed.json');
+  const guard = createFeedDedup({
+    filePath: file,
+    now: () => NOW,
+    maxCasAttempts: 4,
+  });
+
+  let chatLinkAttempts = 0;
+  const mutableFs = /** @type {any} */ (fs);
+  const origLinkSync = mutableFs.linkSync;
+  mutableFs.linkSync = (srcPath, dstPath) => {
+    if (typeof dstPath === 'string' && path.basename(dstPath).startsWith('chat-')) {
+      chatLinkAttempts += 1;
+      const err = /** @type {NodeJS.ErrnoException} */ (new Error('EEXIST: simulated chat CAS conflict'));
+      err.code = 'EEXIST';
+      throw err;
+    }
+    return origLinkSync.call(fs, srcPath, dstPath);
+  };
+  t.after(() => {
+    mutableFs.linkSync = origLinkSync;
+  });
+
+  assert.throws(
+    () =>
+      guard.decide({
+        chatId: 'oc_chat_cas_exhaust',
+        dedupKey: 'k-cas',
+        priority: 'normal',
+        urgency: 'normal',
+        subjectId: null,
+        eventType: 'run',
+        at: NOW,
+      }),
+    (error) =>
+      error instanceof FeedDedupError &&
+      /CAS conflict limit exceeded/i.test(error.message) &&
+      error.message.includes('4 attempts'),
+  );
+  assert.equal(chatLinkAttempts, 4, 'must attempt exactly maxCasAttempts times before throwing');
+});
+
+test('CAS resilience: persistent EEXIST in decide key publish terminates after maxCasAttempts and reserves only 1 chat slot', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'feed.json');
+  const storeDir = `${file}.d`;
+  const guard = createFeedDedup({
+    filePath: file,
+    now: () => NOW,
+    burstCapPerWindow: 5,
+    maxCasAttempts: 3,
+  });
+
+  let chatLinkAttempts = 0;
+  let keyLinkAttempts = 0;
+  const mutableFs = /** @type {any} */ (fs);
+  const origLinkSync = mutableFs.linkSync;
+  mutableFs.linkSync = (srcPath, dstPath) => {
+    if (typeof dstPath === 'string') {
+      const base = path.basename(dstPath);
+      if (base.startsWith('chat-')) {
+        chatLinkAttempts += 1;
+      } else if (base.startsWith('f-')) {
+        keyLinkAttempts += 1;
+        const err = /** @type {NodeJS.ErrnoException} */ (new Error('EEXIST: simulated key CAS conflict'));
+        err.code = 'EEXIST';
+        throw err;
+      }
+    }
+    return origLinkSync.call(fs, srcPath, dstPath);
+  };
+  t.after(() => {
+    mutableFs.linkSync = origLinkSync;
+  });
+
+  assert.throws(
+    () =>
+      guard.decide({
+        chatId: 'oc_key_cas_exhaust',
+        dedupKey: 'k-cas-exhaust',
+        priority: 'normal',
+        urgency: 'normal',
+        subjectId: null,
+        eventType: 'run',
+        at: NOW,
+      }),
+    (error) =>
+      error instanceof FeedDedupError &&
+      /CAS conflict limit exceeded/i.test(error.message) &&
+      error.message.includes('3 attempts'),
+  );
+  assert.equal(keyLinkAttempts, 3, 'key publish must stop after maxCasAttempts iterations');
+  assert.equal(chatLinkAttempts, 1, 'chat burst slot must be reserved at most once per decide() call');
+
+  const chatFiles = fs.readdirSync(storeDir).filter((name) => name.startsWith('chat-'));
+  assert.equal(chatFiles.length, 1, 'only one chat revision file should be written');
+});
+
+test('CAS resilience: compact() snapshots past corrupt highest key and chat revisions and cleans them up', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'feed.json');
+  const storeDir = `${file}.d`;
+  const totalSends = FEED_COMPACT_AFTER_REVISIONS;
+  const guard = createFeedDedup({
+    filePath: file,
+    now: () => NOW,
+    cooldownMs: 1_000,
+    burstWindowMs: 300_000,
+    burstCapPerWindow: totalSends + 5,
+  });
+
+  const chatId = 'oc_compact_corrupt_tail';
+  const dedupKey = 'k-compact-corrupt';
+  const keyHash = sha256Hex(JSON.stringify([chatId, dedupKey]));
+  const chatHash = sha256Hex(chatId);
+
+  for (let i = 0; i < totalSends; i += 1) {
+    const at = new Date(Date.parse(NOW) + i * 2_000).toISOString();
+    const d = guard.decide({
+      chatId,
+      dedupKey,
+      priority: 'normal',
+      urgency: 'normal',
+      subjectId: null,
+      eventType: 'run',
+      at,
+    });
+    assert.equal(d.action, 'send');
+  }
+
+  // Inject corrupt tail files at r(totalSends + 1) for both key and chat chains.
+  const corruptRev = String(totalSends + 1).padStart(6, '0');
+  const corruptKeyFile = `f-${keyHash}-r${corruptRev}.json`;
+  const corruptChatFile = `chat-${chatHash}-r${corruptRev}.json`;
+  fs.writeFileSync(path.join(storeDir, corruptKeyFile), '{truncated-key', 'utf8');
+  fs.writeFileSync(path.join(storeDir, corruptChatFile), '{truncated-chat', 'utf8');
+
+  const result = guard.compact();
+  assert.equal(result.compacted, 2, 'must compact both key and chat chains past corrupt tail files');
+
+  const remaining = fs.readdirSync(storeDir);
+  const expectedRev = totalSends + 2;
+  const expectedSuffix = `r${String(expectedRev).padStart(6, '0')}.json`;
+  assert.deepEqual(
+    remaining.sort(),
+    [`chat-${chatHash}-${expectedSuffix}`, `f-${keyHash}-${expectedSuffix}`],
+    'only the new snapshots at maxOnDiskRevision + 1 should remain after cleanup',
+  );
+
+  const keySnap = JSON.parse(fs.readFileSync(path.join(storeDir, `f-${keyHash}-${expectedSuffix}`), 'utf8'));
+  assert.equal(keySnap.type, 'snapshot');
+  assert.equal(keySnap.revision, expectedRev);
+  assert.equal(keySnap.window.length, totalSends);
+
+  const chatSnap = JSON.parse(fs.readFileSync(path.join(storeDir, `chat-${chatHash}-${expectedSuffix}`), 'utf8'));
+  assert.equal(chatSnap.type, 'chat_snapshot');
+  assert.equal(chatSnap.revision, expectedRev);
+  assert.equal(chatSnap.window.length, totalSends);
 });

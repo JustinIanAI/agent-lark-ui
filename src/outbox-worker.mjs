@@ -39,6 +39,7 @@ export class OutboxWorkerError extends Error {
  *   now?: () => string,
  *   nowMs?: () => number,
  *   maxAttempts?: number,
+ *   maxDefers?: number,
  *   baseBackoffMs?: number,
  *   maxBackoffMs?: number,
  *   leaseMs?: number,
@@ -52,6 +53,7 @@ export function createOutboxWorker({
   deliver,
   now = () => new Date().toISOString(),
   maxAttempts = 8,
+  maxDefers = undefined,
   baseBackoffMs = 1000,
   maxBackoffMs = 60_000,
   leaseMs,
@@ -67,6 +69,9 @@ export function createOutboxWorker({
   }
   if (maxAttempts !== undefined && (!Number.isInteger(maxAttempts) || maxAttempts < 1)) {
     throw new OutboxWorkerError('maxAttempts must be a positive integer.');
+  }
+  if (maxDefers !== undefined && (!Number.isInteger(maxDefers) || maxDefers < 1)) {
+    throw new OutboxWorkerError('maxDefers must be a positive integer.');
   }
   if (baseBackoffMs !== undefined && (!Number.isFinite(baseBackoffMs) || baseBackoffMs < 0)) {
     throw new OutboxWorkerError('baseBackoffMs must be a non-negative number.');
@@ -140,6 +145,8 @@ export function createOutboxWorker({
     let deferReason = null;
     /** @type {number | undefined} */
     let deferDelayMs;
+    /** @type {string | null} */
+    let deferWebhookDeliveredAt = null;
     let failureError = null;
     try {
       const result = await deliver(entry);
@@ -150,6 +157,9 @@ export function createOutboxWorker({
         deferReason = result.reason ?? result.error ?? 'deferred';
         if (typeof result.delayMs === 'number' && Number.isFinite(result.delayMs) && result.delayMs >= 0) {
           deferDelayMs = result.delayMs;
+        }
+        if (typeof result.webhookDeliveredAt === 'string' && result.webhookDeliveredAt.trim() !== '') {
+          deferWebhookDeliveredAt = result.webhookDeliveredAt;
         }
       } else {
         failureError = result?.error ?? 'delivery failed';
@@ -179,15 +189,17 @@ export function createOutboxWorker({
         deferDelayMs !== undefined ? deferDelayMs : backoffOverride !== undefined ? backoffMs(1) : baseBackoffMs;
       try {
         if (typeof store.defer === 'function' || typeof store.deferAsync === 'function') {
-          await deferEntry(entry.outbox_id, entry.lease_id, {
+          const updated = await deferEntry(entry.outbox_id, entry.lease_id, {
             generation: entry.generation,
             now: nowFn(),
             delayMs: resolvedDelayMs,
             reason: deferReason,
+            ...(maxDefers !== undefined ? { maxDefers } : {}),
+            ...(deferWebhookDeliveredAt !== null ? { webhookDeliveredAt: deferWebhookDeliveredAt } : {}),
           });
-          return 'deferred';
+          return updated?.state === 'dead_letter' ? 'dead_lettered' : 'deferred';
         }
-        await markEntryFailed(entry.outbox_id, entry.lease_id, deferReason, {
+        const updated = await markEntryFailed(entry.outbox_id, entry.lease_id, deferReason, {
           generation: entry.generation,
           now: nowFn(),
           baseBackoffMs,
@@ -195,7 +207,7 @@ export function createOutboxWorker({
           ...(resolvedDelayMs !== undefined ? { backoffMs: resolvedDelayMs } : {}),
           maxAttempts: maxAttempts === undefined ? undefined : maxAttempts,
         });
-        return 'deferred';
+        return updated?.state === 'dead_letter' ? 'dead_lettered' : 'deferred';
       } catch (error) {
         if (isFencedError(error)) return 'fenced';
         throw error;

@@ -1315,3 +1315,259 @@ test('regression: snapshot() and peekUnacked() stay O(active) and never scan ret
   assert.equal(terminalReaddirs, 0, 'peekUnacked() must never scan terminal/');
   assert.equal(fileReads, 2, 'peekUnacked() must read only O(active) files (2), never the 200 acked records');
 });
+
+test('regression: claimBatch self-heals stale active/ leftovers for terminal records and claims live peers on first call', (t) => {
+  // 1. Stale terminal member ordered BEFORE live member (om_m1 < om_m2).
+  {
+    const { inbox, dir } = makeInbox(t);
+    const activeDir = path.join(dir, 'active');
+    const terminalDir = path.join(dir, 'terminal');
+
+    inbox.enqueue(baseRecord({ message_id: 'om_m1', chat_id: 'oc_chat1' }));
+    const m1Ready = markReady(inbox, 'om_m1');
+    assert.equal(m1Ready.state_version, 3);
+    const staleFile = path.join(activeDir, hashedName('om_m1', 3));
+    const staleContent = fs.readFileSync(staleFile, 'utf8');
+
+    // Recall om_m1 (commits terminal/r4 and unlinks active/r1..r3).
+    const recall = inbox.markRecalled('om_m1', { recallType: 'message_owner' });
+    assert.equal(recall.outcome, 'recalled');
+    assert.equal(fs.existsSync(path.join(terminalDir, hashedName('om_m1', 4))), true);
+
+    // Re-introduce stale active/r3 as if a crash or unlink error left it behind.
+    fs.writeFileSync(staleFile, staleContent, { mode: 0o600 });
+    assert.equal(fs.existsSync(staleFile), true);
+
+    // New message arrives in the same chat.
+    inbox.enqueue(baseRecord({ message_id: 'om_m2', chat_id: 'oc_chat1' }));
+    markReady(inbox, 'om_m2');
+
+    // First claimBatch call must self-heal stale active/r3 and claim om_m2 immediately.
+    const claimed = inbox.claimBatch('oc_chat1');
+    assert.deepEqual(
+      claimed.map((r) => r.message_id),
+      ['om_m2'],
+    );
+    assert.equal(fs.existsSync(staleFile), false, 'stale active/r3 must be unlinked');
+    assert.equal(inbox.recordFor('om_m1').state, 'recalled');
+    assert.equal(inbox.recordFor('om_m2').state, 'in_flight');
+  }
+
+  // 2. Live member ordered BEFORE stale terminal member (om_a < om_z): live member rolls back, refreshes, and claims.
+  {
+    let clock = 1_700_000_000_000;
+    const { inbox, dir } = makeInbox(t, { now: () => ++clock });
+    const activeDir = path.join(dir, 'active');
+
+    inbox.enqueue(baseRecord({ message_id: 'om_a', chat_id: 'oc_chat2' }));
+    markReady(inbox, 'om_a');
+    inbox.enqueue(baseRecord({ message_id: 'om_z', chat_id: 'oc_chat2' }));
+    markReady(inbox, 'om_z');
+    const staleFile = path.join(activeDir, hashedName('om_z', 3));
+    const staleContent = fs.readFileSync(staleFile, 'utf8');
+
+    inbox.markRecalled('om_z', { recallType: 'message_owner' });
+    fs.writeFileSync(staleFile, staleContent, { mode: 0o600 });
+
+    const claimed = inbox.claimBatch('oc_chat2');
+    assert.deepEqual(
+      claimed.map((r) => r.message_id),
+      ['om_a'],
+    );
+    assert.equal(fs.existsSync(staleFile), false, 'stale active/r3 must be unlinked');
+    assert.equal(inbox.recordFor('om_a').state, 'in_flight');
+    assert.equal(inbox.recordFor('om_z').state, 'recalled');
+  }
+
+  // 3. Bounded stale-member reconciliation retries prevent infinite loops when stale count exceeds cap.
+  {
+    const { inbox, dir } = makeInbox(t);
+    const activeDir = path.join(dir, 'active');
+    const staleFiles = [];
+
+    for (let i = 0; i < 20; i += 1) {
+      const id = `om_stale_${String(i).padStart(2, '0')}`;
+      inbox.enqueue(baseRecord({ message_id: id, chat_id: 'oc_bounded' }));
+      markReady(inbox, id);
+      const file = path.join(activeDir, hashedName(id, 3));
+      const raw = fs.readFileSync(file, 'utf8');
+      inbox.markRecalled(id, { recallType: 'message_owner' });
+      staleFiles.push({ file, raw });
+    }
+    for (const { file, raw } of staleFiles) {
+      fs.writeFileSync(file, raw, { mode: 0o600 });
+    }
+    inbox.enqueue(baseRecord({ message_id: 'om_zz_live', chat_id: 'oc_bounded' }));
+    markReady(inbox, 'om_zz_live');
+
+    // First call hits the retry cap (heals 17 stale files) and returns [] without looping.
+    const first = inbox.claimBatch('oc_bounded');
+    assert.deepEqual(first, []);
+    const remainingAfterFirst = staleFiles.filter(({ file }) => fs.existsSync(file)).length;
+    assert.equal(remainingAfterFirst, 3);
+
+    // Second call heals the remaining 3 stale files and claims om_zz_live.
+    const second = inbox.claimBatch('oc_bounded');
+    assert.deepEqual(
+      second.map((r) => r.message_id),
+      ['om_zz_live'],
+    );
+    assert.equal(staleFiles.filter(({ file }) => fs.existsSync(file)).length, 0);
+  }
+});
+
+test('regression: reclaimExpiredLease and reclaimExpiredEnrichment self-heal stale active/ files on terminal conflict', (t) => {
+  const dir = inboxDir(t);
+  const activeDir = path.join(dir, 'active');
+  const inbox = createInboundInbox({
+    dir,
+    now: fixedNow(),
+    ackTimeoutMs: 1_000,
+    coalesceMs: 0,
+    scrubber: (text) => text,
+  });
+
+  // 1. Stale in_flight active/ file while terminal/ holds acked revision.
+  inbox.enqueue(baseRecord({ message_id: 'om_lease_stale', chat_id: 'oc_1' }));
+  markReady(inbox, 'om_lease_stale');
+  const claimed = inbox.claimBatch('oc_1', { at: 1_700_000_000_000 });
+  const staleLeaseFile = path.join(activeDir, hashedName('om_lease_stale', claimed[0].state_version));
+  const staleLeaseRaw = fs.readFileSync(staleLeaseFile, 'utf8');
+  inbox.ackClaimed('om_lease_stale', { leaseId: claimed[0].lease_id, at: 1_700_000_000_100 });
+  fs.writeFileSync(staleLeaseFile, staleLeaseRaw, { mode: 0o600 });
+
+  const reclaimedLeases = inbox.reclaimExpiredLease({ at: 1_700_000_010_000 });
+  assert.deepEqual(reclaimedLeases, []);
+  assert.equal(fs.existsSync(staleLeaseFile), false, 'reclaimExpiredLease must unlink stale active/ file');
+  assert.equal(inbox.recordFor('om_lease_stale').state, 'acked');
+
+  // 2. Stale claimed enrichment active/ file while terminal/ holds recalled revision.
+  inbox.enqueue(baseRecord({ message_id: 'om_enrich_stale', chat_id: 'oc_2' }));
+  const enrichClaimed = inbox.claimEnrichment('om_enrich_stale', { at: 1_700_000_000_000 });
+  const staleEnrichFile = path.join(activeDir, hashedName('om_enrich_stale', enrichClaimed.state_version));
+  const staleEnrichRaw = fs.readFileSync(staleEnrichFile, 'utf8');
+  inbox.markRecalled('om_enrich_stale', { at: 1_700_000_000_100, recallType: 'message_owner' });
+  fs.writeFileSync(staleEnrichFile, staleEnrichRaw, { mode: 0o600 });
+
+  const reclaimedEnrichments = inbox.reclaimExpiredEnrichment({ at: 1_700_000_010_000 });
+  assert.deepEqual(reclaimedEnrichments, []);
+  assert.equal(fs.existsSync(staleEnrichFile), false, 'reclaimExpiredEnrichment must unlink stale active/ file');
+  assert.equal(inbox.recordFor('om_enrich_stale').state, 'recalled');
+});
+
+test('regression: active-vs-terminal CAS race fenced in active/ never exposes uncommitted terminal/ revision', (t) => {
+  const dir = inboxDir(t);
+  const activeDir = path.join(dir, 'active');
+  const terminalDir = path.join(dir, 'terminal');
+  let armed = false;
+  /** @type {any} */
+  let observedDuringRace = null;
+  /** @type {any} */
+  let observedStatusDuringRace = null;
+  /** @type {any} */
+  let observedChatDuringRace = null;
+  let terminalLinksBeforeActiveFence = 0;
+
+  const inbox = createInboundInbox({
+    dir,
+    now: fixedNow(),
+    coalesceMs: 0,
+    scrubber: (text) => text,
+    linkSync: (src, dest) => {
+      if (armed && dest.startsWith(terminalDir)) {
+        terminalLinksBeforeActiveFence += 1;
+      }
+      if (armed && dest === path.join(activeDir, hashedName('om_race1', 4))) {
+        armed = false;
+        // Simulate concurrent worker winning active/r4 as in_flight right before recall links active/r4.
+        const claimed = inbox.claimBatch('oc_race');
+        assert.equal(claimed.length, 1);
+        assert.equal(claimed[0].state, 'in_flight');
+        assert.equal(claimed[0].state_version, 4);
+        /** @type {any} */
+        let caught = null;
+        try {
+          fs.linkSync(src, dest);
+        } catch (error) {
+          caught = error;
+        }
+        assert.equal(caught?.code, 'EEXIST', 'losing terminal writer must get EEXIST on active/r4');
+        // Concurrent readers must observe committed in_flight at r4, never uncommitted recalled.
+        observedDuringRace = inbox.recordFor('om_race1');
+        observedStatusDuringRace = inbox.status();
+        observedChatDuringRace = inbox.listByChat('oc_race');
+        throw caught;
+      }
+      return fs.linkSync(src, dest);
+    },
+  });
+
+  inbox.enqueue(baseRecord({ message_id: 'om_race1', chat_id: 'oc_race' }));
+  markReady(inbox, 'om_race1');
+
+  armed = true;
+  const recallRes = inbox.markRecalled('om_race1', { recallType: 'message_owner' });
+  assert.equal(terminalLinksBeforeActiveFence, 0, 'losing terminal writer must never link into terminal/');
+  assert.equal(observedDuringRace?.state, 'in_flight');
+  assert.equal(observedDuringRace?.state_version, 4);
+  assert.equal(observedStatusDuringRace?.in_flight, 1);
+  assert.equal(observedStatusDuringRace?.recalled, 0);
+  assert.equal(observedChatDuringRace?.[0]?.state, 'in_flight');
+  assert.equal(recallRes.outcome, 'annotated_in_flight');
+  assert.equal(recallRes.record.state, 'in_flight');
+  assert.equal(recallRes.record.state_version, 5);
+  assert.notEqual(recallRes.record.recalled_at, null);
+});
+
+test('regression: late-writer ABA linking active/rN after terminal/rN promotion fails closed without shadowing terminal/rN', (t) => {
+  const dir = inboxDir(t);
+  const activeDir = path.join(dir, 'active');
+  const terminalDir = path.join(dir, 'terminal');
+  let armed = false;
+  /** @type {any} */
+  let observedWhileBothExist = null;
+  /** @type {any} */
+  let observedStatusWhileBothExist = null;
+
+  const inbox = createInboundInbox({
+    dir,
+    now: fixedNow(),
+    coalesceMs: 0,
+    scrubber: (text) => text,
+    linkSync: (src, dest) => {
+      if (armed && dest === path.join(activeDir, hashedName('om_aba', 4))) {
+        armed = false;
+        // Terminal writer wins active/r4, promotes to terminal/r4, and unlinks active/r4.
+        const recalled = inbox.markRecalled('om_aba', { recallType: 'message_owner' });
+        assert.equal(recalled.outcome, 'recalled');
+        assert.equal(fs.existsSync(path.join(terminalDir, hashedName('om_aba', 4))), true);
+        assert.equal(fs.existsSync(dest), false);
+        // Late active writer now links active/r4 (succeeds because active/r4 was unlinked).
+        fs.linkSync(src, dest);
+        // Even while both active/r4 and terminal/r4 briefly coexist, dirPriority keeps terminal/r4 authoritative.
+        observedWhileBothExist = inbox.recordFor('om_aba');
+        observedStatusWhileBothExist = inbox.status();
+        return;
+      }
+      return fs.linkSync(src, dest);
+    },
+  });
+
+  inbox.enqueue(baseRecord({ message_id: 'om_aba', chat_id: 'oc_aba' }));
+  markReady(inbox, 'om_aba');
+
+  armed = true;
+  const claimed = inbox.claimBatch('oc_aba');
+  assert.deepEqual(claimed, [], 'late active writer must fail closed');
+  assert.equal(observedWhileBothExist?.state, 'recalled');
+  assert.equal(observedWhileBothExist?.state_version, 4);
+  assert.equal(observedStatusWhileBothExist?.recalled, 1);
+  assert.equal(observedStatusWhileBothExist?.in_flight, 0);
+  assert.equal(
+    fs.existsSync(path.join(activeDir, hashedName('om_aba', 4))),
+    false,
+    'losing late active/r4 must be unlinked',
+  );
+  assert.equal(fs.existsSync(path.join(terminalDir, hashedName('om_aba', 4))), true);
+  assert.equal(inbox.recordFor('om_aba').state, 'recalled');
+});

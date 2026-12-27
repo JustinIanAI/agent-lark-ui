@@ -973,3 +973,274 @@ test('regression: drainAll executes zero fs.fsyncSync calls on standard createOu
   assert.equal(finalStatus.dead_letter, 1);
   assert.equal(finalStatus.pending, 2);
 });
+
+test('5-cycle slow-webhook reproduction produces exactly 1 HTTP 200 POST and resolves + locks decision on retry', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const { createOutboxDeliverer } = await import('../src/outbox-runtime.mjs');
+  const { HitlRequestStore } = await import('../src/hitl-store.mjs');
+  const dir = tmpDir(t);
+  let clockMs = NOW_MS;
+
+  const hitlStore = new HitlRequestStore({
+    filePath: path.join(dir, 'hitl.json'),
+    now: () => new Date(clockMs).toISOString(),
+    processingLeaseMs: 5_000,
+  });
+  hitlStore.register(
+    {
+      request_id: 'req_slow_repro_1',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Production rollout',
+      summary: 'Approve deployment',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_slow_repro_1', chat_id: 'oc_1', created_at: NOW_ISO },
+  );
+
+  const outboxStore = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now: () => new Date(clockMs).toISOString(),
+    maxAttempts: 2,
+    leaseMs: 60_000,
+  });
+  outboxStore.enqueueUnique('webhook', {
+    request_id: 'req_slow_repro_1',
+    execution_id: null,
+    payload: {
+      event_type: 'card.action.trigger',
+      protocol: 'agent_hitl_v1',
+      request_id: 'req_slow_repro_1',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      input_text: '',
+      operator_open_id: 'ou_operator',
+      event_id: 'evt_slow_repro_1',
+      triggered_at: NOW_ISO,
+    },
+  });
+
+  let webhookPostCount = 0;
+  const cardPatches = [];
+  const deliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => {
+      webhookPostCount += 1;
+      // Slow webhook exceeds HitlRequestStore processing lease (5s), causing reclaim -> not_processing on commit.
+      clockMs += 10_000;
+      hitlStore.reclaimStaleProcessing(new Date(clockMs));
+      return { ok: true, status: 200, text: async () => '{}' };
+    },
+    hitlStore,
+    outboxStore,
+    patchCard: async ({ messageId, card }) => {
+      cardPatches.push({ messageId, card });
+    },
+  });
+
+  const worker = createOutboxWorker({
+    store: outboxStore,
+    deliver,
+    now: () => new Date(clockMs).toISOString(),
+    maxAttempts: 2,
+    baseBackoffMs: 1_000,
+    maxBackoffMs: 5_000,
+  });
+
+  // Cycle 1: webhook posts once, commit fails with not_processing, worker defers with webhook_delivered_at.
+  const c1 = await worker.drainOnce();
+  assert.equal(c1.claimed, 1);
+  assert.equal(c1.deferred, 1);
+  assert.equal(c1.delivered, 0);
+  assert.equal(webhookPostCount, 1);
+  const pendingAfterC1 = outboxStore.list({ state: 'pending' });
+  assert.equal(pendingAfterC1.length, 1);
+  assert.equal(pendingAfterC1[0].defer_count, 1);
+  assert.equal(pendingAfterC1[0].attempts, 0);
+  assert.equal(typeof pendingAfterC1[0].webhook_delivered_at, 'string');
+
+  // Cycles 2-5: cycle 2 skips webhook POST, commits resolved, locks card, and marks delivered; cycles 3-5 are idle.
+  for (let cycle = 2; cycle <= 5; cycle += 1) {
+    clockMs += 2_000;
+    const res = await worker.drainOnce();
+    if (cycle === 2) {
+      assert.equal(res.claimed, 1);
+      assert.equal(res.delivered, 1);
+      assert.equal(res.failed, 0);
+      assert.equal(res.dead_lettered, 0);
+    } else {
+      assert.equal(res.claimed, 0);
+    }
+  }
+
+  assert.equal(webhookPostCount, 1, 'slow webhook must trigger at most 1 HTTP 200 POST across all retry cycles');
+  assert.equal(hitlStore.get('req_slow_repro_1').status, 'resolved');
+  assert.equal(cardPatches.length, 1);
+  assert.equal(cardPatches[0].messageId, 'om_slow_repro_1');
+  assert.equal(outboxStore.status().delivered, 1);
+  assert.equal(outboxStore.status().pending, 0);
+});
+
+test('repeated deferrals without recovery dead-letter at max_defers, emit outbox_dead_letter, and report dead_lettered: 1 in drainOnce and drainAll', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  let clockMs = NOW_MS;
+  const auditEvents = [];
+  const store = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now: () => new Date(clockMs).toISOString(),
+    maxAttempts: 2,
+    maxDefers: 3,
+    auditLog: { record: (ev) => auditEvents.push(ev) },
+  });
+
+  // Entry 1: test drainOnce reaching maxDefers=3.
+  store.enqueueUnique('webhook', { request_id: 'req_dead_once', execution_id: null });
+  const worker = createOutboxWorker({
+    store,
+    now: () => new Date(clockMs).toISOString(),
+    maxAttempts: 2,
+    maxDefers: 3,
+    baseBackoffMs: 1_000,
+    maxBackoffMs: 1_000,
+    deliver: async () => ({ ok: false, deferred: true, error: 'decision processing lease active' }),
+  });
+
+  const d1 = await worker.drainOnce();
+  assert.equal(d1.deferred, 1);
+  assert.equal(d1.dead_lettered, 0);
+  clockMs += 1_001;
+
+  const d2 = await worker.drainOnce();
+  assert.equal(d2.deferred, 1);
+  assert.equal(d2.dead_lettered, 0);
+  clockMs += 1_001;
+
+  const d3 = await worker.drainOnce();
+  assert.equal(d3.claimed, 1);
+  assert.equal(d3.delivered, 0);
+  assert.equal(d3.failed, 1);
+  assert.equal(d3.dead_lettered, 1);
+  assert.equal(d3.deferred, undefined);
+  assert.equal(store.status().dead_letter, 1);
+
+  // Entry 2: test drainAll reaching maxDefers=3 (pre-deferred twice, third via drainAll).
+  store.enqueueUnique('webhook', { request_id: 'req_dead_all', execution_id: null });
+  for (let i = 0; i < 2; i += 1) {
+    const step = await worker.drainAll();
+    assert.equal(step.deferred, 1);
+    assert.equal(step.dead_lettered, 0);
+    clockMs += 1_001;
+  }
+  const finalDrain = await worker.drainAll();
+  assert.equal(finalDrain.claimed, 1);
+  assert.equal(finalDrain.delivered, 0);
+  assert.equal(finalDrain.failed, 1);
+  assert.equal(finalDrain.dead_lettered, 1);
+  assert.equal(store.status().dead_letter, 2);
+
+  const deadEvents = auditEvents.filter((ev) => ev.event === 'outbox_dead_letter');
+  assert.equal(deadEvents.length, 2);
+  assert.deepEqual(
+    deadEvents.map((ev) => ev.request_id),
+    ['req_dead_once', 'req_dead_all'],
+  );
+});
+
+test('pre-delivery deferrals increment defer_count without setting webhook_delivered_at, and webhook posts once contention clears', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const { createOutboxDeliverer } = await import('../src/outbox-runtime.mjs');
+  const { HitlRequestStore } = await import('../src/hitl-store.mjs');
+  const dir = tmpDir(t);
+  let clockMs = NOW_MS;
+
+  const hitlStore = new HitlRequestStore({
+    filePath: path.join(dir, 'hitl.json'),
+    now: () => new Date(clockMs).toISOString(),
+    processingLeaseMs: 10_000,
+  });
+  hitlStore.register(
+    {
+      request_id: 'req_contention_1',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Contention test',
+      summary: 'Verify pre-delivery deferral',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_contention_1', chat_id: 'oc_1', created_at: NOW_ISO },
+  );
+  // Another actor holds the processing lease initially.
+  const foreignLease = hitlStore.beginProcessing('req_contention_1', {
+    operator_id: 'ou_other',
+    choice_id: 'approve',
+  });
+  assert.equal(foreignLease.ok, true);
+
+  const outboxStore = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now: () => new Date(clockMs).toISOString(),
+    maxAttempts: 2,
+    maxDefers: 5,
+  });
+  outboxStore.enqueueUnique('webhook', {
+    request_id: 'req_contention_1',
+    execution_id: null,
+    payload: {
+      event_type: 'card.action.trigger',
+      protocol: 'agent_hitl_v1',
+      request_id: 'req_contention_1',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      operator_open_id: 'ou_operator',
+      event_id: 'evt_contention_1',
+      triggered_at: NOW_ISO,
+    },
+  });
+
+  let webhookPosts = 0;
+  const deliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => {
+      webhookPosts += 1;
+      return { ok: true, status: 200, text: async () => '{}' };
+    },
+    hitlStore,
+    patchCard: async () => {},
+  });
+
+  const worker = createOutboxWorker({
+    store: outboxStore,
+    deliver,
+    now: () => new Date(clockMs).toISOString(),
+    baseBackoffMs: 1_000,
+    maxBackoffMs: 1_000,
+  });
+
+  // Cycle 1: already_processing -> deferred, defer_count=1, webhook_delivered_at=null, 0 webhook POSTs.
+  const first = await worker.drainOnce();
+  assert.equal(first.deferred, 1);
+  assert.equal(webhookPosts, 0);
+  const pending = outboxStore.list({ state: 'pending' })[0];
+  assert.equal(pending.defer_count, 1);
+  assert.equal(pending.webhook_delivered_at, null);
+
+  // Contention clears (foreign actor rolls back its lease).
+  hitlStore.rollbackPending('req_contention_1', {
+    lease_id: foreignLease.record.processing.lease_id,
+    reason: 'transient network error',
+  });
+  clockMs += 1_001;
+
+  // Cycle 2: webhook posts once and resolves cleanly.
+  const second = await worker.drainOnce();
+  assert.equal(second.delivered, 1);
+  assert.equal(webhookPosts, 1);
+  assert.equal(hitlStore.get('req_contention_1').status, 'resolved');
+});

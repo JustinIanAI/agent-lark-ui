@@ -355,6 +355,57 @@ function describeFetchError(error, secrets) {
   return `Webhook request failed: ${message}`;
 }
 
+function abortErrorForSignal(signal, secrets) {
+  const reason = signal?.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
+  return new WebhookError(describeFetchError(reason, secrets));
+}
+
+/**
+ * Sleep for `ms` milliseconds, aborting immediately when `signal` fires.
+ *
+ * @param {number} ms
+ * @param {(ms: number) => Promise<any> | any} sleepFn
+ * @param {AbortSignal | undefined} signal
+ * @param {RegExp[]} secrets
+ * @returns {Promise<void>}
+ */
+function abortableSleep(ms, sleepFn, signal, secrets) {
+  if (!signal) return Promise.resolve(sleepFn(ms));
+  if (signal.aborted) {
+    return Promise.reject(abortErrorForSignal(signal, secrets));
+  }
+  if (sleepFn === defaultSleep) {
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(abortErrorForSignal(signal, secrets));
+      };
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(undefined);
+      }, ms);
+      if (timer && typeof timer.unref === 'function') timer.unref();
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      reject(abortErrorForSignal(signal, secrets));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    Promise.resolve(sleepFn(ms)).then(
+      () => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(undefined);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 /**
  * POST a formatted payload to the configured webhook URL.
  *
@@ -368,6 +419,7 @@ function describeFetchError(error, secrets) {
  * @param {number} [params.retryDelayMs] base backoff delay (default 500ms, exponential)
  * @param {(ms: number) => Promise<any> | any} [params.sleep] injectable delay for tests
  * @param {string} [params.idempotencyKey] stable key sent as Idempotency-Key on every attempt
+ * @param {AbortSignal} [params.signal] optional caller cancellation signal
  * @param {Function} [params.fetchImpl]
  * @param {object} [params.logger]
  * @param {string} [params.packageRoot] package root for the dynamic User-Agent version
@@ -383,6 +435,7 @@ export async function forwardWebhook({
   retryDelayMs,
   sleep = defaultSleep,
   idempotencyKey,
+  signal,
   fetchImpl = globalThis.fetch,
   logger,
   packageRoot,
@@ -409,21 +462,26 @@ export async function forwardWebhook({
   }
 
   for (let attempt = 0; attempt <= retries; attempt += 1) {
+    if (signal?.aborted) {
+      throw abortErrorForSignal(signal, secrets);
+    }
     const isLastAttempt = attempt === retries;
     const startedAt = Date.now();
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const requestSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
     let response;
     try {
       response = await fetchImpl(url, {
         method: 'POST',
         headers,
         body: serializedBody,
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: requestSignal,
       });
     } catch (error) {
       // Never attach the raw fetch error as `cause`: its message/stack/cause
       // can contain the unredacted webhook URL or credentials.
       const failure = new WebhookError(describeFetchError(error, secrets));
-      if (isLastAttempt) throw failure;
+      if (isLastAttempt || signal?.aborted) throw failure;
       const delayMs = retryDelayMsFor(baseDelayMs, attempt);
       logger?.warn?.('Webhook request failed with a transient error; retrying', {
         attempt: attempt + 1,
@@ -432,7 +490,7 @@ export async function forwardWebhook({
         elapsed_ms: Date.now() - startedAt,
         error: sanitizeError(failure, { secrets: /** @type {any} */ (secrets) }),
       });
-      await sleep(delayMs);
+      await abortableSleep(delayMs, sleep, signal, secrets);
       continue;
     }
 
@@ -449,7 +507,7 @@ export async function forwardWebhook({
       const snippet = scrub(String(rawBody), secrets).replace(/\s+/g, ' ').slice(0, MAX_ERROR_BODY);
       const suffix = snippet ? `: ${snippet}` : '';
       const failure = new WebhookError(`Webhook returned HTTP ${status || 'unknown'}${suffix}`, { status });
-      if (!isLastAttempt && isRetryableStatus(status)) {
+      if (!isLastAttempt && isRetryableStatus(status) && !signal?.aborted) {
         const delayMs = retryDelayMsFor(baseDelayMs, attempt);
         logger?.warn?.('Webhook returned a retryable response; retrying', {
           attempt: attempt + 1,
@@ -458,7 +516,7 @@ export async function forwardWebhook({
           http_status: status,
           elapsed_ms: Date.now() - startedAt,
         });
-        await sleep(delayMs);
+        await abortableSleep(delayMs, sleep, signal, secrets);
         continue;
       }
       logger?.warn?.('Webhook returned a non-2xx response', {

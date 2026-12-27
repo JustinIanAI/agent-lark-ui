@@ -454,19 +454,38 @@ test('S1-T1.3 no lock/reclaim/claim artifacts and static source invariants', (t)
     false,
   );
 
-  const source = fs.readFileSync(path.join(ROOT, 'src/hitl-store.mjs'), 'utf8');
-  for (const banned of [
-    'tryCreateLockFile',
-    'acquireReclaimLock',
-    'releaseFileLock',
-    '.reclaim',
-    '.claim',
-    'Atomics.wait',
-  ]) {
-    assert.equal(source.includes(banned), false, `source must not contain ${banned}`);
+  const hitlStoreFiles = [
+    path.join(ROOT, 'src/hitl-store.mjs'),
+    ...fs
+      .readdirSync(path.join(ROOT, 'src/hitl-store'))
+      .filter((name) => name.endsWith('.mjs'))
+      .sort()
+      .map((name) => path.join(ROOT, 'src/hitl-store', name)),
+  ];
+  assert.ok(hitlStoreFiles.length > 1, 'expected split modules under src/hitl-store/');
+  for (const sourcePath of hitlStoreFiles) {
+    const source = fs.readFileSync(sourcePath, 'utf8');
+    for (const banned of [
+      'tryCreateLockFile',
+      'acquireReclaimLock',
+      'releaseFileLock',
+      '.reclaim',
+      '.claim',
+      'Atomics.wait',
+    ]) {
+      assert.equal(source.includes(banned), false, `${path.relative(ROOT, sourcePath)} must not contain ${banned}`);
+    }
+    assert.equal(
+      /renameSync\([^)]*(revisionPath|target)/.test(source),
+      false,
+      `${path.relative(ROOT, sourcePath)} must not rename into revisionPath/target`,
+    );
+    assert.equal(
+      /unlinkSync\([^)]*\*/.test(source),
+      false,
+      `${path.relative(ROOT, sourcePath)} must not wildcard-unlink`,
+    );
   }
-  assert.equal(/renameSync\([^)]*(revisionPath|target)/.test(source), false);
-  assert.equal(/unlinkSync\([^)]*\*/.test(source), false);
 });
 
 // ---------------------------------------------------------------------------
@@ -1978,9 +1997,18 @@ test('S1-T8 docs/protocol.md documents v2 layout, bound-only Gmax, compaction an
   ]) {
     assert.ok(doc.toLowerCase().includes(needle.toLowerCase()), `docs/protocol.md must document ${needle}`);
   }
-  const source = fs.readFileSync(path.join(ROOT, 'src/hitl-store.mjs'), 'utf8');
+  const allHitlSources = [
+    path.join(ROOT, 'src/hitl-store.mjs'),
+    ...fs
+      .readdirSync(path.join(ROOT, 'src/hitl-store'))
+      .filter((name) => name.endsWith('.mjs'))
+      .sort()
+      .map((name) => path.join(ROOT, 'src/hitl-store', name)),
+  ]
+    .map((filePath) => fs.readFileSync(filePath, 'utf8'))
+    .join('\n');
   assert.throws(() => {
-    throw new Error(source.includes('STORE_VERSION = 2') ? 'v2' : 'missing');
+    throw new Error(allHitlSources.includes('STORE_VERSION = 2') ? 'v2' : 'missing');
   }, /v2/);
 });
 

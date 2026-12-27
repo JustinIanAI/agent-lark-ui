@@ -15,6 +15,7 @@ const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const CONTROL_CHAR_RE_GLOBAL = /[\u0000-\u001f\u007f-\u009f]+/g;
 const UNSAFE_URL_RE = /[\s()[\]<>`\\]/;
 const DEFAULT_MAX_URL = 2000;
+const IMAGE_KEY_RE = /^img_[A-Za-z0-9._-]{1,252}$/;
 
 /**
  * Returns true if `value` is a plain object.
@@ -84,6 +85,17 @@ export function isHttpUrl(value, { max = DEFAULT_MAX_URL } = {}) {
   } catch {
     return false;
   }
+}
+
+/**
+ * Returns true if `value` is a valid Feishu image key (`img_` prefix,
+ * `[A-Za-z0-9._-]`, max 256 characters total, no `..`).
+ *
+ * @param {unknown} value
+ * @returns {value is string}
+ */
+export function isValidImageKey(value) {
+  return typeof value === 'string' && IMAGE_KEY_RE.test(value) && !value.includes('..');
 }
 
 /**

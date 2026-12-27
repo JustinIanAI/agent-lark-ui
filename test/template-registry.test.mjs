@@ -5,6 +5,7 @@ import {
   BUILTIN_TEMPLATE_NAMES,
   TemplateRegistryError,
   compileTemplate,
+  compileTemplateAsync,
   contractChangeTemplate,
   createTemplateCatalog,
   executionBlockedTemplate,
@@ -444,4 +445,132 @@ test('createTemplateCatalog collision checks and snapshot behavior', () => {
   assert.equal(snapshot.getTemplate('registry-test-late'), null);
   assert.equal(listTemplates().includes('registry-test-late'), true);
   assert.equal(createTemplateCatalog().listTemplates().includes('registry-test-late'), true);
+});
+
+test('all compile wrappers ignore prototype-inherited context.secrets and honor own secrets', async () => {
+  const secret = 'proto-inherited-secret-xyz';
+  const inheritedContext = Object.create({ secrets: [secret] });
+  const ownContext = { secrets: [secret] };
+  const externalTemplate = {
+    name: 'registry-test-secrets-parity',
+    compile(input) {
+      return { ok: true, echo: input.echo };
+    },
+  };
+  const catalog = createTemplateCatalog({ external: [externalTemplate] });
+
+  // Unknown template path across all four entry points
+  const topSyncInherited = compileTemplate(`missing-${secret}`, {}, inheritedContext);
+  const topAsyncInherited = await compileTemplateAsync(`missing-${secret}`, {}, inheritedContext);
+  const catSyncInherited = catalog.compileTemplate(`missing-${secret}`, {}, inheritedContext);
+  const catAsyncInherited = await catalog.compileTemplateAsync(`missing-${secret}`, {}, inheritedContext);
+
+  for (const result of [topSyncInherited, topAsyncInherited, catSyncInherited, catAsyncInherited]) {
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'UNKNOWN_TEMPLATE');
+    assert.equal(result.template.includes(secret), true);
+  }
+
+  const topSyncOwn = compileTemplate(`missing-${secret}`, {}, ownContext);
+  const topAsyncOwn = await compileTemplateAsync(`missing-${secret}`, {}, ownContext);
+  const catSyncOwn = catalog.compileTemplate(`missing-${secret}`, {}, ownContext);
+  const catAsyncOwn = await catalog.compileTemplateAsync(`missing-${secret}`, {}, ownContext);
+
+  for (const result of [topSyncOwn, topAsyncOwn, catSyncOwn, catAsyncOwn]) {
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'UNKNOWN_TEMPLATE');
+    assert.equal(JSON.stringify(result).includes(secret), false);
+  }
+
+  // Compiled result path across catalog sync/async
+  const compiledInheritedSync = catalog.compileTemplate(
+    'registry-test-secrets-parity',
+    { echo: `value ${secret}` },
+    inheritedContext,
+  );
+  const compiledInheritedAsync = await catalog.compileTemplateAsync(
+    'registry-test-secrets-parity',
+    { echo: `value ${secret}` },
+    inheritedContext,
+  );
+  assert.equal(compiledInheritedSync.echo.includes(secret), true);
+  assert.equal(compiledInheritedAsync.echo.includes(secret), true);
+
+  const compiledOwnSync = catalog.compileTemplate(
+    'registry-test-secrets-parity',
+    { echo: `value ${secret}` },
+    ownContext,
+  );
+  const compiledOwnAsync = await catalog.compileTemplateAsync(
+    'registry-test-secrets-parity',
+    { echo: `value ${secret}` },
+    ownContext,
+  );
+  assert.equal(JSON.stringify(compiledOwnSync).includes(secret), false);
+  assert.equal(JSON.stringify(compiledOwnAsync).includes(secret), false);
+});
+
+test('compileTemplate and compileTemplateAsync maintain sync/async parity and compileAsync fallback', async () => {
+  const syncOnlyTemplate = {
+    name: 'registry-test-sync-only',
+    compile(input) {
+      if (input?.fail) throw new Error('sync boom');
+      return { ok: true, mode: 'sync', value: input?.value ?? null };
+    },
+  };
+  const asyncCapableTemplate = {
+    name: 'registry-test-async-capable',
+    compile(input) {
+      return { ok: true, mode: 'sync', value: input?.value ?? null };
+    },
+    async compileAsync(input) {
+      if (input?.fail) throw new Error('async boom');
+      return { ok: true, mode: 'async', value: input?.value ?? null };
+    },
+  };
+  registerTemplate(syncOnlyTemplate);
+  registerTemplate(asyncCapableTemplate);
+  const catalog = createTemplateCatalog();
+
+  // Sync entry points must remain strictly synchronous
+  const topSync = compileTemplate('registry-test-sync-only', { value: 42 });
+  const catSync = catalog.compileTemplate('registry-test-sync-only', { value: 42 });
+  assert.equal(topSync instanceof Promise, false);
+  assert.equal(catSync instanceof Promise, false);
+
+  // Async entry points fall back to compile() for sync-only templates
+  const topAsyncPromise = compileTemplateAsync('registry-test-sync-only', { value: 42 });
+  const catAsyncPromise = catalog.compileTemplateAsync('registry-test-sync-only', { value: 42 });
+  assert.equal(topAsyncPromise instanceof Promise, true);
+  assert.equal(catAsyncPromise instanceof Promise, true);
+  assert.deepEqual(await topAsyncPromise, topSync);
+  assert.deepEqual(await catAsyncPromise, catSync);
+
+  // Unknown template parity
+  assert.deepEqual(await compileTemplateAsync('missing-parity', {}), compileTemplate('missing-parity', {}));
+  assert.deepEqual(
+    await catalog.compileTemplateAsync('missing-parity', {}),
+    catalog.compileTemplate('missing-parity', {}),
+  );
+
+  // Thrown error parity
+  assert.deepEqual(
+    await compileTemplateAsync('registry-test-sync-only', { fail: true }),
+    compileTemplate('registry-test-sync-only', { fail: true }),
+  );
+  assert.deepEqual(
+    await catalog.compileTemplateAsync('registry-test-sync-only', { fail: true }),
+    catalog.compileTemplate('registry-test-sync-only', { fail: true }),
+  );
+
+  // Async-capable templates use compileAsync on async paths and compile on sync paths
+  assert.equal(compileTemplate('registry-test-async-capable', { value: 7 }).mode, 'sync');
+  assert.equal((await compileTemplateAsync('registry-test-async-capable', { value: 7 })).mode, 'async');
+  assert.equal(catalog.compileTemplate('registry-test-async-capable', { value: 7 }).mode, 'sync');
+  assert.equal((await catalog.compileTemplateAsync('registry-test-async-capable', { value: 7 })).mode, 'async');
+
+  const asyncError = await catalog.compileTemplateAsync('registry-test-async-capable', { fail: true });
+  assert.equal(asyncError.ok, false);
+  assert.equal(asyncError.code, 'TEMPLATE_COMPILE_ERROR');
+  assert.equal(asyncError.errors[0].why, 'async boom');
 });

@@ -8,6 +8,7 @@
  * MCP handlers can depend on it without violating layering rules.
  */
 
+import { sendDecisionRequest } from './decision-delivery.mjs';
 import { finalizeInboundAck } from './decision-pipeline.mjs';
 import {
   CONTROL_CHAR_RE,
@@ -34,9 +35,13 @@ export const LAYOUT_HINTS = Object.freeze(['compact', 'executive', 'detailed']);
  * Returns `{ ok: true, value: string[] | null }` or `{ ok: false, reason, why, entry? }`.
  *
  * @param {unknown} rawAllowedApprovers
+ * @param {{ validateApproverId?: ((approverId: string) => boolean) | null, structuralOnly?: boolean }} [options]
  * @returns {{ ok: boolean, value?: string[] | null, reason?: string, why?: string, entry?: string }}
  */
-export function validateAllowedApproversList(rawAllowedApprovers) {
+export function validateAllowedApproversList(
+  rawAllowedApprovers,
+  { validateApproverId = null, structuralOnly = false } = {},
+) {
   if (rawAllowedApprovers === undefined || rawAllowedApprovers === null) {
     return { ok: true, value: null };
   }
@@ -61,17 +66,47 @@ export function validateAllowedApproversList(rawAllowedApprovers) {
       why: `supports at most ${MAX_ALLOWED_APPROVERS} open_ids`,
     };
   }
+  const hasCustomValidator = typeof validateApproverId === 'function';
   const normalized = [];
   for (const entry of rawAllowedApprovers) {
-    if (typeof entry !== 'string' || entry.trim() === '' || !ALLOWED_APPROVER_RE.test(entry.trim())) {
+    if (typeof entry !== 'string' || CONTROL_CHAR_RE.test(entry) || entry.trim() === '') {
       return {
         ok: false,
         reason: 'invalid_entry',
-        why: 'entries must match ^ou_[A-Za-z0-9_-]{6,64}$',
+        why:
+          hasCustomValidator || structuralOnly
+            ? 'entries must be non-blank approver ids without control characters'
+            : 'entries must match ^ou_[A-Za-z0-9_-]{6,64}$',
         ...(typeof entry === 'string' ? { entry: entry.trim() } : {}),
       };
     }
-    normalized.push(entry.trim());
+    const trimmed = entry.trim();
+    if (!structuralOnly) {
+      if (hasCustomValidator) {
+        let valid = false;
+        try {
+          valid = validateApproverId(trimmed) === true;
+        } catch {
+          valid = false;
+        }
+        if (!valid) {
+          return {
+            ok: false,
+            reason: 'invalid_entry',
+            why: 'entries must be valid approver ids for the active channel',
+            entry: trimmed,
+          };
+        }
+      } else if (!ALLOWED_APPROVER_RE.test(trimmed)) {
+        return {
+          ok: false,
+          reason: 'invalid_entry',
+          why: 'entries must match ^ou_[A-Za-z0-9_-]{6,64}$',
+          entry: trimmed,
+        };
+      }
+    }
+    normalized.push(trimmed);
   }
   return { ok: true, value: [...new Set(normalized)] };
 }
@@ -360,6 +395,7 @@ export function sanitizeReactionOutcome(outcome, { secrets = [], sanitizeValue =
  * @param {any} [params.logger]
  * @param {boolean} [params.skipReaction]
  * @param {(outcome: any) => any} [params.sanitizeReaction]
+ * @param {string[]} [params.secrets]
  * @returns {Promise<{
  *   ok: boolean,
  *   suppressed: boolean,
@@ -389,9 +425,34 @@ export async function executeLiveDecisionSend({
   logger,
   skipReaction = false,
   sanitizeReaction,
+  secrets = [],
 }) {
-  // Stage 1: deliver via channel adapter
-  const result = await channel.sendDecisionCard({
+  // Stage 0: verify channel supports decision cards (fail closed unless legacy sendDecisionCard-only double)
+  const supportsDecisionCards =
+    channel?.capabilities !== undefined
+      ? channel.capabilities?.features?.decision_cards === true
+      : typeof channel?.sendDecisionCard === 'function';
+  if (!supportsDecisionCards) {
+    const ack = ackMessageId !== undefined ? { ok: false, skipped: true, reason: 'send_failed' } : undefined;
+    return {
+      ok: false,
+      suppressed: false,
+      feedWarning: null,
+      result: {
+        ok: false,
+        request_id: request?.request_id,
+        error: {
+          code: 'CHANNEL_UNSUPPORTED_FEATURE',
+          message: `Channel "${channel?.id ?? 'unknown'}" does not support decision_cards.`,
+        },
+      },
+      warnings: [],
+      ...(ack !== undefined ? { ack } : {}),
+    };
+  }
+
+  // Stage 1: deliver via optional custom override hook or transport-only sendDecisionRequest
+  const deliveryParams = {
     request,
     chatId,
     storePath,
@@ -400,7 +461,15 @@ export async function executeLiveDecisionSend({
     ...(intent !== undefined ? { intent } : {}),
     ...(auditStore !== undefined ? { auditStore } : {}),
     ...feedContext,
-  });
+  };
+  const result =
+    typeof channel?.sendDecisionCard === 'function'
+      ? await channel.sendDecisionCard(deliveryParams)
+      : await sendDecisionRequest({
+          channel,
+          ...deliveryParams,
+          ...(Array.isArray(secrets) && secrets.length > 0 ? { secrets } : {}),
+        });
 
   // Stage 2: failure / orphan handling (never ACK or touch reactions)
   if (result?.ok !== true) {

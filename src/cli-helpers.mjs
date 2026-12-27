@@ -8,6 +8,10 @@
  * Internal module only (not exported via `package.json`).
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { resolveFeishuClient } from './channels/feishu-runtime.mjs';
 import { isSoleVersionFlag, readPackageVersion, writeVersion } from './cli-meta.mjs';
 import {
   ConfigError,
@@ -19,6 +23,7 @@ import {
 } from './config.mjs';
 import { UsageError } from './internal/errors.mjs';
 import { oneLine } from './internal/utils.mjs';
+import { createLogger } from './logger.mjs';
 import { scrubConfiguredSecrets } from './security/redact.mjs';
 
 const DEFAULT_SKIP_FLAGS = new Set(['--help', '-h', '--dry-run']);
@@ -508,6 +513,172 @@ export function createInboxClock(io = {}) {
     }
     return Date.now();
   };
+}
+
+/**
+ * Strict value-flag parser built on `splitFlag` and `parseValueToken`.
+ *
+ * Rejects unknown flags, missing/empty/flag-like values, duplicate value
+ * flags, and unexpected positional arguments, returning `{ options }` on
+ * success or `{ error }` on failure so callers can map errors into their own
+ * envelopes or error classes.
+ *
+ * @template {Record<string, any>} T
+ * @param {string[]} argv
+ * @param {{
+ *   defaults: T,
+ *   booleanFlags?: Record<string, string>,
+ *   valueFlags?: Record<string, string> | Map<string, string>,
+ * }} config
+ * @returns {{ options?: T, error?: string }}
+ */
+export function parseStrictCliFlags(
+  argv = [],
+  { defaults, booleanFlags = {}, valueFlags = {} } = /** @type {any} */ ({}),
+) {
+  const options = /** @type {Record<string, any>} */ ({ ...defaults });
+  const valueMap = valueFlags instanceof Map ? valueFlags : new Map(Object.entries(valueFlags));
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (typeof arg === 'string' && Object.hasOwn(booleanFlags, arg)) {
+      options[booleanFlags[arg]] = true;
+      continue;
+    }
+
+    const { flag: rawFlag, inlineValue, hasInline } = splitFlag(arg);
+    const flag = typeof rawFlag === 'string' ? rawFlag : '';
+
+    if (hasInline) {
+      if (!valueMap.has(flag)) {
+        return { error: `unknown option: ${flag}` };
+      }
+      const parsed = parseValueToken(flag, inlineValue, argv, index);
+      if ('error' in parsed) return { error: parsed.error };
+      const key = /** @type {string} */ (valueMap.get(flag));
+      if (options[key] !== undefined) {
+        return { error: `duplicate ${flag}` };
+      }
+      options[key] = parsed.value;
+      index = parsed.nextIndex;
+      continue;
+    }
+
+    if (typeof arg === 'string' && valueMap.has(arg)) {
+      const parsed = parseValueToken(arg, undefined, argv, index);
+      if ('error' in parsed) return { error: parsed.error };
+      const key = /** @type {string} */ (valueMap.get(arg));
+      if (options[key] !== undefined) {
+        return { error: `duplicate ${arg}` };
+      }
+      options[key] = parsed.value;
+      index = parsed.nextIndex;
+      continue;
+    }
+
+    if (typeof arg === 'string' && arg.startsWith('-')) {
+      return { error: `unknown option: ${arg}` };
+    }
+    return { error: `unexpected argument: ${arg}` };
+  }
+
+  return { options: /** @type {T} */ (options) };
+}
+
+/**
+ * Read a UTF-8 JSON document from a file path or stdin (`-`), throwing
+ * `UsageError` with parameterized messages for missing files, unavailable
+ * stdin, read failures, and invalid JSON.
+ *
+ * @param {string} file
+ * @param {{
+ *   stdin?: any,
+ *   flag?: string,
+ *   label?: string,
+ * }} [options]
+ * @returns {Promise<any>}
+ */
+export async function readJsonInput(file, { stdin = process.stdin, flag = '--input', label = 'input' } = {}) {
+  const lowerLabel = String(label).toLowerCase();
+  const titleLabel = lowerLabel.length > 0 ? lowerLabel[0].toUpperCase() + lowerLabel.slice(1) : 'Input';
+
+  let raw;
+  try {
+    if (file === '-') {
+      if (typeof stdin?.setEncoding === 'function') stdin.setEncoding('utf8');
+      if (!stdin || typeof stdin[Symbol.asyncIterator] !== 'function') {
+        throw new Error(`stdin is not available for ${flag} -.`);
+      }
+      const chunks = [];
+      for await (const chunk of stdin) chunks.push(String(chunk));
+      raw = chunks.join('');
+    } else {
+      raw = fs.readFileSync(path.resolve(file), 'utf8');
+    }
+  } catch (error) {
+    throw new UsageError(
+      error?.code === 'ENOENT'
+        ? `${titleLabel} file not found: ${file}`
+        : `Cannot read ${lowerLabel}: ${error?.message ?? error}`,
+    );
+  }
+
+  try {
+    return JSON.parse(raw);
+  } catch (error) {
+    throw new UsageError(`${titleLabel} file is not valid JSON: ${error?.message ?? error}`);
+  }
+}
+
+/**
+ * Bootstrap live Feishu CLI execution: load config with `requireWebhook: false`,
+ * print prefixed exit-2 config errors, create a `config.appSecret`-redacted
+ * stderr logger, and expose a lazy `resolveClient` helper backed by
+ * `src/channels/feishu-runtime.mjs`.
+ *
+ * @param {Record<string, any> | undefined} io
+ * @param {{
+ *   programName: string,
+ *   envFile?: string,
+ *   stderrWrite: (line: string) => void,
+ * }} options
+ * @returns {
+ *   | { ok: true, config: any, logger: any, resolveClient: () => Promise<any> }
+ *   | { ok: false, exitCode: number }
+ * }
+ */
+export function createLiveFeishuContext(io, { programName, envFile, stderrWrite }) {
+  const safeIo = io ?? {};
+  let config;
+  try {
+    config = loadCliConfig(safeIo, {
+      envFile,
+      requireWebhook: false,
+    });
+  } catch (error) {
+    stderrWrite(`${programName}: ${error?.message ?? error}`);
+    return { ok: false, exitCode: 2 };
+  }
+
+  const logger = createLogger({
+    level: config.logLevel,
+    secrets: [config.appSecret],
+    sink: {
+      debug: stderrWrite,
+      info: stderrWrite,
+      warn: stderrWrite,
+      error: stderrWrite,
+    },
+  });
+
+  const resolveClient = () =>
+    resolveFeishuClient({
+      client: safeIo.client,
+      sdk: safeIo.sdk,
+      config,
+    });
+
+  return { ok: true, config, logger, resolveClient };
 }
 
 /**

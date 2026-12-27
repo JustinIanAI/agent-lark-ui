@@ -101,7 +101,11 @@ export function createOutboxWorker({
     return backoffFn(attempts);
   }
 
-  async function deliverEntry(entry) {
+  /**
+   * @param {any} entry
+   * @param {{ signal?: AbortSignal }} [options]
+   */
+  async function deliverEntry(entry, { signal } = {}) {
     let delivered = false;
     let deferred = false;
     let deferReason = null;
@@ -111,7 +115,7 @@ export function createOutboxWorker({
     let deferWebhookDeliveredAt = null;
     let failureError = null;
     try {
-      const result = await deliver(entry);
+      const result = signal !== undefined ? await deliver(entry, { signal }) : await deliver(entry);
       if (result && result.ok === true) {
         delivered = true;
       } else if (result && result.deferred === true) {
@@ -196,10 +200,10 @@ export function createOutboxWorker({
   }
 
   /**
-   * @param {{ claimStats?: any }} [options]
+   * @param {{ claimStats?: any, signal?: AbortSignal }} [options]
    * @returns {Promise<{ claimed: number, delivered: number, failed: number, dead_lettered: number, fenced: number, deferred?: number, outbox_id?: string }>}
    */
-  async function drainOnce({ claimStats = null } = {}) {
+  async function drainOnce({ claimStats = null, signal } = {}) {
     const stats = claimStats ?? { deadLettered: 0, skippedFuture: null };
     const claimOpts = {
       ...(leaseMs !== undefined ? { leaseMs } : {}),
@@ -216,7 +220,7 @@ export function createOutboxWorker({
         fenced: 0,
       };
     }
-    const outcome = await deliverEntry(claimed);
+    const outcome = await deliverEntry(claimed, { signal });
     return {
       claimed: 1,
       delivered: outcome === 'delivered' ? 1 : 0,
@@ -263,7 +267,7 @@ export function createOutboxWorker({
 
       const slotPromise = (async () => {
         try {
-          const outcome = await deliverEntry(claimed);
+          const outcome = await deliverEntry(claimed, { signal });
           if (outcome === 'delivered') {
             summary.delivered += 1;
           } else if (outcome === 'deferred') {

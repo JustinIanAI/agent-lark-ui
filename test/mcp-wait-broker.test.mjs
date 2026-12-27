@@ -12,7 +12,7 @@ import { HITL_MAX_ENTRY_BYTES, HitlRequestStore } from '../src/hitl-store.mjs';
 import { sha256Hex } from '../src/internal/utils.mjs';
 import { createMcpServer, runMcpStdio } from '../src/mcp-server.mjs';
 import { waitForDecision } from '../src/mcp-wait.mjs';
-import { createWaitBroker } from '../src/mcp/wait-broker.mjs';
+import { DEFAULT_MAX_RETAINED_STORES, createWaitBroker } from '../src/mcp/wait-broker.mjs';
 
 function makeTmpDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-wait-broker-'));
@@ -601,4 +601,181 @@ test('benchmark regression: 100 concurrent waitForDecision waiters execute zero 
   assert.equal(broker.stats().subscriptions, 0);
   assert.equal(broker.stats().dirWatchers, 0);
   assert.equal(broker.stats().waiters, 0);
+});
+
+test('wait broker bounds retained idle stores with LRU eviction and reuses hot paths', async (t) => {
+  const dir = makeTmpDir(t);
+  const constructed = [];
+  const broker = createWaitBroker({
+    retainStores: true,
+    maxRetainedStores: 3,
+    storeFactory: (filePath) => {
+      constructed.push(path.basename(filePath));
+      return new HitlRequestStore({ filePath });
+    },
+  });
+  t.after(() => broker.close());
+
+  const server = createMcpServer({
+    storePath: path.join(dir, 'default.json'),
+    env: {},
+    waitBroker: broker,
+  });
+
+  const callWait = (id, storeName) =>
+    server.handleMessage({
+      jsonrpc: '2.0',
+      id,
+      method: 'tools/call',
+      params: {
+        name: 'wait_for_decision',
+        arguments: {
+          request_id: `req_${id}`,
+          timeout_ms: 0,
+          store_path: storeName,
+        },
+      },
+    });
+
+  // Fill cache to capacity: [s1, s2, s3]
+  for (const [idx, name] of ['s1.json', 's2.json', 's3.json'].entries()) {
+    const res = await callWait(idx + 1, name);
+    assert.equal(res.result.structuredContent.code, 'NOT_FOUND');
+  }
+  assert.equal(broker.stats().stores, 3);
+  assert.deepEqual(constructed, ['s1.json', 's2.json', 's3.json']);
+
+  // Touch s1 so LRU order becomes [s2, s3, s1] — must reuse cached s1 without reconstructing.
+  await callWait(4, 's1.json');
+  assert.equal(broker.stats().stores, 3);
+  assert.deepEqual(constructed, ['s1.json', 's2.json', 's3.json']);
+
+  // Access s4..s10: cache stays bounded at 3, and s2 is evicted before hot s1.
+  await callWait(5, 's4.json');
+  assert.equal(broker.stats().stores, 3);
+  // s1 is still cached; touching it must not reconstruct.
+  await callWait(6, 's1.json');
+  assert.deepEqual(constructed, ['s1.json', 's2.json', 's3.json', 's4.json']);
+  // s2 was evicted; touching it must reconstruct.
+  await callWait(7, 's2.json');
+  assert.equal(broker.stats().stores, 3);
+  assert.deepEqual(constructed, ['s1.json', 's2.json', 's3.json', 's4.json', 's2.json']);
+
+  // Burst many unique nonexistent store_paths: retained store count stays <= maxRetainedStores.
+  for (let i = 10; i < 40; i += 1) {
+    await callWait(i, `burst-${i}.json`);
+  }
+  assert.equal(broker.stats().stores, 3);
+  assert.equal(broker.stats().waiters, 0);
+  assert.equal(broker.stats().subscriptions, 0);
+});
+
+test('wait broker never evicts active stores (refCount > 0) and reclaims excess entries on release', async (t) => {
+  const dir = makeTmpDir(t);
+  const storePaths = [];
+  for (let i = 1; i <= 4; i += 1) {
+    const p = path.join(dir, `active-${i}.json`);
+    const writer = new HitlRequestStore({ filePath: p });
+    writer.register(makeRequest(`req_active_${i}`), { message_id: `om_${i}`, chat_id: 'oc_1' });
+    storePaths.push(p);
+  }
+
+  const constructed = new Map();
+  const broker = createWaitBroker({
+    retainStores: true,
+    maxRetainedStores: 2,
+    storeFactory: (filePath) => {
+      constructed.set(filePath, (constructed.get(filePath) ?? 0) + 1);
+      return new HitlRequestStore({ filePath });
+    },
+  });
+  t.after(() => broker.close());
+
+  const controllers = storePaths.map(() => new AbortController());
+  const waits = storePaths.map((storePath, idx) =>
+    waitForDecision({
+      requestId: `req_active_${idx + 1}`,
+      storePath,
+      timeoutMs: 5000,
+      pollIntervalMs: 100,
+      signal: controllers[idx].signal,
+      waitBroker: broker,
+    }),
+  );
+
+  // Allow all 4 concurrent waiters to acquire their stores.
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(broker.stats().waiters, 4);
+  assert.equal(broker.stats().stores, 4, 'active entries must not be evicted while refCount > 0');
+
+  // Calling getStore on a 5th store while 4 are active must not evict any active entry.
+  const extraPath = path.join(dir, 'extra-idle.json');
+  const extraStore = broker.getStore(extraPath);
+  assert.ok(extraStore instanceof HitlRequestStore);
+  assert.equal(broker.stats().stores, 4, 'getStore evicts idle entry when all slots are occupied by active stores');
+
+  // Releasing 1st waiter drops its refCount to 0 and immediately reclaims it (4 -> 3).
+  controllers[0].abort();
+  await waits[0];
+  assert.equal(broker.stats().waiters, 3);
+  assert.equal(broker.stats().stores, 3);
+
+  // Releasing 2nd waiter reclaims it (3 -> 2).
+  controllers[1].abort();
+  await waits[1];
+  assert.equal(broker.stats().waiters, 2);
+  assert.equal(broker.stats().stores, 2);
+
+  // Releasing remaining 2 waiters keeps the 2 most recent stores retained at cap.
+  controllers[2].abort();
+  controllers[3].abort();
+  await Promise.all([waits[2], waits[3]]);
+  assert.equal(broker.stats().waiters, 0);
+  assert.equal(broker.stats().stores, 2);
+
+  // The remaining 2 active stores were never evicted and reconstructed.
+  assert.equal(constructed.get(path.resolve(storePaths[2])), 1);
+  assert.equal(constructed.get(path.resolve(storePaths[3])), 1);
+});
+
+test('getStore enforces maxRetainedStores cap and createWaitBroker/createMcpServer validate invalid caps', async (t) => {
+  const dir = makeTmpDir(t);
+
+  // getStore without waiters stays bounded at maxRetainedStores.
+  const cappedBroker = createWaitBroker({ retainStores: true, maxRetainedStores: 4 });
+  t.after(() => cappedBroker.close());
+  for (let i = 1; i <= 20; i += 1) {
+    cappedBroker.getStore(path.join(dir, `getstore-${i}.json`));
+  }
+  assert.equal(cappedBroker.stats().stores, 4);
+
+  // Invalid maxRetainedStores falls back to DEFAULT_MAX_RETAINED_STORES.
+  for (const invalidCap of [0, -5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 'invalid']) {
+    const broker = createWaitBroker({
+      retainStores: true,
+      maxRetainedStores: /** @type {any} */ (invalidCap),
+    });
+    t.after(() => broker.close());
+    for (let i = 1; i <= DEFAULT_MAX_RETAINED_STORES + 10; i += 1) {
+      broker.getStore(path.join(dir, `fallback-${String(invalidCap)}-${i}.json`));
+    }
+    assert.equal(broker.stats().stores, DEFAULT_MAX_RETAINED_STORES);
+  }
+
+  // createMcpServer accepts valid maxRetainedStores override and falls back cleanly on invalid ones.
+  const server = createMcpServer({
+    storePath: path.join(dir, 'default.json'),
+    env: {},
+    maxRetainedStores: 5,
+  });
+  const res = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: {
+      name: 'wait_for_decision',
+      arguments: { request_id: 'req_override', timeout_ms: 0, store_path: 'override-1.json' },
+    },
+  });
+  assert.equal(res.result.structuredContent.code, 'NOT_FOUND');
 });

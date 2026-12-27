@@ -16,7 +16,7 @@ import {
   isValidTableRowHeight,
   resolveTableProfile,
 } from './im-capability.mjs';
-import { checkString, isPlainObject, issue } from './internal/utils.mjs';
+import { checkString, isPlainObject, isValidImageKey, issue } from './internal/utils.mjs';
 
 export const TABLE_MODES = Object.freeze(['auto', 'native_table', 'kv_cards', 'wide_fallback']);
 export const TABLE_DATA_TYPES = Object.freeze(['text', 'lark_md', 'number', 'markdown', 'options']);
@@ -84,7 +84,6 @@ const WIDE_IMAGE_FIELDS = Object.freeze(['img_key', 'alt']);
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 export const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
-const IMAGE_KEY_RE = /^img_[A-Za-z0-9._-]{1,252}$/;
 
 export class TableSpecError extends Error {
   /**
@@ -114,7 +113,7 @@ function validateWideImage(errors, value) {
     const valid = checkString(errors, value.img_key, '$.wide_image.img_key', {
       max: MAX_IMAGE_KEY_LENGTH,
     });
-    if (valid && (!IMAGE_KEY_RE.test(value.img_key) || value.img_key.includes('..'))) {
+    if (valid && !isValidImageKey(value.img_key)) {
       errors.push(
         issue(
           'INVALID_IMAGE_KEY',

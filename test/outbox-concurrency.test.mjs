@@ -250,3 +250,117 @@ test('concurrent external writes invalidate incremental index even within the sa
   assert.ok(c3, 'storeA must immediately observe external write #2 within the same ms');
   assert.equal(c3.outbox_id, e3.outbox_id);
 });
+
+test('indexed highestRevision falls back to full scan on external r(N+1) advance, compaction ENOENT, torn rN, and EEXIST conflict', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'outbox.json');
+  const storeDir = `${file}.d`;
+  const storeA = loadStore(file, { leaseMs: 1_000 });
+  const storeB = loadStore(file, { leaseMs: 1_000 });
+
+  // (a) External revision advance r(N+1): preserves STALE_LEASE and ALREADY_TERMINAL.
+  const e1 = storeA.enqueueUnique('webhook', { request_id: 'probe-advance', execution_id: null });
+  const c1A = storeA.claimNext(NOW_ISO);
+  assert.ok(c1A);
+  assert.equal(c1A.outbox_id, e1.outbox_id);
+
+  // storeB reclaims expired lease (r3) and re-claims (r4) while storeA's hotIndex still holds r2.
+  const laterMs = NOW_MS + 5_000;
+  const laterIso = new Date(laterMs).toISOString();
+  storeB.reclaimExpiredLease(e1.outbox_id, laterMs);
+  const c1B = storeB.claimNext(laterIso);
+  assert.ok(c1B);
+  assert.notEqual(c1B.lease_id, c1A.lease_id);
+
+  let readdirCalls = 0;
+  const origReaddirSync = fs.readdirSync;
+  /** @type {any} */ (fs).readdirSync = (...args) => {
+    readdirCalls += 1;
+    return origReaddirSync.apply(fs, args);
+  };
+  t.after(() => {
+    /** @type {any} */ (fs).readdirSync = origReaddirSync;
+  });
+
+  // storeA probes r3, sees it exists, falls back to full scan, and rejects with STALE_LEASE.
+  readdirCalls = 0;
+  assert.throws(
+    () => storeA.markDelivered(e1.outbox_id, c1A.lease_id, { now: NOW_ISO }),
+    /** @type {(error: any) => any} */ ((error) => error.code === 'STALE_LEASE'),
+  );
+  assert.ok(readdirCalls >= 1, 'external r(N+1) advance must trigger full-scan fallback');
+
+  // storeB finishes delivery (r5); storeA probes r5, falls back, and rejects with ALREADY_TERMINAL.
+  storeB.markDelivered(e1.outbox_id, c1B.lease_id, { now: laterIso });
+  readdirCalls = 0;
+  assert.throws(
+    () => storeA.markDelivered(e1.outbox_id, c1A.lease_id, { now: NOW_ISO }),
+    /** @type {(error: any) => any} */ ((error) => error.code === 'ALREADY_TERMINAL'),
+  );
+  assert.ok(readdirCalls >= 1, 'external terminal advance must trigger full-scan fallback');
+
+  // (b) External compaction (ENOENT on rN): fails closed on markDelivered and preserves archive idempotency.
+  const e2 = storeA.enqueueUnique('webhook', { request_id: 'probe-compact', execution_id: null });
+  const c2A = storeA.claimNext(NOW_ISO);
+  assert.ok(c2A);
+  storeA.markDelivered(e2.outbox_id, c2A.lease_id, { now: NOW_ISO });
+
+  const compacted = storeB.compact(NOW_MS + 86_400_000 + 1);
+  assert.ok(compacted.compacted >= 1);
+
+  readdirCalls = 0;
+  assert.throws(() => storeA.markDelivered(e2.outbox_id, c2A.lease_id, { now: NOW_ISO }), /Outbox entry not found/);
+  assert.ok(readdirCalls >= 1, 'ENOENT on rN after external compaction must trigger full-scan fallback');
+
+  const dup = storeA.enqueueUnique('webhook', { request_id: 'probe-compact', execution_id: null });
+  assert.equal(dup.already_enqueued, true);
+  assert.equal(dup.state, 'compacted');
+
+  // (c) Torn rN file: fails closed on markDelivered and reports corrupt in status().
+  const e3 = storeA.enqueueUnique('webhook', { request_id: 'probe-torn', execution_id: null });
+  const c3A = storeA.claimNext(NOW_ISO);
+  assert.ok(c3A);
+  fs.writeFileSync(path.join(storeDir, `${e3.outbox_id}-r000002.json`), '{torn', 'utf8');
+
+  readdirCalls = 0;
+  assert.throws(() => storeA.markDelivered(e3.outbox_id, c3A.lease_id, { now: NOW_ISO }), /Outbox entry not found/);
+  assert.ok(readdirCalls >= 1, 'torn rN file must trigger full-scan fallback');
+  assert.equal(storeA.status().corrupt, 1);
+
+  // (d) EEXIST CAS publish conflict: sets hotIndexDirty and falls back to full scan for CAS_CONFLICT.
+  const e4 = storeA.enqueueUnique('webhook', { request_id: 'probe-cas', execution_id: null });
+  const c4A = storeA.claimNext(NOW_ISO);
+  assert.ok(c4A);
+
+  const origLinkSync = fs.linkSync;
+  let injectedRace = false;
+  /** @type {any} */ (fs).linkSync = (existingPath, newPath) => {
+    if (!injectedRace && String(newPath).endsWith(`${e4.outbox_id}-r000003.json`)) {
+      injectedRace = true;
+      // Another process wins r3 as delivered right before storeA links r3.
+      fs.writeFileSync(
+        newPath,
+        JSON.stringify({
+          ...c4A,
+          revision: 3,
+          state: 'delivered',
+          lease_id: null,
+          lease_expires_at: null,
+        }),
+        { flag: 'wx' },
+      );
+    }
+    return origLinkSync.call(fs, existingPath, newPath);
+  };
+  t.after(() => {
+    /** @type {any} */ (fs).linkSync = origLinkSync;
+  });
+
+  readdirCalls = 0;
+  assert.throws(
+    () => storeA.markDelivered(e4.outbox_id, c4A.lease_id, { now: NOW_ISO }),
+    /** @type {(error: any) => any} */ ((error) => error.code === 'CAS_CONFLICT'),
+  );
+  assert.ok(injectedRace, 'expected simulated EEXIST publish race to trigger');
+  assert.ok(readdirCalls >= 1, 'EEXIST conflict handler must fall back to full readRevisions scan');
+});

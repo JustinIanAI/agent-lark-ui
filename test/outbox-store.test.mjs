@@ -1170,3 +1170,110 @@ test('store.defer reschedules without incrementing attempts or dead-lettering an
     (/** @type {any} */ err) => err.code === 'STALE_LEASE',
   );
 });
+
+test('draining a 10-entry batch with historical delivered entries performs bounded readdirSync and hardened reads independent of history size', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+
+  function seedDeliveredHistory(storeDir, count) {
+    fs.mkdirSync(storeDir, { recursive: true, mode: 0o700 });
+    for (let i = 0; i < count; i += 1) {
+      const hex = i.toString(16).padStart(64, '0');
+      const outboxId = `o-${hex}`;
+      const base = {
+        store_version: 1,
+        outbox_id: outboxId,
+        kind: 'card_patch',
+        attempts: 1,
+        max_attempts: 8,
+        lease_id: null,
+        generation: 1,
+        next_attempt_at: NOW_ISO,
+        lease_expires_at: null,
+        created_at: NOW_ISO,
+        updated_at: NOW_ISO,
+        identity: {
+          request_id: `hist_${i}`,
+          message_id: `om_hist_${i}`,
+          target_state: 'resolved',
+          card_revision: 'rev1',
+        },
+        payload: { request_id: `hist_${i}` },
+        error: null,
+      };
+      fs.writeFileSync(
+        path.join(storeDir, `${outboxId}-r000001.json`),
+        JSON.stringify({ ...base, revision: 1, state: 'pending', attempts: 0, generation: 0 }),
+      );
+      fs.writeFileSync(
+        path.join(storeDir, `${outboxId}-r000002.json`),
+        JSON.stringify({ ...base, revision: 2, state: 'in_flight', lease_id: 'lease-hist' }),
+      );
+      fs.writeFileSync(
+        path.join(storeDir, `${outboxId}-r000003.json`),
+        JSON.stringify({ ...base, revision: 3, state: 'delivered' }),
+      );
+    }
+  }
+
+  async function measureDrain(historyCount) {
+    const file = outboxFile(t, `outbox-hist-${historyCount}.json`);
+    const storeDir = `${file}.d`;
+    if (historyCount > 0) {
+      seedDeliveredHistory(storeDir, historyCount);
+    }
+    const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+    for (let i = 0; i < 10; i += 1) {
+      store.enqueueUnique('card_patch', {
+        request_id: `batch_${historyCount}_${i}`,
+        message_id: `om_batch_${i}`,
+        target_state: 'resolved',
+        card_revision: `rev_${i}`,
+        payload: { request_id: `batch_${historyCount}_${i}` },
+      });
+    }
+
+    let readdirCalls = 0;
+    let hardenedReadCalls = 0;
+    const origReaddirSync = fs.readdirSync;
+    const origReadFileSync = fs.readFileSync;
+    /** @type {any} */ (fs).readdirSync = (...args) => {
+      readdirCalls += 1;
+      return origReaddirSync.apply(fs, args);
+    };
+    /** @type {any} */ (fs).readFileSync = (filePathArg, ...rest) => {
+      if (String(filePathArg).startsWith(storeDir)) {
+        hardenedReadCalls += 1;
+      }
+      return origReadFileSync.call(fs, filePathArg, ...rest);
+    };
+    try {
+      const worker = createOutboxWorker({
+        store,
+        now: () => NOW_ISO,
+        deliver: async () => ({ ok: true }),
+      });
+      const summary = await worker.drainAll();
+      assert.equal(summary.claimed, 10);
+      assert.equal(summary.delivered, 10);
+      assert.equal(summary.failed, 0);
+      return { readdirCalls, hardenedReadCalls };
+    } finally {
+      /** @type {any} */ (fs).readdirSync = origReaddirSync;
+      /** @type {any} */ (fs).readFileSync = origReadFileSync;
+    }
+  }
+
+  const empty = await measureDrain(0);
+  const small = await measureDrain(50);
+  const large = await measureDrain(300);
+
+  for (const { label, res } of [
+    { label: '0 history', res: empty },
+    { label: '50 history', res: small },
+    { label: '300 history', res: large },
+  ]) {
+    assert.ok(res.readdirCalls <= 2, `${label}: expected <= 2 readdirSync calls, got ${res.readdirCalls}`);
+    assert.ok(res.hardenedReadCalls <= 10, `${label}: expected <= 10 hardened reads, got ${res.hardenedReadCalls}`);
+  }
+  assert.equal(large.readdirCalls, small.readdirCalls, 'readdirSync count must stay independent of history size');
+});

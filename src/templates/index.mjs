@@ -335,36 +335,39 @@ function finalizeCompileResult(result, templateName, secrets) {
   return sanitized;
 }
 
-/**
- * Compile input with a named template. Unknown template names return a
- * structured failure instead of throwing.
- *
- * @param {string} name
- * @param {unknown} input
- * @returns {object}
- */
-export function compileTemplate(name, input, context = {}) {
-  const template = getTemplate(name);
-  const secrets = normalizeTemplateSecrets(context?.secrets);
+function catalogContextSecrets(context) {
+  if (typeof context !== 'object' || context === null || !Object.hasOwn(context, 'secrets')) {
+    return [];
+  }
+  return normalizeTemplateSecrets(context.secrets);
+}
+
+function unknownTemplateFailure(name, availableNames, secrets) {
+  const safeName = sanitizeTemplateDiagnostic(name, secrets, 128);
+  return sanitizeTemplatePayload(
+    {
+      ok: false,
+      code: 'UNKNOWN_TEMPLATE',
+      template: safeName,
+      missing: [],
+      errors: [
+        {
+          field: 'template',
+          code: 'UNKNOWN_TEMPLATE',
+          why: `template "${safeName}" is not registered`,
+          hint: `Available templates: ${availableNames.join(', ')}`,
+        },
+      ],
+    },
+    secrets,
+  );
+}
+
+function compileWithLookup(name, input, context, lookupTemplate, listNames) {
+  const secrets = catalogContextSecrets(context);
+  const template = lookupTemplate(name);
   if (!template) {
-    const safeName = sanitizeTemplateDiagnostic(name, secrets, 128);
-    return sanitizeTemplatePayload(
-      {
-        ok: false,
-        code: 'UNKNOWN_TEMPLATE',
-        template: safeName,
-        missing: [],
-        errors: [
-          {
-            field: 'template',
-            code: 'UNKNOWN_TEMPLATE',
-            why: `template "${safeName}" is not registered`,
-            hint: `Available templates: ${listTemplates().join(', ')}`,
-          },
-        ],
-      },
-      secrets,
-    );
+    return unknownTemplateFailure(name, listNames(), secrets);
   }
   let result;
   try {
@@ -373,6 +376,37 @@ export function compileTemplate(name, input, context = {}) {
     return compileBoundsFailure(template.name, secrets, error?.code ?? 'COMPILE_ERROR', firstErrorLine(error));
   }
   return finalizeCompileResult(result, template.name, secrets);
+}
+
+async function compileWithLookupAsync(name, input, context, lookupTemplate, listNames) {
+  const secrets = catalogContextSecrets(context);
+  const template = lookupTemplate(name);
+  if (!template) {
+    return unknownTemplateFailure(name, listNames(), secrets);
+  }
+  let result;
+  try {
+    result =
+      typeof template.compileAsync === 'function'
+        ? await template.compileAsync(input, context)
+        : template.compile(input, context);
+  } catch (error) {
+    return compileBoundsFailure(template.name, secrets, error?.code ?? 'COMPILE_ERROR', firstErrorLine(error));
+  }
+  return finalizeCompileResult(result, template.name, secrets);
+}
+
+/**
+ * Compile input with a named template. Unknown template names return a
+ * structured failure instead of throwing.
+ *
+ * @param {string} name
+ * @param {unknown} input
+ * @param {object} [context]
+ * @returns {object}
+ */
+export function compileTemplate(name, input, context = {}) {
+  return compileWithLookup(name, input, context, getTemplate, listTemplates);
 }
 
 /**
@@ -387,45 +421,7 @@ export function compileTemplate(name, input, context = {}) {
  * @returns {Promise<object>}
  */
 export async function compileTemplateAsync(name, input, context = {}) {
-  const template = getTemplate(name);
-  const secrets = normalizeTemplateSecrets(context?.secrets);
-  if (!template) {
-    const safeName = sanitizeTemplateDiagnostic(name, secrets, 128);
-    return sanitizeTemplatePayload(
-      {
-        ok: false,
-        code: 'UNKNOWN_TEMPLATE',
-        template: safeName,
-        missing: [],
-        errors: [
-          {
-            field: 'template',
-            code: 'UNKNOWN_TEMPLATE',
-            why: `template "${safeName}" is not registered`,
-            hint: `Available templates: ${listTemplates().join(', ')}`,
-          },
-        ],
-      },
-      secrets,
-    );
-  }
-  let result;
-  try {
-    result =
-      typeof template.compileAsync === 'function'
-        ? await template.compileAsync(input, context)
-        : template.compile(input, context);
-  } catch (error) {
-    return compileBoundsFailure(template.name, secrets, error?.code ?? 'COMPILE_ERROR', firstErrorLine(error));
-  }
-  return finalizeCompileResult(result, template.name, secrets);
-}
-
-function catalogContextSecrets(context) {
-  if (typeof context !== 'object' || context === null || !Object.hasOwn(context, 'secrets')) {
-    return [];
-  }
-  return normalizeTemplateSecrets(context.secrets);
+  return compileWithLookupAsync(name, input, context, getTemplate, listTemplates);
 }
 
 function catalogCollisionError(field, message) {
@@ -511,72 +507,11 @@ export function createTemplateCatalog({ external = [] } = {}) {
     return sanitizeTemplatePayload(descriptors, secrets);
   };
 
-  const compileCatalogTemplate = (name, input, context = {}) => {
-    const secrets = catalogContextSecrets(context);
-    const template = getCatalogTemplate(name);
-    if (!template) {
-      const safeName = sanitizeTemplateDiagnostic(name, secrets, 128);
-      return sanitizeTemplatePayload(
-        {
-          ok: false,
-          code: 'UNKNOWN_TEMPLATE',
-          template: safeName,
-          missing: [],
-          errors: [
-            {
-              field: 'template',
-              code: 'UNKNOWN_TEMPLATE',
-              why: `template "${safeName}" is not registered`,
-              hint: `Available templates: ${namesSorted().join(', ')}`,
-            },
-          ],
-        },
-        secrets,
-      );
-    }
-    let result;
-    try {
-      result = template.compile(input, context);
-    } catch (error) {
-      return compileBoundsFailure(template.name, secrets, error?.code ?? 'COMPILE_ERROR', firstErrorLine(error));
-    }
-    return finalizeCompileResult(result, template.name, secrets);
-  };
+  const compileCatalogTemplate = (name, input, context = {}) =>
+    compileWithLookup(name, input, context, getCatalogTemplate, namesSorted);
 
-  const compileCatalogTemplateAsync = async (name, input, context = {}) => {
-    const secrets = catalogContextSecrets(context);
-    const template = getCatalogTemplate(name);
-    if (!template) {
-      const safeName = sanitizeTemplateDiagnostic(name, secrets, 128);
-      return sanitizeTemplatePayload(
-        {
-          ok: false,
-          code: 'UNKNOWN_TEMPLATE',
-          template: safeName,
-          missing: [],
-          errors: [
-            {
-              field: 'template',
-              code: 'UNKNOWN_TEMPLATE',
-              why: `template "${safeName}" is not registered`,
-              hint: `Available templates: ${namesSorted().join(', ')}`,
-            },
-          ],
-        },
-        secrets,
-      );
-    }
-    let result;
-    try {
-      result =
-        typeof template.compileAsync === 'function'
-          ? await template.compileAsync(input, context)
-          : template.compile(input, context);
-    } catch (error) {
-      return compileBoundsFailure(template.name, secrets, error?.code ?? 'COMPILE_ERROR', firstErrorLine(error));
-    }
-    return finalizeCompileResult(result, template.name, secrets);
-  };
+  const compileCatalogTemplateAsync = async (name, input, context = {}) =>
+    compileWithLookupAsync(name, input, context, getCatalogTemplate, namesSorted);
 
   return Object.freeze({
     listTemplates: () => namesSorted(),

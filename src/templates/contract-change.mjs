@@ -9,7 +9,7 @@
 
 import { MAX_BLOCK_MARKDOWN } from '../blocks.mjs';
 import { BaseDecisionTemplate, MAX_REQUEST_ID, REQUEST_ID_RE, buildEnvelopeJsonSchema } from './base-template.mjs';
-import { generateCandidate, isSafeHttpUrlValue, pickCandidate, pickSafeUrl, safeText } from './example-safe.mjs';
+import { isSafeHttpUrlValue, pickSafeUrl, safeText } from './example-safe.mjs';
 import { sanitizeTemplateUrl } from './sanitize.mjs';
 import {
   appendTrailingBlocks,
@@ -23,6 +23,7 @@ import {
   optionalStringList,
   optionalText,
   requiredText,
+  safeTechIdentifier,
 } from './shared.mjs';
 
 export const CONTRACT_CHANGE_TEMPLATE = 'contract-change';
@@ -266,26 +267,8 @@ export const CONTRACT_CHANGE_MINIMAL_EXAMPLE = deepFreeze({
   rollback_notes: 'Revert the Slice 1 template registration and docs commit; no store migration is required.',
 });
 
-function safeContractIdentifier(secrets, seeds, pattern, maxLength, prefix) {
-  return (
-    pickCandidate(seeds, secrets, { pattern, maxLength }) ??
-    generateCandidate(
-      {
-        pattern,
-        alphabet: 'abcdefghijklmnopqrstuvwxyz0123456789',
-        length: Math.min(24, maxLength),
-        minLength: 1,
-        maxLength,
-        prefix,
-      },
-      secrets,
-    ) ??
-    seeds[0]
-  );
-}
-
 function safeContractRevision(secrets) {
-  return safeContractIdentifier(
+  return safeTechIdentifier(
     secrets,
     ['0123456789abcdef0123456789abcdef', 'fedcba9876543210fedcba9876543210', 'abcdefabcdefabcdefabcdefabcdefab'],
     REVISION_RE,
@@ -309,7 +292,7 @@ function ensureContractExampleText(container, field, max, secrets, candidates) {
 
 function buildFallbackContractExample(secrets) {
   return {
-    request_id: safeContractIdentifier(
+    request_id: safeTechIdentifier(
       secrets,
       ['req_safe_example', 'req_example_001', 'req_contract_example'],
       REQUEST_ID_RE,
@@ -318,14 +301,14 @@ function buildFallbackContractExample(secrets) {
     ),
     source_bot: safeText(secrets, ['contract-writer', 'safe-bot', 'review-bot']) ?? 'bot',
     contract: {
-      project: safeContractIdentifier(
+      project: safeTechIdentifier(
         secrets,
         ['example/project', 'sample/project', 'repo/service', 'acme/service'],
         PROJECT_RE,
         MAX_PROJECT,
         'example/',
       ),
-      feature: safeContractIdentifier(
+      feature: safeTechIdentifier(
         secrets,
         ['example-feature', 'sample-feature', 'feature', 'sample'],
         FEATURE_RE,
@@ -352,7 +335,7 @@ function repairContractChangeExample(sanitized, secrets) {
     SINGLE_LINE_CONTROL_RE.test(sanitized.request_id) ||
     !REQUEST_ID_RE.test(sanitized.request_id)
   ) {
-    sanitized.request_id = safeContractIdentifier(
+    sanitized.request_id = safeTechIdentifier(
       secrets,
       ['req_safe_example', 'req_example_001', 'req_contract_example'],
       REQUEST_ID_RE,
@@ -367,7 +350,7 @@ function repairContractChangeExample(sanitized, secrets) {
     SINGLE_LINE_CONTROL_RE.test(contract.project) ||
     !PROJECT_RE.test(contract.project)
   ) {
-    contract.project = safeContractIdentifier(
+    contract.project = safeTechIdentifier(
       secrets,
       ['example/project', 'sample/project', 'repo/service', 'acme/service'],
       PROJECT_RE,
@@ -380,7 +363,7 @@ function repairContractChangeExample(sanitized, secrets) {
     SINGLE_LINE_CONTROL_RE.test(contract.feature) ||
     !FEATURE_RE.test(contract.feature)
   ) {
-    contract.feature = safeContractIdentifier(
+    contract.feature = safeTechIdentifier(
       secrets,
       ['example-feature', 'sample-feature', 'feature', 'sample'],
       FEATURE_RE,

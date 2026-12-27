@@ -452,11 +452,10 @@ agent-lark-ui inbox ack --message-id om_example_inbound_001 --lease-id lease_exa
   subset, so consumers should acknowledge with the returned lease id and
   remain idempotent. See [`protocol.md`](protocol.md) for the wire and
   state-machine details.
-- `ackInboundMessages` / MCP `ack_inbound_messages` add a terminal
-  `recalled` bucket for recalled targets (never counted as `acked`);
-  the CLI `agent-lark-ui inbox ack` JSON/human payload currently omits that
-  bucket (so a recalled target is neither `acked` nor reported in `errors`
-  there; inspect the record or MCP output to observe it). Repeated recall
+- `ackInboundMessages`, MCP `ack_inbound_messages`, and CLI
+  `agent-lark-ui inbox ack` all include a terminal `recalled` bucket for
+  recalled targets in both JSON and text output (never counted as `acked` or
+  reported in `errors`). Repeated recall
   events are idempotent and never add unbounded revisions.
 
 ### Outbound recall (`agent-lark-ui recall`)

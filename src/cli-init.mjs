@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 
-import { oneLine } from './cli-helpers.mjs';
+import { oneLine, parseStrictCliFlags } from './cli-helpers.mjs';
 import { writeFileAtomic } from './internal/cas-fs.mjs';
 import { scrubConfiguredSecrets } from './security/redact.mjs';
 
@@ -43,6 +43,14 @@ const CONTROL_PATTERN = /[\u0000-\u001f\u007f]/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const WHITESPACE_CONTROL_PATTERN = /[\s\u0000-\u001f\u007f]/;
 
+const INIT_BOOLEAN_FLAGS = {
+  '--help': 'help',
+  '-h': 'help',
+  '--force': 'force',
+  '--dry-run': 'dryRun',
+  '--json': 'json',
+};
+
 const VALUE_FLAGS = new Map([
   ['--env-file', 'envFile'],
   ['--app-id', 'appId'],
@@ -52,64 +60,21 @@ const VALUE_FLAGS = new Map([
 ]);
 
 function parseInitArgs(argv) {
-  const options = {
-    envFile: undefined,
-    appId: undefined,
-    appSecret: undefined,
-    chatId: undefined,
-    webhookUrl: undefined,
-    force: false,
-    dryRun: false,
-    json: false,
-    help: false,
-  };
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
-    if (arg === '--help' || arg === '-h') {
-      options.help = true;
-      continue;
-    }
-    if (arg === '--force') {
-      options.force = true;
-      continue;
-    }
-    if (arg === '--dry-run') {
-      options.dryRun = true;
-      continue;
-    }
-    if (arg === '--json') {
-      options.json = true;
-      continue;
-    }
-
-    let flag = null;
-    let value;
-    if (arg.startsWith('--') && arg.includes('=')) {
-      const eq = arg.indexOf('=');
-      flag = arg.slice(0, eq);
-      value = arg.slice(eq + 1);
-      if (!VALUE_FLAGS.has(flag)) return { error: `unknown option: ${flag}` };
-      if (value === '') return { error: `${flag} requires a value` };
-    } else if (VALUE_FLAGS.has(arg)) {
-      flag = arg;
-      value = argv[index + 1];
-      if (value === undefined || value === '' || value.startsWith('--')) {
-        return { error: `${flag} requires a value` };
-      }
-      index += 1;
-    } else if (arg.startsWith('-')) {
-      return { error: `unknown option: ${arg}` };
-    } else {
-      return { error: `unexpected argument: ${arg}` };
-    }
-
-    const key = VALUE_FLAGS.get(flag);
-    if (options[key] !== undefined) {
-      return { error: `duplicate ${flag}` };
-    }
-    options[key] = value;
-  }
-  return { options };
+  return parseStrictCliFlags(argv, {
+    defaults: {
+      envFile: undefined,
+      appId: undefined,
+      appSecret: undefined,
+      chatId: undefined,
+      webhookUrl: undefined,
+      force: false,
+      dryRun: false,
+      json: false,
+      help: false,
+    },
+    booleanFlags: INIT_BOOLEAN_FLAGS,
+    valueFlags: VALUE_FLAGS,
+  });
 }
 
 function defaultTarget({ env, cwd, homeDir }) {

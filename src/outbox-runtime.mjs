@@ -45,6 +45,22 @@ const TERMINAL_HITL_REASONS = new Set([
 const TRANSIENT_HITL_CONFLICT_REASONS = new Set(['conflict', 'revision_conflict']);
 const RETRYABLE_HITL_COMMIT_REASONS = new Set(['conflict', 'revision_conflict', 'lease_mismatch', 'not_processing']);
 
+// Monotonic state rank for card_patch replay checks. Higher ranks must never
+// be overwritten by lower-rank delayed patches, and distinct Rank 3 terminal
+// branches must never overwrite each other.
+const CARD_PATCH_STATE_RANK = Object.freeze({
+  pending: 0,
+  retry: 0,
+  processing: 1,
+  resolved: 2,
+  applied: 3,
+  failed: 3,
+  expired: 3,
+  invalidated: 3,
+  cancelled: 3,
+  compacted: 3,
+});
+
 function nonEmptyString(value) {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : '';
 }
@@ -74,6 +90,129 @@ function isProcessingLeaseStale(hitlStore, record) {
     return Date.now() >= leaseExpiresMs;
   }
   return false;
+}
+
+function readHitlRevisionState(hitlStore, requestId) {
+  if (!hitlStore || !requestId) return null;
+  if (typeof hitlStore.getRevisionState === 'function') {
+    return hitlStore.getRevisionState(requestId);
+  }
+  if (typeof hitlStore.get === 'function') {
+    const record = hitlStore.get(requestId);
+    if (!record) {
+      return { found: false, compacted: false, revision: 0, record: null };
+    }
+    return { found: true, compacted: false, revision: 0, record };
+  }
+  return null;
+}
+
+function readExpectedRevision(hitlStore, requestId) {
+  if (!hitlStore || !requestId || typeof hitlStore.getRevisionState !== 'function') return undefined;
+  try {
+    const state = hitlStore.getRevisionState(requestId);
+    if (state?.found && !state.compacted && Number.isInteger(state.revision) && state.revision > 0) {
+      return state.revision;
+    }
+  } catch {
+    // Best-effort revision capture; omit on read error.
+  }
+  return undefined;
+}
+
+function evaluateCardPatchMonotonicity({
+  hitlStore,
+  requestId,
+  messageId,
+  targetState,
+  expectedRevision,
+  logger,
+  delivererSecrets,
+}) {
+  if (!hitlStore || !requestId) return null;
+  let storeState;
+  try {
+    storeState = readHitlRevisionState(hitlStore, requestId);
+  } catch (error) {
+    const safeErr = sanitizeError(error, { secrets: delivererSecrets });
+    logger?.warn?.('Outbox card_patch pre-delivery store check failed', {
+      request_id: requestId,
+      message_id: messageId,
+      error: safeErr,
+    });
+    return { ok: false, error: safeErr.message };
+  }
+  if (!storeState || !storeState.found) return null;
+
+  if (storeState.compacted) {
+    logger?.info?.('Skipping stale outbox card_patch for compacted decision', {
+      request_id: requestId,
+      message_id: messageId,
+      target_state: targetState || null,
+      status: 'compacted',
+      reason: 'status_compacted',
+    });
+    return { ok: true, skipped: true, reason: 'status_compacted' };
+  }
+
+  const record = storeState.record;
+  if (record?.message_id && record.message_id !== messageId) {
+    logger?.info?.('Skipping stale outbox card_patch for mismatched message_id', {
+      request_id: requestId,
+      message_id: messageId,
+      store_message_id: record.message_id,
+      target_state: targetState || null,
+      status: record.status ?? null,
+      reason: 'message_id_mismatch',
+    });
+    return { ok: true, skipped: true, reason: 'message_id_mismatch' };
+  }
+
+  const currentStatus = nonEmptyString(record?.status);
+  if (targetState === 'retry' && currentStatus === 'processing' && !isProcessingLeaseStale(hitlStore, record)) {
+    logger?.info?.('Deferring outbox card_patch delivery while decision processing lease is active', {
+      request_id: requestId,
+      message_id: messageId,
+      target_state: targetState,
+      status: currentStatus,
+      reason: 'decision_processing_lease_active',
+    });
+    return { ok: false, deferred: true, reason: 'decision_processing_lease_active' };
+  }
+
+  const targetRank = targetState ? CARD_PATCH_STATE_RANK[targetState] : undefined;
+  const currentRank = currentStatus ? CARD_PATCH_STATE_RANK[currentStatus] : undefined;
+  if (targetRank !== undefined && currentRank !== undefined) {
+    if (targetRank < currentRank || (targetRank === 3 && currentRank === 3 && targetState !== currentStatus)) {
+      logger?.info?.('Skipping stale outbox card_patch for advanced decision state', {
+        request_id: requestId,
+        message_id: messageId,
+        target_state: targetState,
+        status: currentStatus,
+        reason: `status_${currentStatus}`,
+      });
+      return { ok: true, skipped: true, reason: `status_${currentStatus}` };
+    }
+  }
+
+  if (
+    expectedRevision !== undefined &&
+    Number.isInteger(storeState.revision) &&
+    storeState.revision > expectedRevision
+  ) {
+    logger?.info?.('Skipping stale outbox card_patch for superseded revision', {
+      request_id: requestId,
+      message_id: messageId,
+      target_state: targetState || null,
+      status: currentStatus || null,
+      expected_revision: expectedRevision,
+      current_revision: storeState.revision,
+      reason: 'revision_superseded',
+    });
+    return { ok: true, skipped: true, reason: 'revision_superseded' };
+  }
+
+  return null;
 }
 
 /**
@@ -165,12 +304,19 @@ export function createOutboxDeliverer({
     }
   }
 
-  return async function deliverOutboxEntry(entry) {
+  /**
+   * @param {any} entry
+   * @param {{ signal?: AbortSignal }} [options]
+   */
+  return async function deliverOutboxEntry(entry, { signal } = {}) {
     if (!entry || typeof entry !== 'object') {
       return { ok: false, error: 'invalid outbox entry' };
     }
 
     if (entry.kind === 'webhook') {
+      if (signal?.aborted) {
+        return { ok: false, deferred: true, reason: 'aborted', error: 'outbox delivery aborted' };
+      }
       const existingWebhookDeliveredAt = nonEmptyString(entry.webhook_delivered_at) || null;
       if (!existingWebhookDeliveredAt && !resolvedWebhookUrl) {
         return { ok: false, error: 'no webhook endpoint configured (AGENT_WEBHOOK_URL)' };
@@ -312,6 +458,7 @@ export function createOutboxDeliverer({
             timeoutMs: resolvedTimeoutMs,
             ...(resolvedMaxRetries !== undefined ? { maxRetries: resolvedMaxRetries } : {}),
             idempotencyKey,
+            ...(signal ? { signal } : {}),
             ...(fetchImpl !== undefined ? { fetchImpl } : {}),
             ...(logger ? { logger } : {}),
           });
@@ -413,6 +560,7 @@ export function createOutboxDeliverer({
             leasedRecord ??
             (typeof hitlStore.get === 'function' ? hitlStore.get(requestId) : null);
           if (resolvedRecord?.message_id && resolvedRecord?.request) {
+            const expectedRevision = readExpectedRevision(hitlStore, requestId);
             const lockedCard = renderResolvedDecisionCard(resolvedRecord.request, resolution);
             try {
               if (typeof patchCard === 'function') {
@@ -442,7 +590,11 @@ export function createOutboxDeliverer({
                     message_id: resolvedRecord.message_id,
                     target_state: 'resolved',
                     card_revision: resolution.event_id ?? resolution.resolved_at,
-                    payload: { messageId: resolvedRecord.message_id, card: lockedCard },
+                    payload: {
+                      messageId: resolvedRecord.message_id,
+                      card: lockedCard,
+                      ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
+                    },
                   });
                 } catch (enqueueError) {
                   logger?.warn?.('Outbox webhook reconciled store, but failed to enqueue card_patch retry', {
@@ -461,14 +613,40 @@ export function createOutboxDeliverer({
       } catch (error) {
         const deliveryError = error?.message ?? String(error);
         releaseLease(deliveryError);
+        if (signal?.aborted) {
+          return { ok: false, deferred: true, reason: 'aborted', error: deliveryError };
+        }
         return { ok: false, error: deliveryError };
       }
     }
 
     if (entry.kind === 'card_patch') {
-      const { messageId, card } = entry.payload ?? {};
+      const payload = entry.payload ?? {};
+      const { messageId, card } = payload;
       if (!messageId || !card) {
         return { ok: false, error: 'card_patch payload missing messageId/card' };
+      }
+      const requestId = nonEmptyString(entry.identity?.request_id) || nonEmptyString(payload.request_id);
+      const targetState = nonEmptyString(entry.identity?.target_state) || nonEmptyString(payload.targetState);
+      const expectedRevision = parseOptionalPositiveInt(payload.expected_revision);
+      const guardResult = evaluateCardPatchMonotonicity({
+        hitlStore,
+        requestId,
+        messageId,
+        targetState,
+        expectedRevision,
+        logger,
+        delivererSecrets,
+      });
+      if (guardResult) return guardResult;
+
+      if (typeof patchCard === 'function') {
+        try {
+          await patchCard({ messageId, card });
+          return { ok: true };
+        } catch (error) {
+          return { ok: false, error: error?.message ?? String(error) };
+        }
       }
       const resolved = await resolveFeishuClient();
       if (!resolved.ok) return resolved;
@@ -691,12 +869,25 @@ export function createOutboxScheduler({
     }
   }
 
+  async function waitForIdle() {
+    while (inFlightDrain || inFlightCompact) {
+      const currentDrain = inFlightDrain;
+      const currentCompact = inFlightCompact;
+      const pending = [];
+      if (currentDrain) pending.push(currentDrain);
+      if (currentCompact) pending.push(currentCompact);
+      await Promise.allSettled(pending);
+      if (inFlightDrain === currentDrain && inFlightCompact === currentCompact) break;
+    }
+  }
+
   return {
     start,
     stop,
     triggerDrain,
     runRecover,
     runCompact,
+    waitForIdle,
     isRunning: () => started && !stopped,
   };
 }

@@ -16,7 +16,15 @@ import {
   sanitizeTemplatePayload,
   sanitizeTemplateText,
 } from './sanitize.mjs';
-import { deepFreeze, errorEntry, isDenseArray, isPlainObject, protocolHint, scanForbiddenKeys } from './shared.mjs';
+import {
+  deepFreeze,
+  errorEntry,
+  isDenseArray,
+  isPlainObject,
+  protocolHint,
+  readOwnData,
+  scanForbiddenKeys,
+} from './shared.mjs';
 
 export const EXTERNAL_TEMPLATE_SCHEMA_VERSION = '1.0';
 export const MAX_EXTERNAL_FIELDS = 32;
@@ -82,15 +90,6 @@ const VALIDATED_DEFINITIONS = new WeakSet();
 const PREPARED_BY_DEFINITION = new WeakMap();
 
 const issue = errorEntry;
-
-function readOwnData(object, key) {
-  const desc = Object.getOwnPropertyDescriptor(object, key);
-  if (!desc) return { present: false, value: undefined };
-  if (!Object.hasOwn(desc, 'value')) {
-    return { present: true, accessor: true, value: undefined };
-  }
-  return { present: true, value: desc.value };
-}
 
 function compareStrings(left, right) {
   if (left < right) return -1;

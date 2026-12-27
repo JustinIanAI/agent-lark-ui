@@ -21,6 +21,7 @@ import {
   optionalStringList,
   optionalText,
   protocolHint,
+  readOwnData,
   repairTechStringList,
   requiredStringList,
   requiredText,
@@ -59,6 +60,26 @@ test('missingEntry and errorEntry produce exact diagnostic shapes', () => {
     why: 'must be a string',
     hint: 'Provide title.',
   });
+});
+
+test('readOwnData distinguishes own data, missing, inherited, and accessor properties without invoking getters', () => {
+  assert.deepEqual(readOwnData({ a: 1 }, 'a'), { present: true, accessor: false, value: 1 });
+  assert.deepEqual(readOwnData({ a: undefined }, 'a'), { present: true, accessor: false, value: undefined });
+  assert.deepEqual(readOwnData({}, 'missing'), { present: false, value: undefined });
+
+  const inherited = Object.create({ a: 'from-proto' });
+  assert.deepEqual(readOwnData(inherited, 'a'), { present: false, value: undefined });
+
+  let getterCalled = false;
+  const withGetter = Object.defineProperty({}, 'secret', {
+    get() {
+      getterCalled = true;
+      return 'boom';
+    },
+    enumerable: true,
+  });
+  assert.deepEqual(readOwnData(withGetter, 'secret'), { present: true, accessor: true, value: undefined });
+  assert.equal(getterCalled, false);
 });
 
 test('contextSecrets reads own data secrets without invoking getters or prototype properties', () => {

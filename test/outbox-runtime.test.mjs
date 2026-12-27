@@ -1184,3 +1184,337 @@ test('createOutboxDeliverer omits webhookDeliveredAt on pre-delivery deferrals (
     assert.equal(webhookPosts, 0);
   }
 });
+
+test('createOutboxDeliverer skips stale retry/resolved card_patch entries during worker.drainAll() without calling im.message.patch', async (t) => {
+  const { HitlRequestStore } = await import('../src/hitl-store.mjs');
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  const hitlStore = new HitlRequestStore({
+    filePath: path.join(dir, 'hitl.json'),
+    now: () => NOW_ISO,
+  });
+
+  // Scenario 1: retry patch queued earlier, decision later applied.
+  hitlStore.register(
+    {
+      request_id: 'req_overwrite_1',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Deploy prod',
+      summary: 'Approve deployment',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_msg_overwrite_1', chat_id: 'oc_1', created_at: NOW_ISO },
+  );
+  const begun1 = hitlStore.beginProcessing('req_overwrite_1', { operator_id: 'ou_1', choice_id: 'approve' });
+  assert.equal(begun1.ok, true);
+  assert.equal(
+    hitlStore.commitResolved(
+      'req_overwrite_1',
+      { choice_id: 'approve', choice_label: 'Approve', operator_id: 'ou_1', resolved_at: NOW_ISO },
+      { lease_id: begun1.record.processing.lease_id },
+    ).ok,
+    true,
+  );
+  assert.equal(
+    hitlStore.markApplied('req_overwrite_1', { execution_id: 'exec_1', summary: 'Done', reported_at: NOW_ISO }).ok,
+    true,
+  );
+
+  // Scenario 2: resolved patch queued earlier, decision later cancelled.
+  hitlStore.register(
+    {
+      request_id: 'req_overwrite_2',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Cancel me',
+      summary: 'Pending decision',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_msg_overwrite_2', chat_id: 'oc_1', created_at: NOW_ISO },
+  );
+  assert.equal(hitlStore.cancel('req_overwrite_2', { reason: 'operator cancelled' }).ok, true);
+
+  const outboxStore = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now: () => NOW_ISO,
+  });
+  outboxStore.enqueueUnique('card_patch', {
+    request_id: 'req_overwrite_1',
+    message_id: 'om_msg_overwrite_1',
+    target_state: 'retry',
+    card_revision: 'rev_retry_1',
+    payload: { messageId: 'om_msg_overwrite_1', card: { schema: '2.0', stale: 'retry' } },
+  });
+  outboxStore.enqueueUnique('card_patch', {
+    request_id: 'req_overwrite_2',
+    message_id: 'om_msg_overwrite_2',
+    target_state: 'resolved',
+    card_revision: 'rev_resolved_2',
+    payload: { messageId: 'om_msg_overwrite_2', card: { schema: '2.0', stale: 'resolved' } },
+  });
+
+  const patchCalls = [];
+  const infoLogs = [];
+  const client = {
+    im: {
+      message: {
+        patch: async (args) => {
+          patchCalls.push(args);
+          return { code: 0 };
+        },
+      },
+    },
+  };
+  const deliver = createOutboxDeliverer({
+    client,
+    hitlStore,
+    logger: { info: (msg, fields) => infoLogs.push({ msg, fields }), warn: () => {} },
+  });
+  const worker = createOutboxWorker({ store: outboxStore, deliver, now: () => NOW_ISO });
+  const summary = await worker.drainAll();
+
+  assert.equal(summary.claimed, 2);
+  assert.equal(summary.delivered, 2);
+  assert.equal(summary.failed, 0);
+  assert.equal(summary.dead_lettered, 0);
+  assert.equal(patchCalls.length, 0);
+  assert.equal(infoLogs.length, 2);
+  assert.equal(
+    outboxStore.list().every((e) => e.state === 'delivered'),
+    true,
+  );
+});
+
+test('createOutboxDeliverer card_patch enforces compacted, message_id, terminal branch, expected_revision, and processing lease guards', async (t) => {
+  const { HitlRequestStore } = await import('../src/hitl-store.mjs');
+  const dir = tmpDir(t);
+  let clockMs = NOW_MS;
+  const hitlStore = new HitlRequestStore({
+    filePath: path.join(dir, 'hitl.json'),
+    now: () => new Date(clockMs).toISOString(),
+    processingLeaseMs: 60_000,
+  });
+
+  const patchCalls = [];
+  const infoLogs = [];
+  const deliver = createOutboxDeliverer({
+    hitlStore,
+    patchCard: async (args) => {
+      patchCalls.push(args);
+    },
+    logger: { info: (msg, fields) => infoLogs.push({ msg, fields }), warn: () => {} },
+  });
+
+  // 1. Compacted request is skipped with zero patch calls.
+  const { createHash } = await import('node:crypto');
+  hitlStore.register(
+    {
+      request_id: 'req_compacted_patch',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Old',
+      summary: 'Old',
+      options: [{ id: 'approve', label: 'Approve' }],
+    },
+    { message_id: 'om_compacted_1', chat_id: 'oc_1', created_at: new Date(clockMs).toISOString() },
+  );
+  hitlStore.cancel('req_compacted_patch', { reason: 'done' });
+  const compHash = createHash('sha256').update('req_compacted_patch').digest('hex');
+  const compTombDir = path.join(dir, 'hitl.json.d', 'tombstones', compHash.slice(0, 2));
+  fs.mkdirSync(compTombDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(compTombDir, `r-${compHash}.r000003.json`),
+    JSON.stringify({
+      store_version: 2,
+      revision: 3,
+      write_id: 'w-tomb-patch',
+      record: { request_id: 'req_compacted_patch', status: 'compacted', compacted_at: new Date(clockMs).toISOString() },
+    }),
+    'utf8',
+  );
+  assert.equal(hitlStore.getRevisionState('req_compacted_patch').compacted, true);
+
+  const compactedRes = await deliver({
+    kind: 'card_patch',
+    identity: {
+      request_id: 'req_compacted_patch',
+      message_id: 'om_compacted_1',
+      target_state: 'cancelled',
+      card_revision: 'rev_1',
+    },
+    payload: { messageId: 'om_compacted_1', card: { schema: '2.0' } },
+  });
+  assert.deepEqual(compactedRes, { ok: true, skipped: true, reason: 'status_compacted' });
+  assert.equal(patchCalls.length, 0);
+
+  // 2. Mismatched message_id is skipped.
+  hitlStore.register(
+    {
+      request_id: 'req_msg_mismatch',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Mismatch',
+      summary: 'Mismatch',
+      options: [{ id: 'approve', label: 'Approve' }],
+    },
+    { message_id: 'om_current_msg', chat_id: 'oc_1', created_at: new Date(clockMs).toISOString() },
+  );
+  const mismatchRes = await deliver({
+    kind: 'card_patch',
+    identity: {
+      request_id: 'req_msg_mismatch',
+      message_id: 'om_old_msg',
+      target_state: 'resolved',
+      card_revision: 'rev_1',
+    },
+    payload: { messageId: 'om_old_msg', card: { schema: '2.0' } },
+  });
+  assert.deepEqual(mismatchRes, { ok: true, skipped: true, reason: 'message_id_mismatch' });
+  assert.equal(patchCalls.length, 0);
+
+  // 3. Same-rank Rank 3 different terminal branch is skipped, matching terminal branch is allowed.
+  hitlStore.register(
+    {
+      request_id: 'req_term_branch',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Terminal',
+      summary: 'Terminal',
+      options: [{ id: 'approve', label: 'Approve' }],
+    },
+    { message_id: 'om_term_1', chat_id: 'oc_1', created_at: new Date(clockMs).toISOString() },
+  );
+  hitlStore.resolve('req_term_branch', { choice_id: 'approve', resolved_at: new Date(clockMs).toISOString() });
+  hitlStore.markApplied('req_term_branch', { execution_id: 'exec_t1', reported_at: new Date(clockMs).toISOString() });
+
+  const wrongBranchRes = await deliver({
+    kind: 'card_patch',
+    identity: {
+      request_id: 'req_term_branch',
+      message_id: 'om_term_1',
+      target_state: 'cancelled',
+      card_revision: 'rev_cancel',
+    },
+    payload: { messageId: 'om_term_1', card: { schema: '2.0' } },
+  });
+  assert.deepEqual(wrongBranchRes, { ok: true, skipped: true, reason: 'status_applied' });
+  assert.equal(patchCalls.length, 0);
+
+  const sameBranchRes = await deliver({
+    kind: 'card_patch',
+    identity: {
+      request_id: 'req_term_branch',
+      message_id: 'om_term_1',
+      target_state: 'applied',
+      card_revision: 'rev_applied',
+    },
+    payload: { messageId: 'om_term_1', card: { schema: '2.0', applied: true } },
+  });
+  assert.deepEqual(sameBranchRes, { ok: true });
+  assert.equal(patchCalls.length, 1);
+  assert.equal(patchCalls[0].messageId, 'om_term_1');
+
+  // 4. Retry patch with expected_revision: 3 is deferred during active processing lease
+  //    and skipped once hitlStore advances to pending revision 5.
+  hitlStore.register(
+    {
+      request_id: 'req_rev_guard',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Revision guard',
+      summary: 'Test revision monotonicity',
+      options: [{ id: 'approve', label: 'Approve' }],
+    },
+    { message_id: 'om_rev_1', chat_id: 'oc_1', created_at: new Date(clockMs).toISOString() },
+  );
+  // rev 1: pending -> rev 2: processing -> rev 3: pending (rollback 1)
+  const b1 = hitlStore.beginProcessing('req_rev_guard', { operator_id: 'ou_1', choice_id: 'approve' });
+  hitlStore.rollbackPending('req_rev_guard', { reason: 'net err', lease_id: b1.record.processing.lease_id });
+  assert.equal(hitlStore.getRevisionState('req_rev_guard').revision, 3);
+
+  // rev 4: new live processing lease
+  const b2 = hitlStore.beginProcessing('req_rev_guard', { operator_id: 'ou_1', choice_id: 'approve' });
+  assert.equal(hitlStore.getRevisionState('req_rev_guard').revision, 4);
+
+  const retryEntryRev3 = {
+    kind: 'card_patch',
+    identity: {
+      request_id: 'req_rev_guard',
+      message_id: 'om_rev_1',
+      target_state: 'retry',
+      card_revision: 'rev_retry_3',
+    },
+    payload: { messageId: 'om_rev_1', card: { schema: '2.0', retry: 1 }, expected_revision: 3 },
+  };
+  const deferredRes = await deliver(retryEntryRev3);
+  assert.deepEqual(deferredRes, {
+    ok: false,
+    deferred: true,
+    reason: 'decision_processing_lease_active',
+  });
+  assert.equal(patchCalls.length, 1);
+
+  // rev 5: second rollback to pending -> retry with expected_revision 3 is now superseded and skipped.
+  hitlStore.rollbackPending('req_rev_guard', { reason: 'net err 2', lease_id: b2.record.processing.lease_id });
+  assert.equal(hitlStore.getRevisionState('req_rev_guard').revision, 5);
+
+  const supersededRes = await deliver(retryEntryRev3);
+  assert.deepEqual(supersededRes, { ok: true, skipped: true, reason: 'revision_superseded' });
+  assert.equal(patchCalls.length, 1);
+
+  // Legacy retry patch without expected_revision is allowed at pending rank 0.
+  const legacyRetryRes = await deliver({
+    kind: 'card_patch',
+    identity: {
+      request_id: 'req_rev_guard',
+      message_id: 'om_rev_1',
+      target_state: 'retry',
+      card_revision: 'rev_legacy',
+    },
+    payload: { messageId: 'om_rev_1', card: { schema: '2.0', legacy: true } },
+  });
+  assert.deepEqual(legacyRetryRes, { ok: true });
+  assert.equal(patchCalls.length, 2);
+
+  // 5. Resolved patch is allowed when hitlStore is pending, processing, or resolved with non-superseded revision.
+  const resolvedOnPending = await deliver({
+    kind: 'card_patch',
+    identity: {
+      request_id: 'req_rev_guard',
+      message_id: 'om_rev_1',
+      target_state: 'resolved',
+      card_revision: 'rev_res_1',
+    },
+    payload: { messageId: 'om_rev_1', card: { schema: '2.0', locked: true }, expected_revision: 5 },
+  });
+  assert.deepEqual(resolvedOnPending, { ok: true });
+  assert.equal(patchCalls.length, 3);
+
+  // 6. Untracked request_id is allowed.
+  const untrackedRes = await deliver({
+    kind: 'card_patch',
+    identity: {
+      request_id: 'req_never_registered',
+      message_id: 'om_untracked_1',
+      target_state: 'resolved',
+      card_revision: 'rev_u1',
+    },
+    payload: { messageId: 'om_untracked_1', card: { schema: '2.0' } },
+  });
+  assert.deepEqual(untrackedRes, { ok: true });
+  assert.equal(patchCalls.length, 4);
+
+  // Structured info logs emitted for every skip and defer.
+  assert.ok(infoLogs.some((l) => l.fields?.reason === 'status_compacted'));
+  assert.ok(infoLogs.some((l) => l.fields?.reason === 'message_id_mismatch'));
+  assert.ok(infoLogs.some((l) => l.fields?.reason === 'status_applied'));
+  assert.ok(infoLogs.some((l) => l.fields?.reason === 'decision_processing_lease_active'));
+  assert.ok(infoLogs.some((l) => l.fields?.reason === 'revision_superseded'));
+});

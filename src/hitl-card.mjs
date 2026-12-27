@@ -634,10 +634,16 @@ function baseCard({ request, titlePrefix, template, extraElements, notice = unde
  * Live decision card.
  *
  * @param {object} request DecisionRequest (normalized or raw)
- * @param {{notice?: string, intent?: string}} [options] optional banner (e.g. retry hint) and semantic intent
+ * @param {{notice?: string, intent?: string, validateApproverId?: ((approverId: string) => boolean) | null}} [options] optional banner (e.g. retry hint), semantic intent, and approver ID validator
  */
-export function renderDecisionCard(request, { notice = undefined, intent = undefined } = {}) {
-  const normalized = normalizeDecisionRequest(request);
+export function renderDecisionCard(
+  request,
+  { notice = undefined, intent = undefined, validateApproverId = undefined } = {},
+) {
+  const normalized = normalizeDecisionRequest(
+    request,
+    typeof validateApproverId === 'function' ? { validateApproverId } : undefined,
+  );
   const template = intent === undefined ? headerTemplateFor(normalized) : headerTemplateForIntent(intent);
   const card = baseCard({
     request: normalized,
@@ -655,10 +661,10 @@ export function renderDecisionCard(request, { notice = undefined, intent = undef
  *
  * @param {object} request
  * @param {{choice_label?: string, at?: string, targetLabel?: string, target_label?: string}} [info]
- * @param {{timeZone?: string}} [options]
+ * @param {{timeZone?: string, validateApproverId?: ((approverId: string) => boolean) | null}} [options]
  */
 export function renderProcessingDecisionCard(request, info = {}, options = {}) {
-  const normalized = normalizeDecisionRequest(request);
+  const normalized = normalizeDecisionRequest(request, options);
   const label = receiptInlineText(info.choice_label) || '所选项';
   const target = receiptInlineText(info.targetLabel) || receiptInlineText(info.target_label) || 'Agent';
   const clock = formatClock(info.at, options);
@@ -687,10 +693,10 @@ function isNegativeChoice(request, resolution) {
  *
  * @param {object} request
  * @param {{choice_id: string, choice_label?: string, input_text?: string|null, operator_id?: string, resolved_at?: string, event_id?: string}} resolution
- * @param {{timeZone?: string}} [options]
+ * @param {{timeZone?: string, validateApproverId?: ((approverId: string) => boolean) | null}} [options]
  */
 export function renderResolvedDecisionCard(request, resolution, options = {}) {
-  const normalized = normalizeDecisionRequest(request);
+  const normalized = normalizeDecisionRequest(request, options);
   const option = resolutionOption(normalized, resolution);
   const rawLabel = resolution?.choice_label ?? option?.label ?? resolution?.choice_id ?? '已处理';
   const label = receiptInlineText(String(rawLabel)) || '已处理';
@@ -714,10 +720,10 @@ export function renderResolvedDecisionCard(request, resolution, options = {}) {
  *
  * @param {object} request
  * @param {{reason?: string, at?: string}} [info]
- * @param {{timeZone?: string}} [options]
+ * @param {{timeZone?: string, validateApproverId?: ((approverId: string) => boolean) | null}} [options]
  */
 export function renderExpiredDecisionCard(request, info = {}, options = {}) {
-  const normalized = normalizeDecisionRequest(request);
+  const normalized = normalizeDecisionRequest(request, options);
   const reason =
     typeof info.reason === 'string' && info.reason.trim() !== ''
       ? info.reason.trim()
@@ -744,10 +750,10 @@ function infoStamp(info, options = {}) {
  *
  * @param {object} request
  * @param {{reason?: string, superseded_by?: string|null, at?: string, invalidated_at?: string}} [info]
- * @param {{timeZone?: string}} [options]
+ * @param {{timeZone?: string, validateApproverId?: ((approverId: string) => boolean) | null}} [options]
  */
 export function renderInvalidatedDecisionCard(request, info = {}, options = {}) {
-  const normalized = normalizeDecisionRequest(request);
+  const normalized = normalizeDecisionRequest(request, options);
   const reason =
     typeof info.reason === 'string' && info.reason.trim() !== ''
       ? info.reason.trim()
@@ -775,10 +781,10 @@ export function renderInvalidatedDecisionCard(request, info = {}, options = {}) 
  *
  * @param {object} request
  * @param {{reason?: string, at?: string, cancelled_at?: string}} [info]
- * @param {{timeZone?: string}} [options]
+ * @param {{timeZone?: string, validateApproverId?: ((approverId: string) => boolean) | null}} [options]
  */
 export function renderCancelledDecisionCard(request, info = {}, options = {}) {
-  const normalized = normalizeDecisionRequest(request);
+  const normalized = normalizeDecisionRequest(request, options);
   const reason = typeof info.reason === 'string' && info.reason.trim() !== '' ? info.reason.trim() : '该决策已被取消。';
   const lines = ['**🚫 该决策已取消**', '', `取消原因：${escapeMarkdownText(reason)} · ${infoStamp(info, options)}`];
   return baseCard({
@@ -821,10 +827,10 @@ function receiptInfo(info) {
  *
  * @param {object} request DecisionRequest
  * @param {object} [info] execution receipt / display info (injectable `at`)
- * @param {{timeZone?: string}} [options]
+ * @param {{timeZone?: string, validateApproverId?: ((approverId: string) => boolean) | null}} [options]
  */
 export function renderAppliedDecisionCard(request, info = {}, options = {}) {
-  const normalized = normalizeDecisionRequest(request);
+  const normalized = normalizeDecisionRequest(request, options);
   const receipt = receiptInfo(info);
   const lines = ['**✅ 已执行**'];
   const choice = receiptInlineText(receipt.choiceLabel);
@@ -850,10 +856,10 @@ export function renderAppliedDecisionCard(request, info = {}, options = {}) {
  *
  * @param {object} request DecisionRequest
  * @param {object} [info] execution receipt / display info (injectable `at`)
- * @param {{timeZone?: string}} [options]
+ * @param {{timeZone?: string, validateApproverId?: ((approverId: string) => boolean) | null}} [options]
  */
 export function renderFailedDecisionCard(request, info = {}, options = {}) {
-  const normalized = normalizeDecisionRequest(request);
+  const normalized = normalizeDecisionRequest(request, options);
   const receipt = receiptInfo(info);
   const lines = ['**⚠️ 执行失败**'];
   const choice = receiptInlineText(receipt.choiceLabel);

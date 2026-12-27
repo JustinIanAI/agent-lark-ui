@@ -49,7 +49,7 @@ export const SEND_DECISION_CARD_SCHEMA = Object.freeze({
       minLength: 1,
       maxLength: 128,
       description:
-        'Optional Feishu chat id (oc_...) for live sends; falls back to FEISHU_CHAT_ID or LARK_CHAT_ID when omitted. Ignored on dry-run previews.',
+        'Optional channel-scoped target chat id for live sends (defaults to Feishu oc_... format and falls back to FEISHU_CHAT_ID or LARK_CHAT_ID when omitted). Ignored on dry-run previews.',
     },
     dry_run: {
       type: 'boolean',
@@ -70,12 +70,11 @@ export const SEND_DECISION_CARD_SCHEMA = Object.freeze({
       minItems: 1,
       maxItems: 32,
       description:
-        'Optional open_id allowlist (ou_..., 6-64 chars each). Only listed users may act on the card; omitted means open-chat approval. Attached post-compilation; per-request, never inherited by superseding cards.',
+        'Optional approver ID allowlist (validated by the active channel adapter; defaults to Feishu open_id ou_..., 6-64 chars each). Only listed users may act on the card; omitted means open-chat approval. Attached post-compilation; per-request, never inherited by superseding cards.',
       items: {
         type: 'string',
-        minLength: 9,
-        maxLength: 67,
-        pattern: '^ou_[A-Za-z0-9_-]{6,64}$',
+        minLength: 1,
+        maxLength: 128,
       },
     },
     // Slice 2 (REQ-CU-012): additive optional composer surface. layout_hint

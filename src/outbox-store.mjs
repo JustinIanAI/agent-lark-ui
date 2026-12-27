@@ -39,6 +39,7 @@ import { defaultScrubber } from './secret-scrub.mjs';
 
 export const OUTBOX_STORE_VERSION = 1;
 export const DEFAULT_MAX_ATTEMPTS = 8;
+export const DEFAULT_MAX_DEFERS = 16;
 export const DEFAULT_LEASE_MS = 120_000;
 export const OUTBOX_MAX_ENTRY_BYTES = 256_000;
 export const OUTBOX_COMPACT_AFTER_MS = 86_400_000;
@@ -156,6 +157,7 @@ function validateIdentity(kind, identity) {
  *   now?: () => string,
  *   scrubber?: ((text: string) => string) | null,
  *   maxAttempts?: number,
+ *   maxDefers?: number,
  *   leaseMs?: number,
  *   backoffMs?: (attempt: number) => number,
  *   baseBackoffMs?: number,
@@ -170,6 +172,7 @@ export function createOutboxStore({
   now = () => new Date().toISOString(),
   scrubber = null,
   maxAttempts = DEFAULT_MAX_ATTEMPTS,
+  maxDefers = DEFAULT_MAX_DEFERS,
   leaseMs = DEFAULT_LEASE_MS,
   backoffMs,
   baseBackoffMs,
@@ -180,6 +183,9 @@ export function createOutboxStore({
 } = {}) {
   if (maxAttempts !== undefined && (!Number.isInteger(maxAttempts) || maxAttempts < 1)) {
     throw new TypeError('maxAttempts must be a positive integer.');
+  }
+  if (maxDefers !== undefined && (!Number.isInteger(maxDefers) || maxDefers < 1)) {
+    throw new TypeError('maxDefers must be a positive integer.');
   }
   if (leaseMs !== undefined && (!Number.isFinite(leaseMs) || leaseMs <= 0)) {
     throw new TypeError('leaseMs must be a positive number.');
@@ -203,7 +209,22 @@ export function createOutboxStore({
   const scrub = typeof scrubber === 'function' ? scrubber : defaultScrubber;
   const clock = now;
   const maxAttemptsResolved = maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
+  const maxDefersResolved = maxDefers ?? DEFAULT_MAX_DEFERS;
   const leaseMsResolved = leaseMs ?? DEFAULT_LEASE_MS;
+
+  function entryDeferCount(entry) {
+    return Number.isInteger(entry?.defer_count) && entry.defer_count >= 0 ? entry.defer_count : 0;
+  }
+
+  function entryMaxDefers(entry) {
+    return Number.isInteger(entry?.max_defers) && entry.max_defers >= 1 ? entry.max_defers : maxDefersResolved;
+  }
+
+  function entryWebhookDeliveredAt(entry) {
+    return typeof entry?.webhook_delivered_at === 'string' && entry.webhook_delivered_at.trim() !== ''
+      ? entry.webhook_delivered_at
+      : null;
+  }
   const tombstoneRetentionResolved = tombstoneRetentionMs === undefined ? null : tombstoneRetentionMs;
   const STAT_RACY_WINDOW_MS = 20;
   // Incremental per-outbox_id hot-directory index keyed by (highestRevision, fileCount).
@@ -711,6 +732,9 @@ export function createOutboxStore({
     {
       attempts = 0,
       maxAttempts: bound = maxAttemptsResolved,
+      deferCount = 0,
+      maxDefers: deferBound = maxDefersResolved,
+      webhookDeliveredAt = null,
       leaseId = null,
       generation = 0,
       nextAttemptAt = null,
@@ -731,6 +755,10 @@ export function createOutboxStore({
       state,
       attempts,
       max_attempts: bound,
+      defer_count: deferCount,
+      max_defers: deferBound,
+      webhook_delivered_at:
+        typeof webhookDeliveredAt === 'string' && webhookDeliveredAt.trim() !== '' ? webhookDeliveredAt : null,
       lease_id: leaseId,
       generation,
       next_attempt_at: nextAttemptAt,
@@ -765,12 +793,18 @@ export function createOutboxStore({
     const tuple = canonicalTuple(kind, valid);
     const outboxId = `o-${sha256Hex(tuple)}`;
     const replacePending = opts?.replacePending === true;
-    // Custom per-entry maxAttempts (from identity or payload) overrides store default.
+    // Custom per-entry maxAttempts/maxDefers (from identity or payload) overrides store default.
     const entryMaxAttempts =
       Number.isInteger(identity?.maxAttempts) && identity.maxAttempts >= 1
         ? identity.maxAttempts
         : Number.isInteger(identity?.payload?.maxAttempts) && identity.payload.maxAttempts >= 1
           ? identity.payload.maxAttempts
+          : undefined;
+    const entryMaxDefersOpt =
+      Number.isInteger(identity?.maxDefers) && identity.maxDefers >= 1
+        ? identity.maxDefers
+        : Number.isInteger(identity?.payload?.maxDefers) && identity.payload.maxDefers >= 1
+          ? identity.payload.maxDefers
           : undefined;
     const existing = highestRevision(outboxId);
     if (existing.entry) {
@@ -786,6 +820,9 @@ export function createOutboxStore({
           const replacement = buildEnvelope(outboxId, kind, 'pending', {
             attempts: 0,
             maxAttempts: entryMaxAttempts ?? current.entry.max_attempts,
+            deferCount: 0,
+            maxDefers: entryMaxDefersOpt ?? entryMaxDefers(current.entry),
+            webhookDeliveredAt: null,
             leaseId: null,
             generation: current.entry.generation,
             nextAttemptAt: isoNow(clock()),
@@ -823,6 +860,9 @@ export function createOutboxStore({
     const envelope = buildEnvelope(outboxId, kind, 'pending', {
       attempts: 0,
       maxAttempts: entryMaxAttempts,
+      deferCount: 0,
+      maxDefers: entryMaxDefersOpt,
+      webhookDeliveredAt: null,
       nextAttemptAt: isoNow(clock()),
       // B5: persist the delivery identity verbatim so enqueued entries
       // carry (request_id, message_id, target_state, card_revision).
@@ -860,15 +900,22 @@ export function createOutboxStore({
       return null;
     }
     const nowMs = isoMs(nowValue, Date.now());
-    function collectClaimable() {
+    function collectClaimable(wasSynced) {
       const claimable = [];
       let skippedFuture = 0;
       for (const outboxId of [...nonTerminalIds]) {
         const record = hotIndex.get(outboxId);
-        const entry = record?.entry;
+        let entry = record?.entry;
         if (!entry || record.corrupt) continue;
         if (TERMINAL_STATES.has(entry.state)) continue;
         if (entry.state !== 'pending') continue;
+        if (!wasSynced && probePathExists(entryPath(storeDir, outboxId, entry.revision + 1))) {
+          const fresh = highestRevision(outboxId, { forceScan: true });
+          if (!fresh.entry || fresh.corrupt) continue;
+          entry = fresh.entry;
+          if (TERMINAL_STATES.has(entry.state)) continue;
+          if (entry.state !== 'pending') continue;
+        }
         if (isoMs(entry.next_attempt_at, 0) > nowMs) {
           skippedFuture += 1;
           continue;
@@ -884,13 +931,21 @@ export function createOutboxStore({
           continue;
         }
         // B-02 lock: bound enforcement BEFORE claiming. An entry that has
-        // already exhausted its attempts is dead-lettered directly; the
-        // return value is null (never the dead_letter entry as work).
-        if (entry.attempts >= entry.max_attempts) {
+        // already exhausted its attempts or deferrals is dead-lettered directly;
+        // the return value is null (never the dead_letter entry as work).
+        const deferCount = entryDeferCount(entry);
+        const maxDefersBound = entryMaxDefers(entry);
+        const webhookDeliveredAt = entryWebhookDeliveredAt(entry);
+        if (entry.attempts >= entry.max_attempts || deferCount >= maxDefersBound) {
+          const deadReason =
+            deferCount >= maxDefersBound ? 'max_defers_exceeded_before_claim' : 'max_attempts_exceeded_before_claim';
           const dead = buildEnvelope(outboxId, entry.kind, 'dead_letter', {
             attempts: entry.attempts,
             maxAttempts: entry.max_attempts,
-            error: 'max_attempts_exceeded_before_claim',
+            deferCount,
+            maxDefers: maxDefersBound,
+            webhookDeliveredAt,
+            error: deadReason,
             payload: entry.payload,
             identity: entry.identity,
             nowMs,
@@ -913,15 +968,16 @@ export function createOutboxStore({
       return { claimable, skippedFuture };
     }
     let synced = false;
-    if (hotIndexDirty) {
+    const dirStat = statDirSafe(storeDir);
+    if (hotIndexDirty || !dirStat || !statMatches(dirStat, hotCachedStat)) {
       syncHotIndex();
       synced = true;
     }
-    let { claimable, skippedFuture } = collectClaimable();
+    let { claimable, skippedFuture } = collectClaimable(synced);
     if (claimable.length === 0 && !synced) {
       const { names } = syncHotIndex();
       if (names !== null) {
-        ({ claimable, skippedFuture } = collectClaimable());
+        ({ claimable, skippedFuture } = collectClaimable(true));
       }
     }
     if (claimable.length === 0) {
@@ -933,6 +989,9 @@ export function createOutboxStore({
     const next = buildEnvelope(winner.outboxId, winner.entry.kind, 'in_flight', {
       attempts: winner.entry.attempts + 1,
       maxAttempts: winner.entry.max_attempts,
+      deferCount: entryDeferCount(winner.entry),
+      maxDefers: entryMaxDefers(winner.entry),
+      webhookDeliveredAt: entryWebhookDeliveredAt(winner.entry),
       leaseId: randomUUID(),
       generation: winner.entry.generation + 1,
       nextAttemptAt: winner.entry.next_attempt_at,
@@ -1039,6 +1098,9 @@ export function createOutboxStore({
       buildEnvelope(outboxId, entry.kind, 'delivered', {
         attempts: entry.attempts,
         maxAttempts: effectiveMaxAttempts,
+        deferCount: entryDeferCount(entry),
+        maxDefers: entryMaxDefers(entry),
+        webhookDeliveredAt: entryWebhookDeliveredAt(entry),
         leaseId: null,
         generation: entry.generation,
         payload: entry.payload,
@@ -1053,10 +1115,16 @@ export function createOutboxStore({
     return fencedMark(outboxId, leaseId, opts, (entry, effectiveMaxAttempts) => {
       const errorText = error === undefined || error === null ? null : String(error);
       const failNowMs = isoMs(opts.now ?? clock(), Date.now());
+      const deferCount = entryDeferCount(entry);
+      const maxDefersBound = entryMaxDefers(entry);
+      const webhookDeliveredAt = entryWebhookDeliveredAt(entry);
       if (entry.attempts >= effectiveMaxAttempts) {
         return buildEnvelope(outboxId, entry.kind, 'dead_letter', {
           attempts: entry.attempts,
           maxAttempts: effectiveMaxAttempts,
+          deferCount,
+          maxDefers: maxDefersBound,
+          webhookDeliveredAt,
           error: errorText,
           payload: entry.payload,
           identity: entry.identity,
@@ -1082,6 +1150,9 @@ export function createOutboxStore({
       return buildEnvelope(outboxId, entry.kind, 'pending', {
         attempts: entry.attempts,
         maxAttempts: entry.max_attempts,
+        deferCount,
+        maxDefers: maxDefersBound,
+        webhookDeliveredAt,
         nextAttemptAt: new Date(failNowMs + backoff).toISOString(),
         error: errorText,
         payload: entry.payload,
@@ -1093,12 +1164,21 @@ export function createOutboxStore({
   }
 
   /**
-   * Non-penalizing deferral transition: returns an `in_flight` entry to
-   * `pending`, restores `attempts` to its pre-claim count, and schedules a
-   * future `next_attempt_at` without ever dead-lettering.
+   * Bounded deferral transition: returns an `in_flight` entry to `pending`
+   * with `attempts` restored to its pre-claim count while incrementing
+   * `defer_count`, persisting any post-2xx `webhook_delivered_at` checkpoint,
+   * and transitioning to `dead_letter` once `defer_count >= effectiveMaxDefers`.
    * @param {string} outboxId
    * @param {string} leaseId
-   * @param {{ generation?: number, now?: any, delayMs?: number, baseBackoffMs?: number, reason?: string | null }} [opts]
+   * @param {{
+   *   generation?: number,
+   *   now?: any,
+   *   delayMs?: number,
+   *   baseBackoffMs?: number,
+   *   reason?: string | null,
+   *   maxDefers?: number,
+   *   webhookDeliveredAt?: string | null,
+   * }} [opts]
    */
   function defer(outboxId, leaseId, opts = {}) {
     return fencedMark(outboxId, leaseId, opts, (entry) => {
@@ -1113,9 +1193,43 @@ export function createOutboxStore({
         throw new TypeError('delayMs must resolve to a non-negative number.');
       }
       const reasonText = opts.reason === undefined || opts.reason === null ? null : String(opts.reason);
+      const currentMaxDefers = entryMaxDefers(entry);
+      const effectiveMaxDefers =
+        Number.isInteger(opts.maxDefers) && opts.maxDefers >= 1 && opts.maxDefers < currentMaxDefers
+          ? opts.maxDefers
+          : currentMaxDefers;
+      const nextDeferCount = entryDeferCount(entry) + 1;
+      const existingWebhookDeliveredAt = entryWebhookDeliveredAt(entry);
+      const nextWebhookDeliveredAt =
+        typeof opts.webhookDeliveredAt === 'string' && opts.webhookDeliveredAt.trim() !== ''
+          ? opts.webhookDeliveredAt
+          : existingWebhookDeliveredAt;
+
+      if (nextDeferCount >= effectiveMaxDefers) {
+        return buildEnvelope(outboxId, entry.kind, 'dead_letter', {
+          attempts: Math.max(0, entry.attempts - 1),
+          maxAttempts: entry.max_attempts,
+          deferCount: nextDeferCount,
+          maxDefers: effectiveMaxDefers,
+          webhookDeliveredAt: nextWebhookDeliveredAt,
+          leaseId: null,
+          generation: entry.generation,
+          nextAttemptAt: null,
+          leaseExpiresAt: null,
+          error: reasonText ?? 'max_defers_exceeded',
+          payload: entry.payload,
+          identity: entry.identity,
+          nowMs: deferNowMs,
+          createdAt: entry.created_at,
+        });
+      }
+
       return buildEnvelope(outboxId, entry.kind, 'pending', {
         attempts: Math.max(0, entry.attempts - 1),
         maxAttempts: entry.max_attempts,
+        deferCount: nextDeferCount,
+        maxDefers: currentMaxDefers,
+        webhookDeliveredAt: nextWebhookDeliveredAt,
         leaseId: null,
         generation: entry.generation,
         nextAttemptAt: new Date(deferNowMs + rawDelay).toISOString(),
@@ -1140,6 +1254,9 @@ export function createOutboxStore({
     const next = buildEnvelope(outboxId, entry.kind, 'pending', {
       attempts: entry.attempts,
       maxAttempts: entry.max_attempts,
+      deferCount: entryDeferCount(entry),
+      maxDefers: entryMaxDefers(entry),
+      webhookDeliveredAt: entryWebhookDeliveredAt(entry),
       generation: entry.generation,
       nextAttemptAt: entry.next_attempt_at,
       payload: entry.payload,
@@ -1174,12 +1291,20 @@ export function createOutboxStore({
       if (TERMINAL_STATES.has(entry.state)) continue;
       if (entry.state !== 'in_flight') continue;
       if (isoMs(entry.lease_expires_at, NaN) <= nowMs) {
-        if (entry.attempts >= entry.max_attempts) {
+        const deferCount = entryDeferCount(entry);
+        const maxDefersBound = entryMaxDefers(entry);
+        const webhookDeliveredAt = entryWebhookDeliveredAt(entry);
+        if (entry.attempts >= entry.max_attempts || deferCount >= maxDefersBound) {
           // B-02 lock: expired lease at the bound dead-letters directly.
+          const deadReason =
+            deferCount >= maxDefersBound ? 'max_defers_exceeded_after_crash' : 'max_attempts_exceeded_after_crash';
           const dead = buildEnvelope(outboxId, entry.kind, 'dead_letter', {
             attempts: entry.attempts,
             maxAttempts: entry.max_attempts,
-            error: 'max_attempts_exceeded_after_crash',
+            deferCount,
+            maxDefers: maxDefersBound,
+            webhookDeliveredAt,
+            error: deadReason,
             payload: entry.payload,
             identity: entry.identity,
             nowMs,
@@ -1198,6 +1323,9 @@ export function createOutboxStore({
           const next = buildEnvelope(outboxId, entry.kind, 'pending', {
             attempts: entry.attempts,
             maxAttempts: entry.max_attempts,
+            deferCount,
+            maxDefers: maxDefersBound,
+            webhookDeliveredAt,
             generation: entry.generation,
             nextAttemptAt: entry.next_attempt_at,
             payload: entry.payload,
@@ -1272,6 +1400,9 @@ export function createOutboxStore({
       const tombstone = buildEnvelope(outboxId, entry.kind, 'compacted', {
         attempts: entry.attempts,
         maxAttempts: entry.max_attempts,
+        deferCount: entryDeferCount(entry),
+        maxDefers: entryMaxDefers(entry),
+        webhookDeliveredAt: entryWebhookDeliveredAt(entry),
         payload: {},
         identity: entry.identity,
         nowMs,

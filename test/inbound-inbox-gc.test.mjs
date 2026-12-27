@@ -705,3 +705,54 @@ test('gc: sweeps orphan .tmp-* files in active/ and terminal/ and expires legacy
   assert.equal(fs.existsSync(legacyFile), false);
   assert.equal(res.removed, 3);
 });
+
+test('regression: terminal revision stranded in active/ before promotion is never claimed/previewed and is promoted cleanly by gc()', (t) => {
+  const dir = tempDir(t);
+  const activeDir = path.join(dir, 'active');
+  const terminalDir = path.join(dir, 'terminal');
+  const inbox = makeInbox(dir, { retentionMs: 86_400_000, maxRevisionsPerRecord: 2 });
+
+  // Seed a live message and a message whose terminal r4 is stranded in active/ before promotion.
+  seedDispatchable(inbox, 'om_stranded', 'oc_crash');
+  seedDispatchable(inbox, 'om_live_peer', 'oc_crash');
+  const r3 = inbox.recordFor('om_stranded');
+  assert.equal(r3.state_version, 3);
+
+  const strandedR4 = {
+    ...r3,
+    state: 'recalled',
+    recalled_at: T0 + 5,
+    recall_type: 'message_owner',
+    recall_source: 'inbound_event',
+    state_version: 4,
+  };
+  fs.writeFileSync(path.join(activeDir, revFileName('om_stranded', 4)), JSON.stringify(strandedR4), { mode: 0o600 });
+  assert.equal(fs.existsSync(path.join(terminalDir, revFileName('om_stranded', 4))), false);
+
+  // Hot-path reads and claimBatch must skip the stranded terminal record.
+  assert.deepEqual(
+    inbox.snapshot().map((r) => r.message_id),
+    ['om_live_peer'],
+  );
+  const preview = inbox.peekUnacked({ chatId: 'oc_crash' });
+  assert.equal(preview.total_batches, 1);
+  assert.deepEqual(preview.batches[0].message_ids, ['om_live_peer']);
+  const claimed = inbox.claimBatch('oc_crash', { at: T0 + 10 });
+  assert.deepEqual(
+    claimed.map((r) => r.message_id),
+    ['om_live_peer'],
+  );
+
+  // Point lookup, status, and listByChat still observe the committed terminal state.
+  assert.equal(inbox.recordFor('om_stranded').state, 'recalled');
+  assert.equal(inbox.status().recalled, 1);
+  assert.equal(inbox.listByChat('oc_crash').find((r) => r.message_id === 'om_stranded')?.state, 'recalled');
+
+  // gc() promotes active/r4 -> terminal/r4 and prunes superseded active/r1..r3.
+  const gcRes = inbox.gc({ at: T0 + 20 });
+  assert.equal(gcRes.prunedRevisions, 3);
+  assert.equal(fs.existsSync(path.join(terminalDir, revFileName('om_stranded', 4))), true);
+  assert.equal(fs.existsSync(path.join(activeDir, revFileName('om_stranded', 4))), false);
+  assert.deepEqual(revisionNumbers(dir, 'om_stranded'), [4]);
+  assert.equal(inbox.recordFor('om_stranded').state, 'recalled');
+});

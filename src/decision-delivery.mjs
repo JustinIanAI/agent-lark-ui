@@ -17,7 +17,7 @@ import {
   renderInvalidatedDecisionCard,
 } from './hitl-card.mjs';
 import { REQUEST_ID_RE, validateDecisionRequest } from './hitl-protocol.mjs';
-import { HitlRequestStore } from './hitl-store.mjs';
+import { HitlRequestStore, VALID_DECISION_LIFECYCLE_STATUSES } from './hitl-store.mjs';
 import { headerTemplateForIntent } from './im-capability.mjs';
 import { UsageError } from './internal/errors.mjs';
 import { scrubConfiguredSecrets as scrubSecrets } from './secret-scrub.mjs';
@@ -1014,6 +1014,20 @@ export async function sendDecisionRequest({
     const message = scrubSecrets(detail, secrets);
     return orphanFailure('STORE_PERSIST_FAILED', message);
   }
+  if (registered?.ok === false) {
+    const reason =
+      typeof registered.reason === 'string' && registered.reason.trim() !== '' ? registered.reason.trim() : undefined;
+    const detail =
+      typeof registered.error === 'string' && registered.error.trim() !== ''
+        ? registered.error
+        : typeof registered.message === 'string' && registered.message.trim() !== ''
+          ? registered.message
+          : reason
+            ? `Store rejected decision registration (${reason}).`
+            : 'Store rejected decision registration.';
+    const message = scrubSecrets(detail, secrets);
+    return orphanFailure('STORE_PERSIST_FAILED', message, reason);
+  }
 
   // Wave 3.5 (REQ-W35-016): post-write readback directly from disk.
   // HitlRequestStore.get() performs a fresh disk read with no in-memory record
@@ -1045,7 +1059,11 @@ export async function sendDecisionRequest({
   let readbackReason = null;
   if (!readbackStatus || readbackStatus.found !== true || !readbackRecord) {
     readbackReason = 'missing_record';
-  } else if (readbackStatus.status !== 'pending') {
+  } else if (
+    !VALID_DECISION_LIFECYCLE_STATUSES.has(readbackStatus.status) ||
+    !VALID_DECISION_LIFECYCLE_STATUSES.has(readbackRecord.status) ||
+    readbackStatus.status !== readbackRecord.status
+  ) {
     readbackReason = 'status_mismatch';
   } else if (readbackStatus.message_id !== messageId || readbackRecord.message_id !== messageId) {
     readbackReason = 'message_id_mismatch';
@@ -1070,7 +1088,7 @@ export async function sendDecisionRequest({
   const supersededPatchErrors = [];
   if (hasSubject) {
     const patchTasks = [];
-    for (const entry of registered.superseded ?? []) {
+    for (const entry of registered?.superseded ?? []) {
       supersededRequestIds.push(entry.request_id);
       if (!entry.message_id) continue;
       patchTasks.push(entry);
@@ -1126,6 +1144,22 @@ export async function sendDecisionRequest({
           supersededPatchErrors.push(slot);
         }
       }
+    }
+  }
+  if (
+    readbackRecord.status === 'invalidated' &&
+    typeof readbackRecord.superseded_by === 'string' &&
+    readbackRecord.superseded_by.trim() !== ''
+  ) {
+    try {
+      const selfSupersededCard = renderInvalidatedDecisionCard(outboundRequest, {
+        reason: readbackRecord.invalidated_reason ?? '对象版本已更新',
+        superseded_by: readbackRecord.superseded_by,
+        at: readbackRecord.invalidated_at ?? now(),
+      });
+      await patchDecisionCard(client, messageId, selfSupersededCard);
+    } catch {
+      // Best-effort patch for a concurrently superseded card; never fail delivery.
     }
   }
   const result = {

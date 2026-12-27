@@ -18,6 +18,7 @@ import {
   deriveBatchId,
   deriveTopicBatchId,
   inboxError,
+  isTerminalState,
   trimmedRootId,
   withRecordDefaults,
 } from './policy.mjs';
@@ -27,7 +28,7 @@ import { createInboxRecall } from './recall.mjs';
 export { ackInboundMessages };
 
 export function createInboxLifecycle({ storage, clock, maxRetries, batchByRoot, appendMerge, storedAppendOfForGroup }) {
-  const { readHighest, readRecord, publish, scrubEnvelope, liveRecords } = storage;
+  const { readHighest, readRecord, selfHealStaleActiveFiles, publish, scrubEnvelope, liveRecords } = storage;
   const { markRecalled } = createInboxRecall({ storage, clock });
   const { ack, ackClaimed } = createInboxAck({ storage, clock });
 
@@ -467,6 +468,8 @@ export function createInboxLifecycle({ storage, clock, maxRetries, batchByRoot, 
             state_version: published.revision,
           }),
         );
+      } else if (published.entry && isTerminalState(published.entry.state)) {
+        selfHealStaleActiveFiles(published);
       }
     }
     return recovered;

@@ -6,10 +6,10 @@
 
 import { randomUUID } from 'node:crypto';
 import { isRecalledRecord } from '../internal/inbound-validation.mjs';
-import { ENRICHMENT_STATES, inboxError } from './policy.mjs';
+import { ENRICHMENT_STATES, inboxError, isTerminalState } from './policy.mjs';
 
 export function createInboxEnrichment({ storage, clock, leaseMs }) {
-  const { readRecord, publish, scrubEnvelope, liveRecords } = storage;
+  const { readRecord, selfHealStaleActiveFiles, publish, scrubEnvelope, liveRecords } = storage;
 
   function claimEnrichment(messageId, { at = undefined } = {}) {
     const nowMs = at ?? clock();
@@ -125,7 +125,11 @@ export function createInboxEnrichment({ storage, clock, leaseMs }) {
         state_version: parsed.state_version + 1,
       };
       const published = publish(parsed.message_id, scrubEnvelope(next), next.state_version);
-      if (published.ok) recovered.push({ ...(published.entry ?? next), state_version: published.revision });
+      if (published.ok) {
+        recovered.push({ ...(published.entry ?? next), state_version: published.revision });
+      } else if (published.entry && isTerminalState(published.entry.state)) {
+        selfHealStaleActiveFiles(published);
+      }
     }
     return recovered;
   }

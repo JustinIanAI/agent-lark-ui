@@ -171,21 +171,60 @@ export function createInboxStorage({
     return withRecordDefaults({ ...scan.entry, state_version: scan.revision });
   }
 
+  function promoteTerminalFileToTerminalDir(fileName) {
+    const activeFile = path.join(activeDir, fileName);
+    const terminalFile = path.join(terminalDir, fileName);
+    try {
+      ensurePrivateDir(terminalDir, { mkdirSync });
+      linkSync(activeFile, terminalFile);
+    } catch (error) {
+      if (error?.code !== 'EEXIST') return false;
+    }
+    unlinkBestEffort(activeFile, unlinkSync);
+    return true;
+  }
+
+  function selfHealStaleActiveFiles(conflict) {
+    if (!conflict?.entry || !isTerminalState(conflict.entry.state)) return false;
+    const highestRev = conflict.highestRevision;
+    const highestDir = conflict.highestDir;
+    const highestName = conflict.highestName;
+    const candidates = Array.isArray(conflict.candidates) ? conflict.candidates : [];
+    if (!Number.isInteger(highestRev) || highestRev < 1) return false;
+    if (highestDir === activeDir) {
+      if (!highestName || !promoteTerminalFileToTerminalDir(highestName)) return false;
+    }
+    for (const candidate of candidates) {
+      if (candidate.dir === activeDir && candidate.revision <= highestRev) {
+        unlinkBestEffort(path.join(candidate.dir, candidate.name), unlinkSync);
+      } else if (
+        candidate.dir === inboxDir &&
+        (highestDir === inboxDir ? candidate.revision < highestRev : candidate.revision <= highestRev)
+      ) {
+        unlinkBestEffort(path.join(candidate.dir, candidate.name), unlinkSync);
+      }
+    }
+    return true;
+  }
+
   /**
-   * wx temp + fsync + linkSync CAS publish. Returns { ok: false, conflict:
-   * true } on EEXIST — a stale writer loses the race, never a silent
-   * overwrite. Other I/O failures (including fsync) throw INBOX_IO_ERROR
-   * and are NOT swallowed.
+   * wx temp + fsync + linkSync CAS publish fenced in `activeDir`. Every
+   * revision claims `active/i-<hash>.r<N>.json` first so active and terminal
+   * writers compete on the same directory entry. Winning terminal revisions
+   * are then hard-linked into `terminal/` before unlinking the temporary
+   * fence and superseded `active/` / legacy root files. Returns
+   * `{ ok: false, conflict: true, ... }` on CAS loss — never a silent
+   * overwrite or uncommitted terminal shadow. Other I/O failures throw
+   * INBOX_IO_ERROR and are NOT swallowed.
    */
   function publish(messageId, envelope, rev) {
     const terminal = isTerminalState(envelope?.state);
-    const targetDir = terminal ? terminalDir : activeDir;
-    const target = recordPath(messageId, rev, targetDir);
+    const activeTarget = recordPath(messageId, rev, activeDir);
     const published = publishCasFile({
-      dir: targetDir,
+      dir: activeDir,
       tmpPrefix: TMP_FILE_PREFIX,
       ensureDir: true,
-      targetPath: target,
+      targetPath: activeTarget,
       payload: envelope,
       fsync: true,
       mkdirSync,
@@ -194,25 +233,72 @@ export function createInboxStorage({
       unlinkSync,
       onError: (error) => inboxError('INBOX_IO_ERROR', 'Unable to publish inbox revision.', { cause: error }),
     });
-    if (!published.ok) return { ok: false, conflict: true };
+    if (!published.ok) {
+      const fresh = readHighestWithCandidates(messageId);
+      return {
+        ok: false,
+        conflict: true,
+        revision: rev,
+        entry: fresh.entry,
+        highestDir: fresh.dir,
+        highestRevision: fresh.revision,
+        highestName: fresh.name,
+        candidates: fresh.candidates,
+      };
+    }
     // Mandatory post-link highest-revision re-scan across active, terminal, and legacy root.
     const fresh = readHighestWithCandidates(messageId);
     const sameRevInOtherDir = fresh.candidates.some(
-      (candidate) => candidate.revision === rev && candidate.dir !== targetDir,
+      (candidate) => candidate.revision === rev && candidate.dir !== activeDir,
     );
-    if (!sameRevInOtherDir && fresh.entry && fresh.revision === rev && fresh.dir === targetDir) {
-      if (terminal) {
-        // Best-effort cleanup of superseded revisions in active/ and legacy root.
-        for (const candidate of fresh.candidates) {
-          if ((candidate.dir === activeDir || candidate.dir === inboxDir) && candidate.revision < rev) {
-            unlinkBestEffort(path.join(candidate.dir, candidate.name), unlinkSync);
-          }
-        }
-      }
+    const wonFence =
+      !fresh.corrupt && !sameRevInOtherDir && fresh.entry !== null && fresh.revision === rev && fresh.dir === activeDir;
+    if (!wonFence) {
+      unlinkBestEffort(activeTarget, unlinkSync);
+      return {
+        ok: false,
+        conflict: true,
+        revision: rev,
+        entry: fresh.entry,
+        highestDir: fresh.dir,
+        highestRevision: fresh.revision,
+        highestName: fresh.name,
+        candidates: fresh.candidates,
+      };
+    }
+    if (!terminal) {
       return { ok: true, revision: rev, entry: fresh.entry, conflict: false };
     }
-    unlinkBestEffort(target, unlinkSync);
-    return { ok: false, conflict: true, revision: rev, entry: fresh.entry };
+    const terminalTarget = recordPath(messageId, rev, terminalDir);
+    try {
+      ensurePrivateDir(terminalDir, { mkdirSync });
+      linkSync(activeTarget, terminalTarget);
+    } catch (error) {
+      if (error?.code === 'EEXIST') {
+        unlinkBestEffort(activeTarget, unlinkSync);
+        const afterConflict = readHighestWithCandidates(messageId);
+        return {
+          ok: false,
+          conflict: true,
+          revision: rev,
+          entry: afterConflict.entry,
+          highestDir: afterConflict.dir,
+          highestRevision: afterConflict.revision,
+          highestName: afterConflict.name,
+          candidates: afterConflict.candidates,
+        };
+      }
+      unlinkBestEffort(activeTarget, unlinkSync);
+      throw inboxError('INBOX_IO_ERROR', 'Unable to publish inbox revision.', { cause: error });
+    }
+    // Unlink temporary active fence link and superseded active/legacy revisions.
+    unlinkBestEffort(activeTarget, unlinkSync);
+    for (const candidate of fresh.candidates) {
+      if ((candidate.dir === activeDir || candidate.dir === inboxDir) && candidate.revision < rev) {
+        unlinkBestEffort(path.join(candidate.dir, candidate.name), unlinkSync);
+      }
+    }
+    return { ok: true, revision: rev, entry: fresh.entry, conflict: false };
   }
 
   /**
@@ -258,7 +344,7 @@ export function createInboxStorage({
   }
 
   function liveRecords() {
-    return scanRecords(hotDirs);
+    return scanRecords(hotDirs).filter((entry) => !isTerminalState(entry.state));
   }
 
   function allHistoryRecords() {
@@ -286,6 +372,8 @@ export function createInboxStorage({
     readHighestWithCandidates,
     readHighest,
     readRecord,
+    promoteTerminalFileToTerminalDir,
+    selfHealStaleActiveFiles,
     publish,
     scrubEnvelope,
     readFileSafe,

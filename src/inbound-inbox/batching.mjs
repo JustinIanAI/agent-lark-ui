@@ -7,18 +7,21 @@ import { randomUUID } from 'node:crypto';
 import { normalizeContextHint } from '../context-hint.mjs';
 import { isRecalledRecord } from '../internal/inbound-validation.mjs';
 import {
+  CLAIM_STALE_TERMINAL_MAX_RETRIES,
   PRIOR_BATCH_STATES,
   compareIds,
   deriveBatchId,
   deriveTopicBatchId,
   isDispatchable,
+  isTerminalState,
   normalizeAppendOf,
   trimmedRootId,
   withRecordDefaults,
 } from './policy.mjs';
 
 export function createInboxBatching({ storage, clock, leaseMs, batchByRoot, appendMerge, coalesceMs }) {
-  const { terminalDir, readRecord, publish, scrubEnvelope, scanRecords, liveRecords } = storage;
+  const { terminalDir, readRecord, selfHealStaleActiveFiles, publish, scrubEnvelope, scanRecords, liveRecords } =
+    storage;
 
   function compareClaimOrder(left, right) {
     return (
@@ -321,63 +324,96 @@ export function createInboxBatching({ storage, clock, leaseMs, batchByRoot, appe
   function claimBatch(chatId, options = {}) {
     const { at, steerOnly = false, records, bypassCoalesce = false } = options ?? {};
     const nowMs = at ?? clock();
-    const allRecords = Array.isArray(records) ? records : liveRecords();
-    const candidates = buildClaimCandidates(chatId, allRecords, {
-      nowMs,
-      bypassCoalesce: bypassCoalesce === true,
-    });
-    const eligible = steerOnly === true ? candidates.filter((candidate) => candidate.rank <= 1) : candidates;
-    if (eligible.length === 0) return [];
-    const selected = eligible[0];
-    const orderedMembers = selected.members;
-    const batchId = selected.batch_id;
-    const appendOf = !appendMerge
-      ? null
-      : selected.kind === 'existing' && !selected.rederived
-        ? storedAppendOfForGroup(orderedMembers)
-        : resolveAppendOf({
-            chatId,
-            records: orderedMembers,
-            excludeMessageIds: orderedMembers.map((member) => member.message_id),
-            at: nowMs,
-            allRecords,
-          });
-    const leaseId = randomUUID();
-    const leaseExpiresAt = nowMs + leaseMs;
-    const claimed = [];
-    const publishedOriginals = [];
-    for (const member of orderedMembers) {
-      const next = {
-        ...member,
-        state: 'in_flight',
-        attempts: member.attempts + 1,
-        batch_id: batchId,
-        lease_id: leaseId,
-        lease_expires_at: leaseExpiresAt,
-        last_error: null,
-        append_of: appendOf,
-        state_version: member.state_version + 1,
-      };
-      let published;
-      try {
-        published = publish(member.message_id, scrubEnvelope(next), next.state_version);
-      } catch (error) {
-        rollbackClaimedMembers(publishedOriginals, leaseId);
-        throw error;
+    let pool = Array.isArray(records) ? [...records] : liveRecords();
+    const excludedIds = new Set();
+
+    for (let attempt = 0; attempt <= CLAIM_STALE_TERMINAL_MAX_RETRIES; attempt += 1) {
+      const currentPool = excludedIds.size > 0 ? pool.filter((entry) => !excludedIds.has(entry.message_id)) : pool;
+      const candidates = buildClaimCandidates(chatId, currentPool, {
+        nowMs,
+        bypassCoalesce: bypassCoalesce === true,
+      });
+      const eligible = steerOnly === true ? candidates.filter((candidate) => candidate.rank <= 1) : candidates;
+      if (eligible.length === 0) return [];
+      const selected = eligible[0];
+      const orderedMembers = selected.members;
+      const batchId = selected.batch_id;
+      const appendOf = !appendMerge
+        ? null
+        : selected.kind === 'existing' && !selected.rederived
+          ? storedAppendOfForGroup(orderedMembers)
+          : resolveAppendOf({
+              chatId,
+              records: orderedMembers,
+              excludeMessageIds: orderedMembers.map((member) => member.message_id),
+              at: nowMs,
+              allRecords: currentPool,
+            });
+      const leaseId = randomUUID();
+      const leaseExpiresAt = nowMs + leaseMs;
+      const claimed = [];
+      const publishedOriginals = [];
+      let terminalConflictMember = null;
+      let terminalConflict = null;
+      for (const member of orderedMembers) {
+        const next = {
+          ...member,
+          state: 'in_flight',
+          attempts: member.attempts + 1,
+          batch_id: batchId,
+          lease_id: leaseId,
+          lease_expires_at: leaseExpiresAt,
+          last_error: null,
+          append_of: appendOf,
+          state_version: member.state_version + 1,
+        };
+        let published;
+        try {
+          published = publish(member.message_id, scrubEnvelope(next), next.state_version);
+        } catch (error) {
+          rollbackClaimedMembers(publishedOriginals, leaseId);
+          throw error;
+        }
+        if (!published.ok) {
+          rollbackClaimedMembers(publishedOriginals, leaseId);
+          if (published.entry && isTerminalState(published.entry.state)) {
+            terminalConflictMember = member;
+            terminalConflict = published;
+            break;
+          }
+          return [];
+        }
+        publishedOriginals.push(member);
+        claimed.push(
+          withRecordDefaults({
+            ...(published.entry ?? next),
+            state_version: published.revision,
+          }),
+        );
       }
-      if (!published.ok) {
-        rollbackClaimedMembers(publishedOriginals, leaseId);
-        return [];
+      if (!terminalConflictMember) {
+        return claimed;
       }
-      publishedOriginals.push(member);
-      claimed.push(
-        withRecordDefaults({
-          ...(published.entry ?? next),
-          state_version: published.revision,
-        }),
-      );
+      selfHealStaleActiveFiles(terminalConflict);
+      excludedIds.add(terminalConflictMember.message_id);
+      if (publishedOriginals.length > 0) {
+        const refreshedById = new Map();
+        for (const original of publishedOriginals) {
+          try {
+            const latest = readRecord(original.message_id);
+            if (isTerminalState(latest.state)) {
+              excludedIds.add(original.message_id);
+            } else {
+              refreshedById.set(original.message_id, latest);
+            }
+          } catch {
+            excludedIds.add(original.message_id);
+          }
+        }
+        pool = pool.map((entry) => refreshedById.get(entry.message_id) ?? entry);
+      }
     }
-    return claimed;
+    return [];
   }
 
   return {

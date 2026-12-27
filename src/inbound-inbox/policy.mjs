@@ -25,6 +25,7 @@ export const PEEK_UNACKED_MAX_LIMIT = 500;
 export const RECORD_RE = /^i-([0-9a-f]{64})\.r(\d{6})\.json$/;
 export const TMP_FILE_PREFIX = '.tmp-';
 export const RECALL_CAS_MAX_ATTEMPTS = 3;
+export const CLAIM_STALE_TERMINAL_MAX_RETRIES = 16;
 export const RECALL_TYPES = new Set(['message_owner', 'group_owner', 'group_manager', 'enterprise_manager']);
 export const PRIOR_BATCH_STATES = new Set(['in_flight', 'dispatched', 'acked']);
 

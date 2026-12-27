@@ -55,6 +55,7 @@ export function createInboxMaintenance({
     readRevisionCandidate,
     readHighestFromCandidates,
     readRecord,
+    promoteTerminalFileToTerminalDir,
     readFileSafe,
     liveRecords,
     allHistoryRecords,
@@ -374,6 +375,11 @@ export function createInboxMaintenance({
       if (entry.state === 'in_flight' && Number.isFinite(entry.lease_expires_at) && entry.lease_expires_at > nowMs) {
         continue;
       }
+      if (latest.dir === activeDir && isTerminalState(entry.state)) {
+        if (promoteTerminalFileToTerminalDir(latest.name)) {
+          latest = { ...latest, dir: terminalDir };
+        }
+      }
       const latestIsTerminalPartition = latest.dir === terminalDir && isTerminalState(entry.state);
       const keepFromRev = latest.revision - maxRevisionsPerRecord + 1;
       const shouldPruneCandidate = (candidate) =>
@@ -381,7 +387,7 @@ export function createInboxMaintenance({
         (latestIsTerminalPartition &&
           (candidate.dir === activeDir || candidate.dir === inboxDir) &&
           candidate.revision <= latest.revision);
-      if (!candidates.some((candidate) => shouldPruneCandidate(candidate))) {
+      if (!candidates.some((candidate, index) => index !== latestIndex && shouldPruneCandidate(candidate))) {
         continue;
       }
 

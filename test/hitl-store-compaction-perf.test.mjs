@@ -807,3 +807,233 @@ test('HitlRequestStore bounds #knownCompactedHashes to maxKnownCompactedHashes w
     assert.equal(store.resolve(id, { choice_id: 'approve' }).reason, 'compacted');
   }
 });
+
+test('targeted registerAndSupersede, invalidateSuperseded, and reclaimStaleProcessing avoid 256-shard active scans', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-targeted-lookups-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const storePath = path.join(dir, 'hitl.json');
+  const storeDir = `${storePath}.d`;
+  const activeRoot = path.join(storeDir, 'active');
+
+  // Pre-create all 256 active shards and seed 64 unrelated active records.
+  for (let b = 0; b < 256; b += 1) {
+    fs.mkdirSync(path.join(activeRoot, b.toString(16).padStart(2, '0')), { recursive: true, mode: 0o700 });
+  }
+  for (let i = 0; i < 64; i += 1) {
+    const id = `req_unrelated_${i}`;
+    const hash = sha256Hex(id);
+    fs.writeFileSync(
+      path.join(activeRoot, hash.slice(0, 2), `r-${hash}.r000001.json`),
+      JSON.stringify({
+        store_version: 2,
+        revision: 1,
+        write_id: `w-unrel-${i}`,
+        record: {
+          request_id: id,
+          status: 'pending',
+          subject_id: `other:subj#${i}`,
+          subject_generation: null,
+          created_at: '2026-12-20T00:00:00.000Z',
+          updated_at: '2026-12-20T00:00:00.000Z',
+          expires_at: null,
+          processing: null,
+          resolution: null,
+          execution: null,
+          request: {
+            request_id: id,
+            subject_id: `other:subj#${i}`,
+            subject_revision: 'rev0',
+          },
+        },
+      }),
+    );
+  }
+
+  let nowIso = '2026-12-20T12:00:00.000Z';
+  const store = new HitlRequestStore({
+    filePath: storePath,
+    now: () => new Date(nowIso),
+    processingLeaseMs: 60_000,
+  });
+
+  const makeReq = (id, subjectId, subjectRevision) => ({
+    request_id: id,
+    source_bot: 'assistant',
+    kind: 'approval',
+    title: `Title ${id}`,
+    summary: 'Targeted lookup test',
+    ...(subjectId ? { subject_id: subjectId, subject_revision: subjectRevision } : {}),
+    options: [
+      { id: 'approve', label: 'Approve' },
+      { id: 'reject', label: 'Reject' },
+    ],
+  });
+
+  const subject = 'pr:acme/service#targeted';
+  const g1 = store.registerAndSupersede(makeReq('req_subj_1', subject, 'rev1'), {
+    message_id: 'om_1',
+    chat_id: 'oc_1',
+  });
+  assert.equal(g1.ok, true);
+  assert.equal(g1.record.subject_generation, 1);
+
+  const staleTarget = 'req_stale_target';
+  const staleOther = 'req_stale_other';
+  store.register(makeReq(staleTarget), { message_id: 'om_st1', chat_id: 'oc_1' });
+  store.register(makeReq(staleOther), { message_id: 'om_st2', chat_id: 'oc_1' });
+  assert.equal(
+    store.beginProcessing(staleTarget, { operator_id: 'ou_1', choice_id: 'approve', started_at: nowIso }).ok,
+    true,
+  );
+  assert.equal(
+    store.beginProcessing(staleOther, { operator_id: 'ou_2', choice_id: 'approve', started_at: nowIso }).ok,
+    true,
+  );
+
+  const resolvedActiveRoot = path.resolve(activeRoot);
+  const originalReaddirSync = fs.readdirSync;
+  const activeShardsRead = new Set();
+  /** @type {any} */ (fs).readdirSync = (target, ...rest) => {
+    const resolved = path.resolve(String(target));
+    if (resolved.startsWith(`${resolvedActiveRoot}${path.sep}`)) {
+      activeShardsRead.add(path.relative(resolvedActiveRoot, resolved));
+    }
+    return originalReaddirSync(target, ...rest);
+  };
+
+  try {
+    // 1. registerAndSupersede (g2 superseding g1) must not scan all 256 active shards.
+    activeShardsRead.clear();
+    nowIso = '2026-12-20T12:01:00.000Z';
+    const g2 = store.registerAndSupersede(makeReq('req_subj_2', subject, 'rev2'), {
+      message_id: 'om_2',
+      chat_id: 'oc_1',
+    });
+    assert.equal(g2.ok, true);
+    assert.equal(g2.record.subject_generation, 2);
+    assert.deepEqual(
+      g2.superseded.map((entry) => entry.request_id),
+      ['req_subj_1'],
+    );
+    assert.equal(store.get('req_subj_1')?.status, 'invalidated');
+    assert.ok(
+      activeShardsRead.size <= 4,
+      `registerAndSupersede must only touch candidate shards, touched ${activeShardsRead.size}`,
+    );
+
+    // 2. invalidateSuperseded on an indexed subject must not scan all 256 active shards.
+    activeShardsRead.clear();
+    nowIso = '2026-12-20T12:02:00.000Z';
+    const inv = store.invalidateSuperseded(subject, 'rev3', { superseded_by: 'req_subj_3', now: nowIso });
+    assert.deepEqual(
+      inv.map((entry) => entry.request_id),
+      ['req_subj_2'],
+    );
+    assert.equal(store.get('req_subj_2')?.status, 'invalidated');
+    assert.ok(
+      activeShardsRead.size <= 4,
+      `invalidateSuperseded must only touch candidate shards, touched ${activeShardsRead.size}`,
+    );
+
+    // 3. reclaimStaleProcessing with requestId must only touch the target shard and leave other stale records intact.
+    activeShardsRead.clear();
+    nowIso = '2026-12-20T12:05:00.000Z';
+    const targetedReclaim = store.reclaimStaleProcessing(nowIso, { leaseMs: 60_000, requestId: staleTarget });
+    assert.deepEqual(targetedReclaim, [staleTarget]);
+    assert.equal(store.get(staleTarget)?.status, 'pending');
+    assert.equal(store.get(staleOther)?.status, 'processing');
+    assert.ok(
+      activeShardsRead.size <= 2,
+      `targeted reclaimStaleProcessing must only touch target shard, touched ${activeShardsRead.size}`,
+    );
+
+    // 4. Repeated targeted reclaim on non-processing or missing record returns [].
+    assert.deepEqual(store.reclaimStaleProcessing(nowIso, { leaseMs: 60_000, requestId: staleTarget }), []);
+    assert.deepEqual(store.reclaimStaleProcessing(nowIso, { leaseMs: 60_000, requestId: 'req_missing' }), []);
+    assert.deepEqual(store.reclaimStaleProcessing(nowIso, { leaseMs: 60_000, requestId: '' }), []);
+
+    // 5. Store-wide reclaimStaleProcessing (without requestId) still reclaims remaining stale records.
+    const sweepReclaim = store.reclaimStaleProcessing(nowIso, { leaseMs: 60_000 });
+    assert.deepEqual(sweepReclaim, [staleOther]);
+    assert.equal(store.get(staleOther)?.status, 'pending');
+  } finally {
+    /** @type {any} */ (fs).readdirSync = originalReaddirSync;
+  }
+});
+
+test('invalidateSuperseded and registerAndSupersede fall back cleanly when subject envelopes are absent', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-envelope-fallback-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const storePath = path.join(dir, 'hitl.json');
+  const store = new HitlRequestStore({
+    filePath: storePath,
+    now: () => new Date('2026-12-20T12:00:00.000Z'),
+  });
+
+  const subjectA = 'pr:acme/service#unindexed-inv';
+  const subjectB = 'pr:acme/service#unindexed-sup';
+  store.register(
+    {
+      request_id: 'req_unindexed_a',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Unindexed A',
+      summary: 'Created via register()',
+      subject_id: subjectA,
+      subject_revision: 'rev1',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_a', chat_id: 'oc_1' },
+  );
+  store.register(
+    {
+      request_id: 'req_unindexed_b',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Unindexed B',
+      summary: 'Created via register()',
+      subject_id: subjectB,
+      subject_revision: 'rev1',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_b', chat_id: 'oc_1' },
+  );
+
+  // invalidateSuperseded falls back when no envelopes exist for subjectA.
+  const invA = store.invalidateSuperseded(subjectA, 'rev2', { superseded_by: 'req_new_a' });
+  assert.deepEqual(
+    invA.map((entry) => entry.request_id),
+    ['req_unindexed_a'],
+  );
+  assert.equal(store.get('req_unindexed_a')?.status, 'invalidated');
+
+  // registerAndSupersede (g1) falls back when no older envelopes exist for subjectB.
+  const supB = store.registerAndSupersede(
+    {
+      request_id: 'req_new_b',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'New B',
+      summary: 'Supersedes unindexed B',
+      subject_id: subjectB,
+      subject_revision: 'rev2',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_new_b', chat_id: 'oc_1' },
+  );
+  assert.equal(supB.ok, true);
+  assert.deepEqual(
+    supB.superseded.map((entry) => entry.request_id),
+    ['req_unindexed_b'],
+  );
+  assert.equal(store.get('req_unindexed_b')?.status, 'invalidated');
+});

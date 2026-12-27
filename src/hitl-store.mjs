@@ -804,6 +804,27 @@ export class HitlRequestStore {
     };
   }
 
+  #readActiveCandidateState(requestId, rootNamesOverride = null, activeShardNames = null) {
+    if (!this.#filePath) return this.#readMemoryState(requestId);
+    const hash = sha256Hex(requestId);
+    if (this.#knownCompactedHashes.has(hash)) {
+      return { found: true, compacted: true, revision: 0, record: null, revisionSet: [] };
+    }
+    const dir = this.#storeDirPath;
+    const prefix = `r-${hash}.r`;
+    const shard = hash.slice(0, 2);
+    const hasActive =
+      activeShardNames !== null && !activeShardNames.has(shard)
+        ? false
+        : Boolean(this.#readdirSafe(activeShardDir(dir, hash))?.some((name) => name.startsWith(prefix)));
+    const rootNames = rootNamesOverride ?? this.#readdirSafe(dir);
+    const hasFlat = Boolean(rootNames?.some((name) => name.startsWith(prefix)));
+    if (!hasActive && !hasFlat) {
+      return { found: false, compacted: false, revision: 0, record: null, revisionSet: [] };
+    }
+    return this.#readState(requestId, rootNames);
+  }
+
   #readState(requestId, rootNamesOverride = null) {
     if (!this.#filePath) return this.#readMemoryState(requestId);
     const { highest, revisionSet } = this.#readRevisionEntriesForRequest(requestId, rootNamesOverride);
@@ -1840,21 +1861,38 @@ export class HitlRequestStore {
     // invalidatable.
     const subjectHash = sha256Hex(subject);
     const allocatedByRequest = new Map();
+    const candidateIds = new Set();
     const dirNames = this.#readdirSafe(this.#storeDirPath) ?? [];
     const subjectEntries = this.#listSubjectGenerationEntries(subjectHash, dirNames);
     for (const entry of subjectEntries) {
-      if (entry.generation < gmax) continue;
       const envelope = this.#parseSubjectGenerationFile(entry.file);
       if (!envelope) continue;
       if (envelope.subject_id !== subject) continue;
-      const existing = allocatedByRequest.get(envelope.request_id) ?? 0;
-      if (envelope.generation > existing) {
-        allocatedByRequest.set(envelope.request_id, envelope.generation);
+      candidateIds.add(envelope.request_id);
+      if (envelope.generation >= gmax) {
+        const existing = allocatedByRequest.get(envelope.request_id) ?? 0;
+        if (envelope.generation > existing) {
+          allocatedByRequest.set(envelope.request_id, envelope.generation);
+        }
       }
     }
-    const active = this.#readAllActiveStates(dirNames);
+    const otherCandidateIds = [...candidateIds]
+      .filter((id) => id !== excludeRequestId)
+      .sort((left, right) => left.localeCompare(right));
+    const useTargetedCandidates = subjectEntries.length > 0 && (gmax > 1 || otherCandidateIds.length > 0);
+    let ordered;
+    if (useTargetedCandidates) {
+      const activeShardNames =
+        otherCandidateIds.length > 4
+          ? new Set(this.#readdirSafe(path.join(this.#storeDirPath, ACTIVE_SUBDIR)) ?? [])
+          : null;
+      ordered = otherCandidateIds.map(
+        (id) => /** @type {[string, any]} */ ([id, this.#readActiveCandidateState(id, dirNames, activeShardNames)]),
+      );
+    } else {
+      ordered = [...this.#readAllActiveStates(dirNames).entries()].sort(([left], [right]) => left.localeCompare(right));
+    }
     const invalidated = [];
-    const ordered = [...active.entries()].sort(([left], [right]) => left.localeCompare(right));
     for (const [id, initialState] of ordered) {
       if (id === excludeRequestId) continue;
       let state = initialState;
@@ -2359,29 +2397,38 @@ export class HitlRequestStore {
     );
   }
 
-  reclaimStaleProcessing(now = this.#now(), { leaseMs = undefined } = {}) {
+  reclaimStaleProcessing(now = this.#now(), { leaseMs = undefined, requestId = undefined } = {}) {
     const explicitLease = leaseMs === undefined ? undefined : validateLeaseMs(leaseMs);
     return this.#runWrite(now, (opNow) => {
-      const active = this.#readAllActiveStates();
       const at = nowIso(opNow);
-      const ids = [...active.keys()].sort((a, b) => a.localeCompare(b));
-      const reclaimed = [];
-      for (const id of ids) {
-        let state = active.get(id);
-        if (!state || !state.found || state.compacted) continue;
-        if (state.record.status !== 'processing') continue;
+      const tryReclaim = (id, state) => {
+        if (!state || !state.found || state.compacted) return false;
+        if (state.record.status !== 'processing') return false;
         const isStale =
           explicitLease === undefined
             ? this.#isStaleInternal(state.record, opNow)
             : this.#isStaleInternal(state.record, opNow, explicitLease);
-        if (!isStale) continue;
+        if (!isStale) return false;
         const next = structuredClone(state.record);
         next.status = 'pending';
         next.processing = null;
         next.last_recovered_at = at;
         next.updated_at = at;
         const pub = this.#publishRevision(id, state.revision + 1, next, isoMs(opNow, Date.now()));
-        if (pub.ok) {
+        return pub.ok;
+      };
+      if (requestId !== undefined && requestId !== null) {
+        if (typeof requestId !== 'string' || requestId === '') return [];
+        const state = this.#readState(requestId);
+        const reclaimed = tryReclaim(requestId, state) ? [requestId] : [];
+        if (reclaimed.length > 0) this.#afterWrite(opNow);
+        return reclaimed;
+      }
+      const active = this.#readAllActiveStates();
+      const ids = [...active.keys()].sort((a, b) => a.localeCompare(b));
+      const reclaimed = [];
+      for (const id of ids) {
+        if (tryReclaim(id, active.get(id))) {
           reclaimed.push(id);
         }
       }
@@ -2468,8 +2515,38 @@ export class HitlRequestStore {
       const revision = currentRevision.trim();
       const at = now ?? this.#now();
       const atIso = nowIso(at);
-      const active = this.#readAllActiveStates();
-      const ordered = [...active.entries()].sort(([left], [right]) => left.localeCompare(right));
+      let ordered;
+      if (this.#filePath) {
+        const dirNames = this.#readdirSafe(this.#storeDirPath) ?? [];
+        const subjectEntries = this.#listSubjectGenerationEntries(sha256Hex(subject), dirNames);
+        const candidateIds = new Set();
+        for (const entry of subjectEntries) {
+          const envelope = this.#parseSubjectGenerationFile(entry.file);
+          if (!envelope || envelope.subject_id !== subject) continue;
+          candidateIds.add(envelope.request_id);
+        }
+        if (candidateIds.size > 0) {
+          const sortedIds = [...candidateIds].sort((left, right) => left.localeCompare(right));
+          const activeShardNames =
+            sortedIds.length > 4
+              ? new Set(this.#readdirSafe(path.join(this.#storeDirPath, ACTIVE_SUBDIR)) ?? [])
+              : null;
+          ordered = [];
+          for (const id of sortedIds) {
+            if (supersededByValue && id === supersededByValue) continue;
+            const state = this.#readActiveCandidateState(id, dirNames, activeShardNames);
+            if (state.found && !state.compacted) {
+              ordered.push([id, state]);
+            }
+          }
+        } else {
+          const active = this.#readAllActiveStates(dirNames);
+          ordered = [...active.entries()].sort(([left], [right]) => left.localeCompare(right));
+        }
+      } else {
+        const active = this.#readAllActiveStates();
+        ordered = [...active.entries()].sort(([left], [right]) => left.localeCompare(right));
+      }
       const invalidated = [];
       for (const [id, initialState] of ordered) {
         if (supersededByValue && id === supersededByValue) continue;

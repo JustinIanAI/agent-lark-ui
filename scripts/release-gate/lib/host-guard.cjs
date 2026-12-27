@@ -34,6 +34,7 @@
   }
 
   function guardError(code, message) {
+    /** @type {Error & { code?: string }} */
     const error = new Error(message);
     error.code = code;
     return error;
@@ -49,18 +50,18 @@
 
   function redactPath(value) {
     let text = String(value);
-    if (homeDir.length > 1) text = text.split(homeDir + '/').join('~/').split(homeDir).join('~');
+    if (homeDir.length > 1) text = text.split(`${homeDir}/`).join('~/').split(homeDir).join('~');
     return text;
   }
 
   function recordEntry(entry) {
     if (!logPath) return;
     try {
-      origAppendFileSync(logPath, JSON.stringify(entry) + '\n');
+      origAppendFileSync(logPath, `${JSON.stringify(entry)}\n`);
     } catch {
       try {
         fs.mkdirSync(path.dirname(logPath), { recursive: true });
-        origAppendFileSync(logPath, JSON.stringify(entry) + '\n');
+        origAppendFileSync(logPath, `${JSON.stringify(entry)}\n`);
       } catch {}
     }
   }
@@ -102,7 +103,7 @@
         const real = origRealpathSync(current);
         return suffix.length === 0 ? real : path.join(real, ...suffix.reverse());
       } catch (error) {
-        const code = error && error.code;
+        const code = error?.code;
         if (code !== 'ENOENT' && code !== 'ENOTDIR') return resolved;
         const parent = path.dirname(current);
         if (parent === current) return resolved;
@@ -646,9 +647,7 @@
     return (async function* guardedGlobIterator() {
       const baseInfo = prepareGlob('fs.promises.glob', args[0], options);
       const iterable = origPromisesGlob.apply(fsp, args);
-      const iterator = iterable[Symbol.asyncIterator]
-        ? iterable[Symbol.asyncIterator]()
-        : iterable[Symbol.iterator]();
+      const iterator = iterable[Symbol.asyncIterator] ? iterable[Symbol.asyncIterator]() : iterable[Symbol.iterator]();
       while (true) {
         const step = await iterator.next();
         if (step.done) return;
@@ -668,6 +667,7 @@
   for (const key of FS_SINGLE) {
     if (typeof fs[key] !== 'function') continue;
     const orig = fs[key];
+    /** @type {((...args: any[]) => any) & { native?: (...args: any[]) => any }} */
     const wrapper = wrapSingle(`fs.${key}`, orig, 0);
     if ((key === 'realpath' || key === 'realpathSync') && orig.native) {
       const nativeOrig = orig.native;
@@ -701,46 +701,35 @@
     }
     const orig = fsp[key];
     if (PROMISES_TWO.has(key)) {
-      patchPromise(
-        key,
-        function guardedPromiseTwo(...args) {
-          checkValue(`fs.promises.${key}`, args[0]);
-          checkValue(`fs.promises.${key}`, args[1]);
-          return orig.apply(fsp, args);
-        },
-      );
+      patchPromise(key, function guardedPromiseTwo(...args) {
+        checkValue(`fs.promises.${key}`, args[0]);
+        checkValue(`fs.promises.${key}`, args[1]);
+        return orig.apply(fsp, args);
+      });
       continue;
     }
     if (PROMISES_SYMLINK.has(key)) {
-      patchPromise(
-        key,
-        function guardedPromiseSymlink(...args) {
-          const targetRaw = pathFrom(args[0]);
-          const linkRaw = pathFrom(args[1]);
-          if (linkRaw !== null) checkValue(`fs.promises.${key}`, linkRaw);
-          if (targetRaw !== null && linkRaw !== null) {
-            const linkResolved = path.isAbsolute(linkRaw)
-              ? path.resolve(linkRaw)
-              : path.resolve(process.cwd(), linkRaw);
-            const targetResolved = path.isAbsolute(targetRaw)
-              ? path.resolve(targetRaw)
-              : path.resolve(path.dirname(linkResolved), targetRaw);
-            if (hitsProtected(targetResolved)) block(`fs.promises.${key}`, targetResolved);
-          } else if (targetRaw !== null) {
-            checkValue(`fs.promises.${key}`, targetRaw);
-          }
-          return orig.apply(fsp, args);
-        },
-      );
+      patchPromise(key, function guardedPromiseSymlink(...args) {
+        const targetRaw = pathFrom(args[0]);
+        const linkRaw = pathFrom(args[1]);
+        if (linkRaw !== null) checkValue(`fs.promises.${key}`, linkRaw);
+        if (targetRaw !== null && linkRaw !== null) {
+          const linkResolved = path.isAbsolute(linkRaw) ? path.resolve(linkRaw) : path.resolve(process.cwd(), linkRaw);
+          const targetResolved = path.isAbsolute(targetRaw)
+            ? path.resolve(targetRaw)
+            : path.resolve(path.dirname(linkResolved), targetRaw);
+          if (hitsProtected(targetResolved)) block(`fs.promises.${key}`, targetResolved);
+        } else if (targetRaw !== null) {
+          checkValue(`fs.promises.${key}`, targetRaw);
+        }
+        return orig.apply(fsp, args);
+      });
       continue;
     }
-    patchPromise(
-      key,
-      function guardedPromisePath(...args) {
-        checkValue(`fs.promises.${key}`, args[0]);
-        return orig.apply(fsp, args);
-      },
-    );
+    patchPromise(key, function guardedPromisePath(...args) {
+      checkValue(`fs.promises.${key}`, args[0]);
+      return orig.apply(fsp, args);
+    });
   }
 
   // Runtime parity reflection: fail closed on any unpatched function export.

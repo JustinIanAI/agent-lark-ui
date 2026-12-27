@@ -14,24 +14,29 @@
 
   function writeEntry(entry) {
     try {
-      appendFileSync(logPath, JSON.stringify(entry) + '\n');
+      appendFileSync(logPath, `${JSON.stringify(entry)}\n`);
     } catch {
       try {
         fs.mkdirSync(path.dirname(logPath), { recursive: true });
-        appendFileSync(logPath, JSON.stringify(entry) + '\n');
+        appendFileSync(logPath, `${JSON.stringify(entry)}\n`);
       } catch {}
     }
   }
 
   function patchFailed(api, error) {
-    writeEntry({ api: 'patch-failed', detail: api + ': ' + String(error && error.message ? error.message : error), ts: Date.now() });
+    writeEntry({
+      api: 'patch-failed',
+      detail: `${api}: ${String(error?.message ? error.message : error)}`,
+      ts: Date.now(),
+    });
     process.on('exit', () => {
-      writeEntry({ api: 'patch-failed', detail: 'exit: ' + api, ts: Date.now() });
+      writeEntry({ api: 'patch-failed', detail: `exit: ${api}`, ts: Date.now() });
     });
   }
 
   function blockedError(api) {
-    const error = new Error('network access blocked by release gate (' + api + ')');
+    /** @type {Error & { code?: string }} */
+    const error = new Error(`network access blocked by release gate (${api})`);
     error.code = 'GATE_NETWORK_BLOCKED';
     return error;
   }
@@ -69,7 +74,7 @@
   }
 
   const consoleLike = require('node:net');
-  for (const key of ['connect', 'createConnection']) wrap(consoleLike, key, 'net.' + key);
+  for (const key of ['connect', 'createConnection']) wrap(consoleLike, key, `net.${key}`);
   try {
     const tls = require('node:tls');
     wrap(tls, 'connect', 'tls.connect');
@@ -78,12 +83,28 @@
   }
   try {
     const dns = require('node:dns');
-    for (const key of ['lookup', 'resolve', 'resolve4', 'resolve6', 'resolveAny', 'resolveCaa', 'resolveCname', 'resolveMx', 'resolveNaptr', 'resolveNs', 'resolvePtr', 'resolveSoa', 'resolveSrv', 'resolveTxt', 'reverse']) {
-      wrap(dns, key, 'dns.' + key);
+    for (const key of [
+      'lookup',
+      'resolve',
+      'resolve4',
+      'resolve6',
+      'resolveAny',
+      'resolveCaa',
+      'resolveCname',
+      'resolveMx',
+      'resolveNaptr',
+      'resolveNs',
+      'resolvePtr',
+      'resolveSoa',
+      'resolveSrv',
+      'resolveTxt',
+      'reverse',
+    ]) {
+      wrap(dns, key, `dns.${key}`);
     }
     if (dns.promises) {
       for (const key of Object.keys(dns.promises)) {
-        if (typeof dns.promises[key] === 'function') wrap(dns.promises, key, 'dns.promises.' + key);
+        if (typeof dns.promises[key] === 'function') wrap(dns.promises, key, `dns.promises.${key}`);
       }
     }
   } catch (error) {
@@ -91,9 +112,9 @@
   }
   for (const modName of ['http', 'https']) {
     try {
-      const mod = require('node:' + modName);
-      wrap(mod, 'request', modName + '.request');
-      wrap(mod, 'get', modName + '.get');
+      const mod = require(`node:${modName}`);
+      wrap(mod, 'request', `${modName}.request`);
+      wrap(mod, 'get', `${modName}.get`);
     } catch (error) {
       patchFailed(modName, error);
     }

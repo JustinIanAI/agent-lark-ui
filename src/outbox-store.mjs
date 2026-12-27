@@ -385,7 +385,7 @@ export function createOutboxStore({
       hotById.clear();
       hotCachedStat = null;
       hotSnapshotRacy = true;
-      hotIndexDirty = true;
+      hotIndexDirty = false;
       return { index: hotIndex, names: [] };
     }
     const realNowMs = Date.now();
@@ -554,7 +554,17 @@ export function createOutboxStore({
     return readRevisionsInDir(storeDir, outboxId, preGroupedItems);
   }
 
-  function highestRevision(outboxId) {
+  function probePathExists(filePath) {
+    try {
+      fs.lstatSync(filePath);
+      return true;
+    } catch (error) {
+      if (error?.code === 'ENOENT') return false;
+      return true;
+    }
+  }
+
+  function highestRevisionFull(outboxId) {
     const scan = readRevisions(outboxId);
     if (scan.corruptCount > 0) {
       // Corrupt revision present: fail closed — the entry is corrupt, the
@@ -565,6 +575,61 @@ export function createOutboxStore({
     return entry
       ? { revision: entry.revision, entry, corrupt: false, fileCount: scan.fileCount }
       : { revision: 0, entry: null, corrupt: false, fileCount: 0 };
+  }
+
+  function highestRevision(outboxId, { forceScan = false } = {}) {
+    if (!storeDir) return { revision: 0, entry: null, corrupt: false, fileCount: 0 };
+    if (!forceScan) {
+      const record = hotIndex.get(outboxId);
+      if (record && !record.corrupt && Number.isInteger(record.highestRevision) && record.highestRevision >= 1) {
+        const rev = record.highestRevision;
+        const currentFile = entryPath(storeDir, outboxId, rev);
+        const read = readText(currentFile);
+        if (!read.quarantined && read.text !== null) {
+          let parsed = null;
+          try {
+            parsed = parseEnvelope(read.text, currentFile);
+          } catch {
+            parsed = null;
+          }
+          if (
+            parsed &&
+            parsed.revision === rev &&
+            parsed.outbox_id === outboxId &&
+            !probePathExists(entryPath(storeDir, outboxId, rev + 1))
+          ) {
+            return {
+              revision: parsed.revision,
+              entry: parsed,
+              corrupt: false,
+              fileCount: record.fileCount,
+            };
+          }
+        }
+        // Fallback: rN missing (ENOENT / externally compacted), quarantined/corrupt,
+        // or r(N+1) exists on disk (external revision advance).
+        hotIndexDirty = true;
+      }
+    }
+    const full = highestRevisionFull(outboxId);
+    if (full.corrupt) {
+      setHotIndexRecord(outboxId, {
+        highestRevision: full.revision,
+        fileCount: full.fileCount,
+        entry: null,
+        corrupt: true,
+      });
+    } else if (full.entry) {
+      setHotIndexRecord(outboxId, {
+        highestRevision: full.entry.revision,
+        fileCount: full.fileCount,
+        entry: full.entry,
+        corrupt: false,
+      });
+    } else {
+      deleteHotIndexRecord(outboxId);
+    }
+    return full;
   }
 
   function highestArchiveRevision(outboxId) {
@@ -599,20 +664,59 @@ export function createOutboxStore({
       fsync: true,
       onError: (error) => new OutboxStoreError(`Unable to publish outbox revision (${target}).`, { cause: error }),
     });
-    if (!published.ok) return { ok: false, conflict: true };
-    hotIndexDirty = true;
-    // Mandatory post-link highest-revision re-scan.
-    const state = highestRevision(envelope.outbox_id);
-    if (state.entry) {
-      setHotIndexRecord(envelope.outbox_id, {
-        highestRevision: state.entry.revision,
-        fileCount: state.fileCount,
-        entry: state.entry,
-        corrupt: false,
-      });
-      return { ok: true, revision: nextRevision, entry: state.entry };
+    if (!published.ok) {
+      hotIndexDirty = true;
+      return { ok: false, conflict: true };
     }
-    return { ok: true, revision: nextRevision };
+    const outboxId = envelope.outbox_id;
+    const name = entryFileName(outboxId, nextRevision);
+    if (probePathExists(entryPath(storeDir, outboxId, nextRevision + 1))) {
+      hotIndexDirty = true;
+      const state = highestRevisionFull(outboxId);
+      if (state.corrupt) {
+        setHotIndexRecord(outboxId, {
+          highestRevision: state.revision,
+          fileCount: state.fileCount,
+          entry: null,
+          corrupt: true,
+        });
+        return { ok: true, revision: nextRevision };
+      }
+      if (state.entry) {
+        setHotIndexRecord(outboxId, {
+          highestRevision: state.entry.revision,
+          fileCount: state.fileCount,
+          entry: state.entry,
+          corrupt: false,
+        });
+        return { ok: true, revision: nextRevision, entry: state.entry };
+      }
+      return { ok: true, revision: nextRevision };
+    }
+    hotFileMap.set(name, { outboxId, revision: nextRevision });
+    let files = hotById.get(outboxId);
+    if (!files) {
+      files = new Set();
+      hotById.set(outboxId, files);
+    }
+    files.add(name);
+    setHotIndexRecord(outboxId, {
+      highestRevision: nextRevision,
+      fileCount: files.size,
+      entry: envelope,
+      corrupt: false,
+    });
+    const stat = statDirSafe(storeDir);
+    if (stat) {
+      hotCachedStat = {
+        mtimeMs: stat.mtimeMs,
+        ctimeMs: stat.ctimeMs,
+        ino: stat.ino,
+        size: stat.size,
+      };
+      hotSnapshotRacy = isRacyStat(stat, Date.now());
+    }
+    return { ok: true, revision: nextRevision, entry: envelope };
   }
 
   /**
@@ -708,7 +812,7 @@ export function createOutboxStore({
         let current = existing;
         for (let attempt = 0; attempt < 4; attempt += 1) {
           if (attempt > 0) {
-            current = highestRevision(outboxId);
+            current = highestRevision(outboxId, { forceScan: true });
           }
           if (!current.entry || current.corrupt || current.entry.state !== 'pending') {
             return { ...(current.entry ?? existing.entry), outbox_id: outboxId, already_enqueued: true };
@@ -739,7 +843,7 @@ export function createOutboxStore({
             };
           }
         }
-        const fresh = highestRevision(outboxId);
+        const fresh = highestRevision(outboxId, { forceScan: true });
         return { ...(fresh.entry ?? existing.entry), outbox_id: outboxId, already_enqueued: true };
       }
       return { ...existing.entry, outbox_id: outboxId, already_enqueued: true };
@@ -768,7 +872,7 @@ export function createOutboxStore({
     envelope.revision = 1;
     const published = publish(1, envelope);
     if (!published.ok) {
-      const current = highestRevision(outboxId);
+      const current = highestRevision(outboxId, { forceScan: true });
       if (current.entry) return { ...current.entry, outbox_id: outboxId, already_enqueued: true };
       throw new OutboxStoreConflictError(`Outbox entry ${outboxId} was concurrently published.`);
     }
@@ -796,63 +900,85 @@ export function createOutboxStore({
       return null;
     }
     const nowMs = isoMs(nowValue, Date.now());
-    const claimable = [];
-    let skippedFuture = 0;
-    const { index } = syncHotIndex();
-    for (const outboxId of nonTerminalIds) {
-      const record = index.get(outboxId);
-      const entry = record?.entry;
-      if (!entry || record.corrupt) continue;
-      if (TERMINAL_STATES.has(entry.state)) continue;
-      if (entry.state !== 'pending') continue;
-      if (isoMs(entry.next_attempt_at, 0) > nowMs) {
-        skippedFuture += 1;
-        continue;
+    function collectClaimable(wasSynced) {
+      const claimable = [];
+      let skippedFuture = 0;
+      for (const outboxId of [...nonTerminalIds]) {
+        const record = hotIndex.get(outboxId);
+        let entry = record?.entry;
+        if (!entry || record.corrupt) continue;
+        if (TERMINAL_STATES.has(entry.state)) continue;
+        if (entry.state !== 'pending') continue;
+        if (!wasSynced && probePathExists(entryPath(storeDir, outboxId, entry.revision + 1))) {
+          const fresh = highestRevision(outboxId, { forceScan: true });
+          if (!fresh.entry || fresh.corrupt) continue;
+          entry = fresh.entry;
+          if (TERMINAL_STATES.has(entry.state)) continue;
+          if (entry.state !== 'pending') continue;
+        }
+        if (isoMs(entry.next_attempt_at, 0) > nowMs) {
+          skippedFuture += 1;
+          continue;
+        }
+        const requestId = entry.identity?.request_id ?? entry.payload?.request_id ?? null;
+        if (
+          excludeRequestIds &&
+          excludeRequestIds.size > 0 &&
+          typeof requestId === 'string' &&
+          requestId !== '' &&
+          excludeRequestIds.has(requestId)
+        ) {
+          continue;
+        }
+        // B-02 lock: bound enforcement BEFORE claiming. An entry that has
+        // already exhausted its attempts or deferrals is dead-lettered directly;
+        // the return value is null (never the dead_letter entry as work).
+        const deferCount = entryDeferCount(entry);
+        const maxDefersBound = entryMaxDefers(entry);
+        const webhookDeliveredAt = entryWebhookDeliveredAt(entry);
+        if (entry.attempts >= entry.max_attempts || deferCount >= maxDefersBound) {
+          const deadReason =
+            deferCount >= maxDefersBound ? 'max_defers_exceeded_before_claim' : 'max_attempts_exceeded_before_claim';
+          const dead = buildEnvelope(outboxId, entry.kind, 'dead_letter', {
+            attempts: entry.attempts,
+            maxAttempts: entry.max_attempts,
+            deferCount,
+            maxDefers: maxDefersBound,
+            webhookDeliveredAt,
+            error: deadReason,
+            payload: entry.payload,
+            identity: entry.identity,
+            nowMs,
+            createdAt: entry.created_at,
+          });
+          dead.revision = entry.revision + 1;
+          const published = publish(dead.revision, dead);
+          if (!published.ok) continue;
+          if (stats) stats.deadLettered = (stats.deadLettered ?? 0) + 1;
+          auditEvent('outbox_dead_letter', {
+            outbox_id: outboxId,
+            kind: entry.kind,
+            state: 'dead_letter',
+            request_id: entry.identity?.request_id ?? entry.payload?.request_id ?? null,
+          });
+          continue;
+        }
+        claimable.push({ entry, outboxId, revision: entry.revision });
       }
-      const requestId = entry.identity?.request_id ?? entry.payload?.request_id ?? null;
-      if (
-        excludeRequestIds &&
-        excludeRequestIds.size > 0 &&
-        typeof requestId === 'string' &&
-        requestId !== '' &&
-        excludeRequestIds.has(requestId)
-      ) {
-        continue;
+      return { claimable, skippedFuture };
+    }
+    let synced = false;
+    const dirStat = statDirSafe(storeDir);
+    if (hotIndexDirty || !dirStat || !statMatches(dirStat, hotCachedStat)) {
+      syncHotIndex();
+      synced = true;
+    }
+    let { claimable, skippedFuture } = collectClaimable(synced);
+    if (claimable.length === 0 && !synced) {
+      const { names } = syncHotIndex();
+      if (names !== null) {
+        ({ claimable, skippedFuture } = collectClaimable(true));
       }
-      // B-02 lock: bound enforcement BEFORE claiming. An entry that has
-      // already exhausted its attempts or deferrals is dead-lettered directly;
-      // the return value is null (never the dead_letter entry as work).
-      const deferCount = entryDeferCount(entry);
-      const maxDefersBound = entryMaxDefers(entry);
-      const webhookDeliveredAt = entryWebhookDeliveredAt(entry);
-      if (entry.attempts >= entry.max_attempts || deferCount >= maxDefersBound) {
-        const deadReason =
-          deferCount >= maxDefersBound ? 'max_defers_exceeded_before_claim' : 'max_attempts_exceeded_before_claim';
-        const dead = buildEnvelope(outboxId, entry.kind, 'dead_letter', {
-          attempts: entry.attempts,
-          maxAttempts: entry.max_attempts,
-          deferCount,
-          maxDefers: maxDefersBound,
-          webhookDeliveredAt,
-          error: deadReason,
-          payload: entry.payload,
-          identity: entry.identity,
-          nowMs,
-          createdAt: entry.created_at,
-        });
-        dead.revision = entry.revision + 1;
-        const published = publish(dead.revision, dead);
-        if (!published.ok) continue;
-        if (stats) stats.deadLettered = (stats.deadLettered ?? 0) + 1;
-        auditEvent('outbox_dead_letter', {
-          outbox_id: outboxId,
-          kind: entry.kind,
-          state: 'dead_letter',
-          request_id: entry.identity?.request_id ?? entry.payload?.request_id ?? null,
-        });
-        continue;
-      }
-      claimable.push({ entry, outboxId, revision: entry.revision });
     }
     if (claimable.length === 0) {
       if (stats) stats.skippedFuture = skippedFuture;
@@ -928,7 +1054,7 @@ export function createOutboxStore({
     const published = publish(next.revision, next);
     if (!published.ok) {
       // CAS conflict: re-read and fail closed — never return a silent success.
-      const fresh = highestRevision(outboxId);
+      const fresh = highestRevision(outboxId, { forceScan: true });
       if (!fresh.entry) {
         const error = new OutboxStoreError(`Outbox entry ${outboxId} completion lost a CAS race.`);
         error.code = 'CAS_CONFLICT';
@@ -1141,7 +1267,7 @@ export function createOutboxStore({
     next.revision = entry.revision + 1;
     const published = publish(next.revision, next);
     if (!published.ok) {
-      const fresh = highestRevision(outboxId);
+      const fresh = highestRevision(outboxId, { forceScan: true });
       return fresh.entry ?? entry;
     }
     return published.entry ?? next;

@@ -40,6 +40,7 @@ export const DEFAULT_BURST_WINDOW_MS = 300_000;
 export const DEFAULT_BURST_CAP_PER_WINDOW = 5;
 export const FEED_MAX_ENTRY_BYTES = 256_000;
 export const FEED_COMPACT_AFTER_REVISIONS = 32;
+export const DEFAULT_MAX_CAS_ATTEMPTS = 64;
 
 const FEED_ENTRY_RE = /^f-([0-9a-f]{64})-r(\d{6})\.json$/;
 const FEED_CHAT_RE = /^chat-([0-9a-f]{64})-r(\d{6})\.json$/;
@@ -92,6 +93,7 @@ export function createFeedDedup({
   cooldownMs = DEFAULT_COOLDOWN_MS,
   burstWindowMs = DEFAULT_BURST_WINDOW_MS,
   burstCapPerWindow = DEFAULT_BURST_CAP_PER_WINDOW,
+  maxCasAttempts = DEFAULT_MAX_CAS_ATTEMPTS,
 } = {}) {
   if (!Number.isFinite(cooldownMs) || !Number.isInteger(cooldownMs) || cooldownMs < 0) {
     throw new TypeError('cooldownMs must be a non-negative integer.');
@@ -104,6 +106,9 @@ export function createFeedDedup({
   }
   if (!Number.isFinite(burstCapPerWindow) || !Number.isInteger(burstCapPerWindow) || burstCapPerWindow < 1) {
     throw new TypeError('burstCapPerWindow must be a positive integer.');
+  }
+  if (!Number.isFinite(maxCasAttempts) || !Number.isInteger(maxCasAttempts) || maxCasAttempts < 1) {
+    throw new TypeError('maxCasAttempts must be a positive integer.');
   }
 
   const resolvedPath = filePath ? path.resolve(filePath) : null;
@@ -202,7 +207,9 @@ export function createFeedDedup({
     const chatHash = chatHashOf(chat);
     if (!storeDir) {
       const memory = memoryChatWindows.get(chatHash);
-      return memory ? { revision: memory.revision, entry: memory.entry } : { revision: 0, entry: null };
+      return memory
+        ? { revision: memory.revision, maxOnDiskRevision: memory.revision, entry: memory.entry }
+        : { revision: 0, maxOnDiskRevision: 0, entry: null };
     }
     const names = dirNames ?? readDirNames();
     const items =
@@ -210,8 +217,11 @@ export function createFeedDedup({
         filterKey: (k) => k === chatHash,
         sortOrder: 'desc',
       }).get(chatHash) ?? [];
+    const maxOnDiskRevision = items.length > 0 ? items[0].revision : 0;
     const entry = parseFirstValidRevision(items, parseChatEnvelope);
-    return entry ? { revision: entry.revision, entry } : { revision: 0, entry: null };
+    return entry
+      ? { revision: entry.revision, maxOnDiskRevision, entry }
+      : { revision: 0, maxOnDiskRevision, entry: null };
   }
 
   function buildChatEnvelope(chatHash, revision, { chatId, window, type = 'chat' }) {
@@ -233,44 +243,55 @@ export function createFeedDedup({
    * burst window. The shared per-chat revision file (`chat-<hash>-rNNNNNN.json`)
    * is published via the same wx + fsync + linkSync CAS protocol; a concurrent
    * winner either already counted this key (we won the race) or holds a full
-   * window (we coalesce). Bounded retries reconcile against the winning revision.
+   * window (we coalesce). Bounded iterative retries reconcile against the
+   * winning revision and leapfrog any corrupt tail file.
    */
-  function reserveChatWindow(chat, canonicalKey, atMs, subjectId, dirNames = null) {
+  function reserveChatWindow(chat, canonicalKey, atMs, subjectId, initialDirNames = null) {
     const chatHash = chatHashOf(chat);
-    const liveWindow = [];
-    const current = highestChatRevision(chat, dirNames);
-    const window = current.entry?.window ?? [];
-    for (const item of window) {
-      if (Date.parse(item.at) > atMs - burstWindowMs) liveWindow.push(item);
-    }
-    if (liveWindow.length >= burstCapPerWindow) {
-      return { allowed: false, reason: 'burst_cap_exceeded', count: liveWindow.length };
-    }
-    const candidate = buildChatEnvelope(chatHash, (current.revision || 0) + 1, {
-      chatId: chat,
-      window: [
-        ...liveWindow,
-        { key: canonicalKey, at: isoNow(atMs), priority: 'normal', subject_id: subjectId ?? null },
-      ],
-    });
-    const published = publishChat(candidate);
-    if (published.ok) {
-      return { allowed: true, revision: published.revision };
-    }
-    // CAS conflict: refresh directory listing and reconcile against the winning revision (bounded).
-    const freshNames = storeDir ? readDirNames() : null;
-    const winner = highestChatRevision(chat, freshNames);
-    const winnerWindow = winner.entry?.window ?? [];
-    const liveWinner = winnerWindow.filter((item) => Date.parse(item.at) > atMs - burstWindowMs);
-    for (const item of liveWinner) {
-      if (item.key === canonicalKey) {
-        return { allowed: true, revision: winner.revision };
+    let current = highestChatRevision(chat, initialDirNames);
+    let lastAttemptedRevision = 0;
+
+    for (let attempt = 0; attempt < maxCasAttempts; attempt += 1) {
+      const liveWindow = [];
+      const window = current.entry?.window ?? [];
+      for (const item of window) {
+        if (Date.parse(item.at) > atMs - burstWindowMs) liveWindow.push(item);
       }
+      if (liveWindow.length >= burstCapPerWindow) {
+        return { allowed: false, reason: 'burst_cap_exceeded', count: liveWindow.length };
+      }
+      const nextRevision = Math.max(current.revision || 0, current.maxOnDiskRevision || 0) + 1;
+      lastAttemptedRevision = nextRevision;
+      const candidate = buildChatEnvelope(chatHash, nextRevision, {
+        chatId: chat,
+        window: [
+          ...liveWindow,
+          { key: canonicalKey, at: isoNow(atMs), priority: 'normal', subject_id: subjectId ?? null },
+        ],
+      });
+      const published = publishChat(candidate);
+      if (published.ok) {
+        return { allowed: true, revision: published.revision };
+      }
+      // CAS conflict: refresh directory listing and reconcile against the winning revision.
+      const freshNames = storeDir ? readDirNames() : null;
+      const winner = highestChatRevision(chat, freshNames);
+      const winnerWindow = winner.entry?.window ?? [];
+      const liveWinner = winnerWindow.filter((item) => Date.parse(item.at) > atMs - burstWindowMs);
+      for (const item of liveWinner) {
+        if (item.key === canonicalKey) {
+          return { allowed: true, revision: winner.revision };
+        }
+      }
+      if (liveWinner.length >= burstCapPerWindow) {
+        return { allowed: false, reason: 'burst_cap_exceeded', count: liveWinner.length };
+      }
+      current = winner;
     }
-    if (liveWinner.length >= burstCapPerWindow) {
-      return { allowed: false, reason: 'burst_cap_exceeded', count: liveWinner.length };
-    }
-    return reserveChatWindow(chat, canonicalKey, atMs, subjectId, freshNames);
+
+    throw new FeedDedupError(
+      `Feed chat CAS conflict limit exceeded after ${maxCasAttempts} attempts (chat ${chatHash}, last attempted revision ${lastAttemptedRevision}).`,
+    );
   }
 
   function publishChat(envelope) {
@@ -339,7 +360,9 @@ export function createFeedDedup({
   function highestRevision(canonicalKey, dirNames = null) {
     if (!storeDir) {
       const memory = memoryWindows.get(canonicalKey);
-      return memory ? { revision: memory.revision, entry: memory.entry } : { revision: 0, entry: null };
+      return memory
+        ? { revision: memory.revision, maxOnDiskRevision: memory.revision, entry: memory.entry }
+        : { revision: 0, maxOnDiskRevision: 0, entry: null };
     }
     const names = dirNames ?? readDirNames();
     const items =
@@ -347,8 +370,11 @@ export function createFeedDedup({
         filterKey: (k) => k === canonicalKey,
         sortOrder: 'desc',
       }).get(canonicalKey) ?? [];
+    const maxOnDiskRevision = items.length > 0 ? items[0].revision : 0;
     const entry = parseFirstValidRevision(items, parseEnvelope);
-    return entry ? { revision: entry.revision, entry } : { revision: 0, entry: null };
+    return entry
+      ? { revision: entry.revision, maxOnDiskRevision, entry }
+      : { revision: 0, maxOnDiskRevision, entry: null };
   }
 
   function buildEnvelope(canonicalKey, revision, { chatId, lastSentAt, window, type = 'entry' }) {
@@ -393,64 +419,78 @@ export function createFeedDedup({
     const canonicalKey = sha256Hex(JSON.stringify([chat, key]));
     const atMs = Date.parse(at ?? clock());
 
-    // 3. Cooldown (read-only reporting; the atomic reservation below is the
-    // authority). Reuse one directory listing across key lookup, chat lookup,
-    // and orphan temp sweep; CAS retries refresh the listing.
-    const dirNames = storeDir ? readDirNames() : null;
-    const current = highestRevision(canonicalKey, dirNames);
-    const live = current.entry?.window?.filter((item) => Date.parse(item.at) > atMs - burstWindowMs) ?? [];
-    const lastSent = live.length ? Math.max(...live.map((item) => Date.parse(item.at))) : null;
+    let dirNames = storeDir ? readDirNames() : null;
+    let reservation = null;
+    let lastAttemptedRevision = 0;
 
-    if (lastSent !== null && atMs - lastSent < cooldownMs) {
-      return {
-        action: 'suppress',
-        reason: 'cooldown_active',
-        suppressed_count: live.length,
-        next_allowed_at: isoNow(lastSent + cooldownMs),
-      };
+    for (let attempt = 0; attempt < maxCasAttempts; attempt += 1) {
+      // 3. Cooldown (read-only reporting; the atomic reservation below is the
+      // authority). Reuse one directory listing across key lookup, chat lookup,
+      // and orphan temp sweep; CAS retries refresh the listing.
+      const current = highestRevision(canonicalKey, dirNames);
+      const live = current.entry?.window?.filter((item) => Date.parse(item.at) > atMs - burstWindowMs) ?? [];
+      const lastSent = live.length ? Math.max(...live.map((item) => Date.parse(item.at))) : null;
+
+      if (lastSent !== null && atMs - lastSent < cooldownMs) {
+        return {
+          action: 'suppress',
+          reason: 'cooldown_active',
+          suppressed_count: live.length,
+          next_allowed_at: isoNow(lastSent + cooldownMs),
+        };
+      }
+
+      // 4-5. BLOCK-4: atomically reserve the chat-wide burst slot at most ONCE
+      // per decide() call BEFORE publishing the key envelope — two concurrent
+      // processes cannot both pass the burst cap with different keys. On a key
+      // CAS conflict, subsequent iterations re-check cooldown first and reuse
+      // the existing chat reservation instead of consuming another burst slot.
+      if (!reservation) {
+        reservation = reserveChatWindow(chat, canonicalKey, atMs, subjectId, dirNames);
+        if (!reservation.allowed) {
+          return {
+            action: 'coalesce',
+            reason: 'burst_cap_exceeded',
+            suppressed_count: Math.max(reservation.count ?? 0, 1),
+            next_allowed_at: isoNow(atMs + cooldownMs),
+          };
+        }
+      }
+
+      const nextRevision = Math.max(current.revision || 0, current.maxOnDiskRevision || 0) + 1;
+      lastAttemptedRevision = nextRevision;
+      const published = publish(
+        nextRevision,
+        buildEnvelope(canonicalKey, nextRevision, {
+          chatId: chat,
+          lastSentAt: isoNow(atMs),
+          window: [...live, { at: isoNow(atMs), priority: 'normal', subject_id: subjectId ?? null }],
+        }),
+      );
+      if (published.ok) {
+        if (storeDir && dirNames) {
+          sweepOrphanTemps(storeDir, dirNames, {
+            prefixes: [TMP_FILE_PREFIX, CHAT_TMP_PREFIX],
+            nowMs: atMs,
+            maxAgeMs: DEFAULT_ORPHAN_TMP_MAX_AGE_MS,
+          });
+        }
+        return {
+          action: 'send',
+          reason: 'within_burst_budget',
+          suppressed_count: 0,
+          next_allowed_at: null,
+        };
+      }
+
+      // CAS conflict on the key envelope: refresh directory listing and
+      // re-evaluate against the winning revision on the next iteration.
+      dirNames = storeDir ? readDirNames() : null;
     }
 
-    // 4-5. BLOCK-4: atomically reserve the chat-wide burst slot BEFORE
-    // publishing the key envelope — two concurrent processes cannot both
-    // pass the burst cap with different keys. A non-allowed reservation
-    // (full chat window, or our key already reserved by a racing winner)
-    // coalesces; an allowed reservation then publishes the key envelope.
-    const reservation = reserveChatWindow(chat, canonicalKey, atMs, subjectId, dirNames);
-    if (!reservation.allowed) {
-      return {
-        action: 'coalesce',
-        reason: 'burst_cap_exceeded',
-        suppressed_count: Math.max(reservation.count ?? 0, 1),
-        next_allowed_at: isoNow(atMs + cooldownMs),
-      };
-    }
-    const published = publish(
-      (current.revision || 0) + 1,
-      buildEnvelope(canonicalKey, (current.revision || 0) + 1, {
-        chatId: chat,
-        lastSentAt: isoNow(atMs),
-        window: [...live, { at: isoNow(atMs), priority: 'normal', subject_id: subjectId ?? null }],
-      }),
+    throw new FeedDedupError(
+      `Feed dedup key CAS conflict limit exceeded after ${maxCasAttempts} attempts (key ${canonicalKey}, last attempted revision ${lastAttemptedRevision}).`,
     );
-    if (!published.ok) {
-      // CAS conflict on the key envelope: the winner published first —
-      // re-evaluate deterministically against the new state (its
-      // last_sent_at now enforces our cooldown, so this terminates).
-      return decide({ chatId, dedupKey, priority, urgency, subjectId, eventType, at });
-    }
-    if (storeDir && dirNames) {
-      sweepOrphanTemps(storeDir, dirNames, {
-        prefixes: [TMP_FILE_PREFIX, CHAT_TMP_PREFIX],
-        nowMs: atMs,
-        maxAgeMs: DEFAULT_ORPHAN_TMP_MAX_AGE_MS,
-      });
-    }
-    return {
-      action: 'send',
-      reason: 'within_burst_budget',
-      suppressed_count: 0,
-      next_allowed_at: null,
-    };
   }
 
   /**
@@ -468,32 +508,34 @@ export function createFeedDedup({
       maxAgeMs: DEFAULT_ORPHAN_TMP_MAX_AGE_MS,
     });
     let compacted = 0;
-    for (const [key, items] of groupRevisionFiles(names, FEED_ENTRY_RE).entries()) {
+    for (const [key, items] of groupRevisionFiles(names, FEED_ENTRY_RE, { sortOrder: 'desc' }).entries()) {
       if (items.length < FEED_COMPACT_AFTER_REVISIONS) continue;
-      const highest = items[items.length - 1];
-      const entry = parseRevisionItems([highest], parseEnvelope)[0];
+      const maxOnDiskRevision = items[0].revision;
+      const entry = parseFirstValidRevision(items, parseEnvelope);
       if (!entry) continue;
-      if (entry.type === 'snapshot') continue;
-      // Snapshot FIRST (linkSync CAS), then unlink the old revisions.
-      const snapshot = buildEnvelope(key, highest.revision + 1, {
+      if (entry.type === 'snapshot' && entry.revision === maxOnDiskRevision) continue;
+      const nextRevision = Math.max(entry.revision, maxOnDiskRevision) + 1;
+      // Snapshot FIRST (linkSync CAS), then unlink all older and corrupt revisions.
+      const snapshot = buildEnvelope(key, nextRevision, {
         chatId: entry.chat_id,
         lastSentAt: entry.last_sent_at,
         window: entry.window ?? [],
         type: 'snapshot',
       });
-      const published = publish(highest.revision + 1, snapshot);
+      const published = publish(nextRevision, snapshot);
       if (!published.ok) continue;
       for (const item of items) unlinkBestEffort(path.join(storeDir, item.name));
       compacted += 1;
     }
-    for (const [chatHash, items] of groupRevisionFiles(names, FEED_CHAT_RE).entries()) {
+    for (const [chatHash, items] of groupRevisionFiles(names, FEED_CHAT_RE, { sortOrder: 'desc' }).entries()) {
       if (items.length < FEED_COMPACT_AFTER_REVISIONS) continue;
-      const highest = items[items.length - 1];
-      const entry = parseRevisionItems([highest], parseChatEnvelope)[0];
+      const maxOnDiskRevision = items[0].revision;
+      const entry = parseFirstValidRevision(items, parseChatEnvelope);
       if (!entry) continue;
-      if (entry.type === 'chat_snapshot') continue;
-      // Snapshot FIRST (linkSync CAS), then unlink the old revisions.
-      const snapshot = buildChatEnvelope(chatHash, highest.revision + 1, {
+      if (entry.type === 'chat_snapshot' && entry.revision === maxOnDiskRevision) continue;
+      const nextRevision = Math.max(entry.revision, maxOnDiskRevision) + 1;
+      // Snapshot FIRST (linkSync CAS), then unlink all older and corrupt revisions.
+      const snapshot = buildChatEnvelope(chatHash, nextRevision, {
         chatId: entry.chat_id,
         window: entry.window ?? [],
         type: 'chat_snapshot',

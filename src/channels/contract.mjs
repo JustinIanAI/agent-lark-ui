@@ -8,7 +8,7 @@
 
 import { isPlainObject } from '../internal/utils.mjs';
 
-export const CHANNEL_INTERFACE_VERSION = '1.0';
+export const CHANNEL_INTERFACE_VERSION = '1.1';
 
 export const CHANNEL_SLOTS = Object.freeze({
   feishu: Object.freeze({
@@ -30,14 +30,17 @@ export const CHANNEL_SLOTS = Object.freeze({
 
 export const CHANNEL_REQUIRED_METHODS = Object.freeze([
   'sendCard',
+  'sendDecisionCard',
   'patchCard',
   'reply',
   'addReaction',
   'removeReaction',
   'completeReaction',
+  'validateChatId',
+  'validateApproverId',
 ]);
 
-export const CHANNEL_OPTIONAL_METHODS = Object.freeze(['sendDecisionCard', 'recallMessage']);
+export const CHANNEL_OPTIONAL_METHODS = Object.freeze(['recallMessage']);
 
 export const CHANNEL_REQUIRED_FEATURES = Object.freeze([
   'send_card',

@@ -630,6 +630,29 @@ test('REQ-W35-015/017: MCP descriptions, live readback success and orphan failur
   // Orphan readback failure preserves delivery: 'orphan' and nested error.reason alongside top-level code/message.
   const readbackChannel = {
     id: 'feishu',
+    capabilities: {
+      channel: 'feishu',
+      display_name: 'Feishu/Lark',
+      interface_version: '1.1',
+      card_schema: '2.0',
+      protocols: ['agent_hitl_v1'],
+      features: {
+        send_card: true,
+        patch_card: true,
+        reply: true,
+        reactions: true,
+        decision_cards: true,
+        images: true,
+        tables: true,
+        forms: true,
+      },
+    },
+    validateChatId(value) {
+      return typeof value === 'string' && /^oc_[A-Za-z0-9_-]{3,}$/.test(value);
+    },
+    validateApproverId(value) {
+      return typeof value === 'string' && /^ou_[A-Za-z0-9_-]{6,64}$/.test(value);
+    },
     async sendDecisionCard({ request: outbound, chatId }) {
       return {
         ok: false,

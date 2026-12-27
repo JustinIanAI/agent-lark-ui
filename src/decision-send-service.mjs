@@ -34,9 +34,10 @@ export const LAYOUT_HINTS = Object.freeze(['compact', 'executive', 'detailed']);
  * Returns `{ ok: true, value: string[] | null }` or `{ ok: false, reason, why, entry? }`.
  *
  * @param {unknown} rawAllowedApprovers
+ * @param {{ validateApproverId?: ((value: string) => boolean) | undefined }} [options]
  * @returns {{ ok: boolean, value?: string[] | null, reason?: string, why?: string, entry?: string }}
  */
-export function validateAllowedApproversList(rawAllowedApprovers) {
+export function validateAllowedApproversList(rawAllowedApprovers, options = {}) {
   if (rawAllowedApprovers === undefined || rawAllowedApprovers === null) {
     return { ok: true, value: null };
   }
@@ -61,17 +62,26 @@ export function validateAllowedApproversList(rawAllowedApprovers) {
       why: `supports at most ${MAX_ALLOWED_APPROVERS} open_ids`,
     };
   }
+  const hasCustomValidator = typeof options?.validateApproverId === 'function';
   const normalized = [];
   for (const entry of rawAllowedApprovers) {
-    if (typeof entry !== 'string' || entry.trim() === '' || !ALLOWED_APPROVER_RE.test(entry.trim())) {
+    const trimmed = typeof entry === 'string' ? entry.trim() : '';
+    const isValid =
+      typeof entry === 'string' &&
+      trimmed !== '' &&
+      !CONTROL_CHAR_RE.test(trimmed) &&
+      (hasCustomValidator ? options.validateApproverId(trimmed) === true : ALLOWED_APPROVER_RE.test(trimmed));
+    if (!isValid) {
       return {
         ok: false,
         reason: 'invalid_entry',
-        why: 'entries must match ^ou_[A-Za-z0-9_-]{6,64}$',
-        ...(typeof entry === 'string' ? { entry: entry.trim() } : {}),
+        why: hasCustomValidator
+          ? 'entries must be valid approver ids for the active channel'
+          : 'entries must match ^ou_[A-Za-z0-9_-]{6,64}$',
+        ...(typeof entry === 'string' ? { entry: trimmed } : {}),
       };
     }
-    normalized.push(entry.trim());
+    normalized.push(trimmed);
   }
   return { ok: true, value: [...new Set(normalized)] };
 }
@@ -390,7 +400,29 @@ export async function executeLiveDecisionSend({
   skipReaction = false,
   sanitizeReaction,
 }) {
-  // Stage 1: deliver via channel adapter
+  // Stage 1: guard decision_cards capability and deliver via channel adapter
+  const decisionCardsDisabled =
+    channel?.capabilities !== undefined && channel?.capabilities?.features?.decision_cards !== true;
+  if (decisionCardsDisabled || typeof channel?.sendDecisionCard !== 'function') {
+    const channelId = typeof channel?.id === 'string' && channel.id.trim() !== '' ? channel.id.trim() : 'unknown';
+    const ack = ackMessageId !== undefined ? { ok: false, skipped: true, reason: 'send_failed' } : undefined;
+    return {
+      ok: false,
+      suppressed: false,
+      feedWarning: null,
+      result: {
+        ok: false,
+        request_id: request?.request_id,
+        error: {
+          code: 'CHANNEL_UNSUPPORTED_FEATURE',
+          message: `Channel "${channelId}" does not support decision cards (capabilities.features.decision_cards is not enabled).`,
+        },
+      },
+      warnings: [],
+      ...(ack !== undefined ? { ack } : {}),
+    };
+  }
+
   const result = await channel.sendDecisionCard({
     request,
     chatId,

@@ -22,4 +22,5 @@ export {
   updateDecisionExecution,
   getDecisionStatus,
   sendDecisionRequest,
+  createDecisionCardSender,
 } from './decision-delivery.mjs';

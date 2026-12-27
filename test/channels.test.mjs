@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import {
   CHANNEL_INTERFACE_VERSION,
@@ -13,6 +16,9 @@ import {
   defineChannelAdapter,
   listChannelSlots,
 } from '../src/channels/index.mjs';
+import { createDecisionCardSender } from '../src/decision-delivery.mjs';
+import { validateDecisionRequest } from '../src/hitl-protocol.mjs';
+import { HitlRequestStore } from '../src/hitl-store.mjs';
 
 function makeDefinition(id = 'demo') {
   return {
@@ -35,11 +41,18 @@ function makeDefinition(id = 'demo') {
       },
     },
     async sendCard() {},
+    async sendDecisionCard() {},
     async patchCard() {},
     async reply() {},
     async addReaction() {},
     async removeReaction() {},
     async completeReaction() {},
+    validateChatId(value) {
+      return typeof value === 'string' && value.length > 0;
+    },
+    validateApproverId(value) {
+      return typeof value === 'string' && value.length > 0;
+    },
   };
 }
 
@@ -94,16 +107,19 @@ function makeFakeFeishuClient() {
 }
 
 test('channel contract validates capabilities, freezes descriptors and reserves future slots', () => {
-  assert.equal(CHANNEL_INTERFACE_VERSION, '1.0');
+  assert.equal(CHANNEL_INTERFACE_VERSION, '1.1');
   assert.deepEqual(CHANNEL_REQUIRED_METHODS, [
     'sendCard',
+    'sendDecisionCard',
     'patchCard',
     'reply',
     'addReaction',
     'removeReaction',
     'completeReaction',
+    'validateChatId',
+    'validateApproverId',
   ]);
-  assert.deepEqual(CHANNEL_OPTIONAL_METHODS, ['sendDecisionCard', 'recallMessage']);
+  assert.deepEqual(CHANNEL_OPTIONAL_METHODS, ['recallMessage']);
   assert.equal(Object.isFrozen(CHANNEL_SLOTS), true);
   assert.equal(CHANNEL_SLOTS.feishu.implemented, true);
   assert.equal(CHANNEL_SLOTS.wecom.implemented, false);
@@ -128,6 +144,13 @@ test('channel contract validates capabilities, freezes descriptors and reserves 
     () => defineChannelAdapter({ ...makeDefinition(), compile: undefined, sendCard: undefined }),
     ChannelAdapterError,
   );
+  for (const requiredMethod of ['sendDecisionCard', 'validateChatId', 'validateApproverId']) {
+    assert.throws(
+      () => defineChannelAdapter({ ...makeDefinition(), [requiredMethod]: undefined }),
+      ChannelAdapterError,
+      `missing ${requiredMethod} must throw ChannelAdapterError`,
+    );
+  }
   assert.throws(
     () =>
       defineChannelAdapter({
@@ -182,8 +205,12 @@ test('createFeishuChannel wraps send, patch, reply and reaction capabilities', a
   assert.equal(channel.id, 'feishu');
   assert.equal(channel.capabilities.channel, 'feishu');
   assert.equal(channel.capabilities.display_name, 'Feishu/Lark');
-  assert.equal(channel.capabilities.interface_version, '1.0');
+  assert.equal(channel.capabilities.interface_version, '1.1');
   assert.equal(channel.capabilities.card_schema, '2.0');
+  assert.equal(channel.validateChatId('oc_test_chat'), true);
+  assert.equal(channel.validateChatId('wc_room_1'), false);
+  assert.equal(channel.validateApproverId('ou_abcdef1234'), true);
+  assert.equal(channel.validateApproverId('wm_alice_01'), false);
   assert.deepEqual(channel.capabilities.protocols, ['agent_hitl_v1', 'orca_hitl_v1']);
   assert.equal(channel.capabilities.features.send_card, true);
   assert.equal(channel.capabilities.features.patch_card, true);
@@ -333,4 +360,133 @@ test('createFeishuChannel fails closed and scrubs secrets from errors', async ()
       return true;
     },
   );
+});
+
+test('createDecisionCardSender composes sendCard and patchCard for persistence, superseding, and orphan locking', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'decision-sender-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const storePath = path.join(dir, 'hitl-store.json');
+
+  assert.throws(() => createDecisionCardSender({ channel: 'wecom' }), /sendCard/);
+  assert.throws(
+    () => createDecisionCardSender({ channel: 'wecom', sendCard: async () => ({ ok: true, message_id: 'm1' }) }),
+    /patchCard/,
+  );
+
+  const sentCards = [];
+  const patchedCards = [];
+  const sendDecisionCard = createDecisionCardSender({
+    channel: 'wecom',
+    async sendCard({ chatId, card }) {
+      sentCards.push({ chatId, card });
+      return { ok: true, channel: 'wecom', message_id: `wm_msg_${sentCards.length}` };
+    },
+    async patchCard({ messageId, card }) {
+      patchedCards.push({ messageId, card });
+      return { ok: true, channel: 'wecom', message_id: messageId };
+    },
+    validateApproverId: (value) => /^wm_[a-z0-9_]{3,32}$/.test(value),
+  });
+
+  const baseReq = {
+    request_id: 'req_wecom_rev1',
+    source_bot: 'router',
+    kind: 'approval',
+    title: 'WeCom Release Gate',
+    summary: 'Approve v2.0 deployment',
+    subject_id: 'release/v2.0',
+    subject_revision: 'rev1',
+    options: [
+      { id: 'approve', label: 'Approve', style: 'primary' },
+      { id: 'reject', label: 'Reject', style: 'danger' },
+    ],
+  };
+
+  const first = await sendDecisionCard({
+    request: baseReq,
+    chatId: 'wc_room_42',
+    storePath,
+    allowedApprovers: ['wm_alice_01', 'wm_bob_02'],
+    now: () => '2026-12-20T00:00:00.000Z',
+  });
+  assert.equal(first.ok, true, JSON.stringify(first));
+  assert.equal(first.message_id, 'wm_msg_1');
+  assert.equal(sentCards.length, 1);
+  assert.equal(sentCards[0].chatId, 'wc_room_42');
+
+  const store = new HitlRequestStore({ filePath: storePath });
+  const stored = store.get('req_wecom_rev1');
+  assert.equal(stored?.status, 'pending');
+  assert.equal(stored?.chat_id, 'wc_room_42');
+  assert.deepEqual(stored?.request?.allowed_approvers, ['wm_alice_01', 'wm_bob_02']);
+
+  // Superseding revision patches the previous card via patchCard.
+  const second = await sendDecisionCard({
+    request: {
+      ...baseReq,
+      request_id: 'req_wecom_rev2',
+      subject_revision: 'rev2',
+    },
+    chatId: 'wc_room_42',
+    storePath,
+    now: () => '2026-12-20T00:01:00.000Z',
+  });
+  assert.equal(second.ok, true, JSON.stringify(second));
+  assert.deepEqual(second.superseded_request_ids, ['req_wecom_rev1']);
+  assert.deepEqual(second.superseded_patch_errors, []);
+  assert.equal(patchedCards.length, 1);
+  assert.equal(patchedCards[0].messageId, 'wm_msg_1');
+
+  // Store persistence failure locks the orphan card via patchCard.
+  const orphan = await sendDecisionCard({
+    request: {
+      ...baseReq,
+      request_id: 'req_wecom_orphan',
+      subject_revision: 'rev3',
+    },
+    chatId: 'wc_room_42',
+    storePath,
+    storeFactory: {
+      registerAndSupersede() {
+        throw new Error('disk full');
+      },
+    },
+    now: () => '2026-12-20T00:02:00.000Z',
+  });
+  assert.equal(orphan.ok, false);
+  assert.equal(orphan.persisted, false);
+  assert.equal(orphan.delivery, 'orphan');
+  assert.equal(orphan.orphan_card_patched, true);
+  assert.equal(orphan.message_id, 'wm_msg_3');
+  assert.equal(patchedCards.length, 2);
+  assert.equal(patchedCards[1].messageId, 'wm_msg_3');
+});
+
+test('validateDecisionRequest accepts custom validateApproverId and defaults to Feishu OPEN_ID_RE', () => {
+  const base = {
+    request_id: 'req_approver_check',
+    source_bot: 'router',
+    kind: 'approval',
+    title: 'Check approvers',
+    summary: 'Verify channel-scoped approver validation',
+    allowed_approvers: ['wm_alice_01', ' wm_bob_02 ', 'wm_alice_01'],
+  };
+
+  // Default validation enforces Feishu open_id format.
+  const defaultRes = validateDecisionRequest(base);
+  assert.equal(defaultRes.ok, false);
+  assert.ok(defaultRes.errors.some((e) => e.path === '$.allowed_approvers[0]' && /Feishu open_id/.test(e.message)));
+
+  // Custom channel validator accepts WeCom IDs and rejects Feishu IDs.
+  const wecomValidator = (value) => /^wm_[a-z0-9_]{3,32}$/.test(value);
+  const customOk = validateDecisionRequest(base, { validateApproverId: wecomValidator });
+  assert.equal(customOk.ok, true);
+  assert.deepEqual(customOk.request.allowed_approvers, ['wm_alice_01', 'wm_bob_02']);
+
+  const customReject = validateDecisionRequest(
+    { ...base, allowed_approvers: ['ou_abcdef1234'] },
+    { validateApproverId: wecomValidator },
+  );
+  assert.equal(customReject.ok, false);
+  assert.ok(customReject.errors.some((e) => e.path === '$.allowed_approvers[0]'));
 });

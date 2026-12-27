@@ -634,10 +634,16 @@ function baseCard({ request, titlePrefix, template, extraElements, notice = unde
  * Live decision card.
  *
  * @param {object} request DecisionRequest (normalized or raw)
- * @param {{notice?: string, intent?: string}} [options] optional banner (e.g. retry hint) and semantic intent
+ * @param {{notice?: string, intent?: string, validateApproverId?: ((value: string) => boolean) | undefined}} [options] optional banner (e.g. retry hint), semantic intent, and channel approver validator
  */
-export function renderDecisionCard(request, { notice = undefined, intent = undefined } = {}) {
-  const normalized = normalizeDecisionRequest(request);
+export function renderDecisionCard(
+  request,
+  { notice = undefined, intent = undefined, validateApproverId = undefined } = {},
+) {
+  const normalized = normalizeDecisionRequest(
+    request,
+    typeof validateApproverId === 'function' ? { validateApproverId } : undefined,
+  );
   const template = intent === undefined ? headerTemplateFor(normalized) : headerTemplateForIntent(intent);
   const card = baseCard({
     request: normalized,
@@ -744,10 +750,13 @@ function infoStamp(info, options = {}) {
  *
  * @param {object} request
  * @param {{reason?: string, superseded_by?: string|null, at?: string, invalidated_at?: string}} [info]
- * @param {{timeZone?: string}} [options]
+ * @param {{timeZone?: string, validateApproverId?: ((value: string) => boolean) | undefined}} [options]
  */
 export function renderInvalidatedDecisionCard(request, info = {}, options = {}) {
-  const normalized = normalizeDecisionRequest(request);
+  const normalized = normalizeDecisionRequest(
+    request,
+    typeof options?.validateApproverId === 'function' ? { validateApproverId: options.validateApproverId } : undefined,
+  );
   const reason =
     typeof info.reason === 'string' && info.reason.trim() !== ''
       ? info.reason.trim()

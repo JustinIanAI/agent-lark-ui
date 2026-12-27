@@ -293,6 +293,7 @@ export {
 } from './templates/resource-coordination.mjs';
 export {
   sendDecisionRequest,
+  createDecisionCardSender,
   updateDecisionLifecycle,
   updateDecisionExecution,
   getDecisionStatus,

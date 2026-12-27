@@ -29,11 +29,18 @@ function makeDefinition(id = 'sparse-check') {
       },
     },
     async sendCard() {},
+    async sendDecisionCard() {},
     async patchCard() {},
     async reply() {},
     async addReaction() {},
     async removeReaction() {},
     async completeReaction() {},
+    validateChatId() {
+      return true;
+    },
+    validateApproverId() {
+      return true;
+    },
   };
 }
 

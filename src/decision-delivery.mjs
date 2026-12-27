@@ -20,7 +20,8 @@ import { REQUEST_ID_RE, validateDecisionRequest } from './hitl-protocol.mjs';
 import { HitlRequestStore } from './hitl-store.mjs';
 import { headerTemplateForIntent } from './im-capability.mjs';
 import { UsageError } from './internal/errors.mjs';
-import { scrubConfiguredSecrets as scrubSecrets } from './secret-scrub.mjs';
+import { isPlainObject } from './internal/utils.mjs';
+import { normalizeSecrets, scrubConfiguredSecrets as scrubSecrets } from './secret-scrub.mjs';
 import { redactSensitiveText } from './security/redact.mjs';
 
 export { UsageError };
@@ -67,8 +68,15 @@ async function patchDecisionCardViaChannel(channel, messageId, card) {
   if (!channel || !messageId || typeof channel.patchCard !== 'function') {
     return { ok: false, error: 'Channel patchCard is unavailable.' };
   }
+  return patchDecisionCardViaFn(channel.patchCard, messageId, card);
+}
+
+async function patchDecisionCardViaFn(patchCard, messageId, card) {
+  if (typeof patchCard !== 'function' || !messageId) {
+    return { ok: false, error: 'Channel patchCard is unavailable.' };
+  }
   try {
-    const response = await channel.patchCard({ messageId, card });
+    const response = await patchCard({ messageId, card });
     if (response && typeof response === 'object' && response.ok === false) {
       return {
         ok: false,
@@ -82,6 +90,13 @@ async function patchDecisionCardViaChannel(channel, messageId, card) {
   } catch (error) {
     return { ok: false, error: error?.message ?? String(error) };
   }
+}
+
+async function patchDecisionCardViaTransport({ patchCard, client, messageId, card }) {
+  if (typeof patchCard === 'function') {
+    return patchDecisionCardViaFn(patchCard, messageId, card);
+  }
+  return patchDecisionCard(client, messageId, card);
 }
 
 function lifecycleCode(reason) {
@@ -718,7 +733,10 @@ export function getDecisionStatus({
 
 /**
  * @param {object} params
- * @param {any} params.client Feishu SDK client
+ * @param {any} [params.client] Feishu SDK client (legacy direct callers)
+ * @param {((options: { chatId: string, card: object }) => Promise<any>) | null} [params.sendCard] Channel sendCard transport
+ * @param {((options: { messageId: string, card: object }) => Promise<any>) | null} [params.patchCard] Channel patchCard transport
+ * @param {((value: string) => boolean) | null} [params.validateApproverId] Optional channel-scoped approver ID validator
  * @param {any} params.request normalized DecisionRequest
  * @param {string} params.chatId
  * @param {string} [params.storePath]
@@ -747,6 +765,9 @@ export function getDecisionStatus({
  */
 export async function sendDecisionRequest({
   client,
+  sendCard = null,
+  patchCard = null,
+  validateApproverId = null,
   request,
   chatId,
   storePath,
@@ -785,10 +806,13 @@ export async function sendDecisionRequest({
   // the request object before card rendering and persistence.
   let outboundRequest = request;
   if (allowedApprovers !== null && allowedApprovers !== undefined) {
-    const validation = validateDecisionRequest({
-      ...request,
-      allowed_approvers: allowedApprovers,
-    });
+    const validation = validateDecisionRequest(
+      {
+        ...request,
+        allowed_approvers: allowedApprovers,
+      },
+      typeof validateApproverId === 'function' ? { validateApproverId } : undefined,
+    );
     if (!validation.ok) {
       return {
         ok: false,
@@ -923,33 +947,79 @@ export async function sendDecisionRequest({
     allowedApprovers:
       allowedApprovers !== null && allowedApprovers !== undefined ? outboundRequest.allowed_approvers : null,
     intent,
+    ...(typeof validateApproverId === 'function' ? { validateApproverId } : {}),
   });
-  const response = await client.im.message.create({
-    params: { receive_id_type: 'chat_id' },
-    data: {
-      receive_id: chatId,
-      msg_type: 'interactive',
-      content: JSON.stringify(card),
-    },
-  });
-  if (!response || (typeof response.code === 'number' && response.code !== 0)) {
-    return {
-      ok: false,
-      error: {
-        code: 'FEISHU_API_ERROR',
-        message: `Feishu API rejected the card: code=${response?.code ?? 'unknown'} msg=${response?.msg ?? 'unknown'}`,
+  let messageId;
+  if (typeof sendCard === 'function') {
+    let response;
+    try {
+      response = await sendCard({ chatId, card });
+    } catch (error) {
+      if (error?.code === 'FEISHU_API_ERROR' || error?.code === 'NO_MESSAGE_ID') {
+        return {
+          ok: false,
+          error: {
+            code: error.code,
+            message: scrubSecrets(error?.message ?? String(error), secrets),
+          },
+        };
+      }
+      throw error;
+    }
+    if (!response || typeof response !== 'object' || response.ok === false) {
+      const code = typeof response?.code === 'string' && response.code !== '' ? response.code : 'CHANNEL_SEND_ERROR';
+      const detail =
+        typeof response?.error === 'string' && response.error !== ''
+          ? response.error
+          : typeof response?.message === 'string' && response.message !== ''
+            ? response.message
+            : 'Channel rejected the card.';
+      return {
+        ok: false,
+        error: {
+          code,
+          message: scrubSecrets(detail, secrets),
+        },
+      };
+    }
+    messageId = response.message_id;
+    if (typeof messageId !== 'string' || messageId === '') {
+      return {
+        ok: false,
+        error: {
+          code: 'NO_MESSAGE_ID',
+          message: 'Channel accepted the request but returned no message_id.',
+        },
+      };
+    }
+  } else {
+    const response = await client.im.message.create({
+      params: { receive_id_type: 'chat_id' },
+      data: {
+        receive_id: chatId,
+        msg_type: 'interactive',
+        content: JSON.stringify(card),
       },
-    };
-  }
-  const messageId = response?.data?.message_id;
-  if (typeof messageId !== 'string' || messageId === '') {
-    return {
-      ok: false,
-      error: {
-        code: 'NO_MESSAGE_ID',
-        message: 'Feishu accepted the request but returned no message_id.',
-      },
-    };
+    });
+    if (!response || (typeof response.code === 'number' && response.code !== 0)) {
+      return {
+        ok: false,
+        error: {
+          code: 'FEISHU_API_ERROR',
+          message: `Feishu API rejected the card: code=${response?.code ?? 'unknown'} msg=${response?.msg ?? 'unknown'}`,
+        },
+      };
+    }
+    messageId = response?.data?.message_id;
+    if (typeof messageId !== 'string' || messageId === '') {
+      return {
+        ok: false,
+        error: {
+          code: 'NO_MESSAGE_ID',
+          message: 'Feishu accepted the request but returned no message_id.',
+        },
+      };
+    }
   }
 
   const openStore = () => {
@@ -964,12 +1034,21 @@ export async function sendDecisionRequest({
     /** @type {{ ok: boolean; error?: string }} */
     let patchOutcome = { ok: false, error: 'Orphan patch failed.' };
     try {
-      const lockedCard = renderInvalidatedDecisionCard(outboundRequest, {
-        reason: '决策状态写入校验失败',
-        superseded_by: null,
-        at: now(),
+      const lockedCard = renderInvalidatedDecisionCard(
+        outboundRequest,
+        {
+          reason: '决策状态写入校验失败',
+          superseded_by: null,
+          at: now(),
+        },
+        typeof validateApproverId === 'function' ? { validateApproverId } : undefined,
+      );
+      patchOutcome = await patchDecisionCardViaTransport({
+        patchCard,
+        client,
+        messageId,
+        card: lockedCard,
       });
-      patchOutcome = await patchDecisionCard(client, messageId, lockedCard);
     } catch (error) {
       patchOutcome = {
         ok: false,
@@ -1098,12 +1177,21 @@ export async function sendDecisionRequest({
           const entry = patchTasks[taskIndex];
           let patchOutcome;
           try {
-            const supersededCard = renderInvalidatedDecisionCard(entry.request, {
-              reason: entry.record.invalidated_reason,
-              superseded_by: entry.record.superseded_by,
-              at: entry.record.invalidated_at,
+            const supersededCard = renderInvalidatedDecisionCard(
+              entry.request,
+              {
+                reason: entry.record.invalidated_reason,
+                superseded_by: entry.record.superseded_by,
+                at: entry.record.invalidated_at,
+              },
+              typeof validateApproverId === 'function' ? { validateApproverId } : undefined,
+            );
+            patchOutcome = await patchDecisionCardViaTransport({
+              patchCard,
+              client,
+              messageId: entry.message_id,
+              card: supersededCard,
             });
-            patchOutcome = await patchDecisionCard(client, entry.message_id, supersededCard);
           } catch (error) {
             patchOutcome = {
               ok: false,
@@ -1161,4 +1249,182 @@ export async function sendDecisionRequest({
     }
   }
   return result;
+}
+
+const DECISION_CARD_SENDER_OPTIONS = Object.freeze([
+  'request',
+  'chatId',
+  'storePath',
+  'card',
+  'now',
+  'allowedApprovers',
+  'feedDedup',
+  'feedChatId',
+  'feedDedupKey',
+  'feedPriority',
+  'feedUrgency',
+  'feedSubjectId',
+  'feedEventType',
+  'intent',
+  'auditStore',
+  'env',
+  'envFile',
+  'packageRoot',
+  'cwd',
+  'existsSync',
+  'readFileSync',
+  'readbackStore',
+  'storeFactory',
+  'supersededPatchConcurrency',
+  'secrets',
+]);
+
+/**
+ * Compose a reusable `sendDecisionCard` channel adapter method over a
+ * channel's `sendCard` and `patchCard` transport functions.
+ *
+ * Keeps store persistence, post-write readback verification, orphan card
+ * locking, superseding patches, and feed dedup in the protocol delivery layer
+ * so IM adapters only supply transport and ID validation.
+ *
+ * @param {object} [params]
+ * @param {string | { id?: string, sendCard?: Function, patchCard?: Function, validateApproverId?: Function }} [params.channel]
+ * @param {((options: { chatId: string, card: object }) => Promise<any>) | undefined} [params.sendCard]
+ * @param {((options: { messageId: string, card: object }) => Promise<any>) | undefined} [params.patchCard]
+ * @param {((value: string) => boolean) | undefined} [params.validateApproverId]
+ * @param {string | string[]} [params.secrets]
+ * @returns {(options: Record<string, any>) => Promise<any>}
+ */
+export function createDecisionCardSender({
+  channel = undefined,
+  sendCard = undefined,
+  patchCard = undefined,
+  validateApproverId = undefined,
+  secrets = [],
+} = {}) {
+  const channelObj = channel && typeof channel === 'object' ? channel : null;
+  const channelLabel =
+    typeof channel === 'string' && channel.trim() !== ''
+      ? channel.trim()
+      : typeof channelObj?.id === 'string' && channelObj.id.trim() !== ''
+        ? channelObj.id.trim()
+        : 'channel';
+  const resolvedSendCard =
+    typeof sendCard === 'function'
+      ? sendCard
+      : typeof channelObj?.sendCard === 'function'
+        ? /** @type {(options: { chatId: string, card: object }) => Promise<any>} */ (
+            channelObj.sendCard.bind(channelObj)
+          )
+        : null;
+  const resolvedPatchCard =
+    typeof patchCard === 'function'
+      ? patchCard
+      : typeof channelObj?.patchCard === 'function'
+        ? /** @type {(options: { messageId: string, card: object }) => Promise<any>} */ (
+            channelObj.patchCard.bind(channelObj)
+          )
+        : null;
+  const resolvedValidateApproverId =
+    typeof validateApproverId === 'function'
+      ? validateApproverId
+      : typeof channelObj?.validateApproverId === 'function'
+        ? /** @type {(value: string) => boolean} */ (channelObj.validateApproverId.bind(channelObj))
+        : null;
+
+  if (typeof resolvedSendCard !== 'function') {
+    throw new UsageError(`${channelLabel} createDecisionCardSender requires a sendCard() function.`);
+  }
+  if (typeof resolvedPatchCard !== 'function') {
+    throw new UsageError(`${channelLabel} createDecisionCardSender requires a patchCard() function.`);
+  }
+
+  const baseSecrets = normalizeSecrets(Array.isArray(secrets) ? secrets : [secrets]);
+
+  return async function sendDecisionCard(options) {
+    if (!isPlainObject(options, { allowNullPrototype: true })) {
+      throw new UsageError(`${channelLabel} sendDecisionCard options must be a plain object.`);
+    }
+    for (const key of Object.keys(options)) {
+      if (!DECISION_CARD_SENDER_OPTIONS.includes(key)) {
+        throw new UsageError(`${channelLabel} sendDecisionCard received unknown option "${key}".`);
+      }
+    }
+    const {
+      request,
+      chatId,
+      storePath,
+      card,
+      now,
+      allowedApprovers,
+      feedDedup,
+      feedChatId,
+      feedDedupKey,
+      feedPriority,
+      feedUrgency,
+      feedSubjectId,
+      feedEventType,
+      intent,
+      auditStore,
+      env,
+      envFile,
+      packageRoot,
+      cwd,
+      existsSync,
+      readFileSync,
+      readbackStore,
+      storeFactory,
+      supersededPatchConcurrency,
+      secrets: callSecrets,
+    } = options;
+
+    if (!isPlainObject(request, { allowNullPrototype: true })) {
+      throw new UsageError(`${channelLabel} sendDecisionCard request must be a plain object.`);
+    }
+    if (typeof chatId !== 'string' || chatId.trim() === '') {
+      throw new UsageError(`${channelLabel} sendDecisionCard chatId must be a non-empty string.`);
+    }
+    if (storePath !== undefined && (typeof storePath !== 'string' || storePath.trim() === '')) {
+      throw new UsageError(`${channelLabel} sendDecisionCard storePath must be a non-empty string.`);
+    }
+    if (card !== null && card !== undefined && !isPlainObject(card, { allowNullPrototype: true })) {
+      throw new UsageError(`${channelLabel} sendDecisionCard card must be a plain object.`);
+    }
+
+    const mergedSecrets =
+      callSecrets !== undefined
+        ? normalizeSecrets([...baseSecrets, ...(Array.isArray(callSecrets) ? callSecrets : [callSecrets])])
+        : baseSecrets;
+
+    return sendDecisionRequest({
+      sendCard: resolvedSendCard,
+      patchCard: resolvedPatchCard,
+      validateApproverId: resolvedValidateApproverId,
+      request,
+      chatId,
+      ...(storePath !== undefined ? { storePath } : {}),
+      card: card ?? null,
+      ...(typeof now === 'function' ? { now } : {}),
+      ...(allowedApprovers !== undefined ? { allowedApprovers } : {}),
+      ...(feedDedup !== undefined ? { feedDedup } : {}),
+      ...(feedChatId !== undefined ? { feedChatId } : {}),
+      ...(feedDedupKey !== undefined ? { feedDedupKey } : {}),
+      ...(feedPriority !== undefined ? { feedPriority } : {}),
+      ...(feedUrgency !== undefined ? { feedUrgency } : {}),
+      ...(feedSubjectId !== undefined ? { feedSubjectId } : {}),
+      ...(feedEventType !== undefined ? { feedEventType } : {}),
+      ...(intent !== undefined ? { intent } : {}),
+      ...(auditStore !== undefined ? { auditStore } : {}),
+      ...(env !== undefined ? { env } : {}),
+      ...(envFile !== undefined ? { envFile } : {}),
+      ...(packageRoot !== undefined ? { packageRoot } : {}),
+      ...(cwd !== undefined ? { cwd } : {}),
+      ...(existsSync !== undefined ? { existsSync } : {}),
+      ...(readFileSync !== undefined ? { readFileSync } : {}),
+      ...(readbackStore !== undefined ? { readbackStore } : {}),
+      ...(storeFactory !== undefined ? { storeFactory } : {}),
+      ...(supersededPatchConcurrency !== undefined ? { supersededPatchConcurrency } : {}),
+      secrets: mergedSecrets,
+    });
+  };
 }

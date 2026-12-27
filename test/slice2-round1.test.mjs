@@ -67,11 +67,18 @@ function makeDemoDefinition(id = 'demo') {
       },
     },
     async sendCard() {},
+    async sendDecisionCard() {},
     async patchCard() {},
     async reply() {},
     async addReaction() {},
     async removeReaction() {},
     async completeReaction() {},
+    validateChatId() {
+      return true;
+    },
+    validateApproverId() {
+      return true;
+    },
   };
 }
 
@@ -221,6 +228,8 @@ test('P2-3 channel registry and Feishu capabilities are deeply frozen with insul
     'addReaction',
     'removeReaction',
     'completeReaction',
+    'validateChatId',
+    'validateApproverId',
   ]) {
     assert.equal(Object.isFrozen(channel[method]), true, method);
     assert.throws(() => {
@@ -277,11 +286,14 @@ test('P2-3 channel registry and Feishu capabilities are deeply frozen with insul
     id: 'demo',
     capabilities: attackerCapabilities,
     sendCard: mutableMethod,
+    sendDecisionCard: async () => {},
     patchCard: async () => {},
     reply: async () => {},
     addReaction: async () => {},
     removeReaction: async () => {},
     completeReaction: async () => {},
+    validateChatId: () => true,
+    validateApproverId: () => true,
   };
   Object.freeze(attacker);
 

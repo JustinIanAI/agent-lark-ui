@@ -980,3 +980,120 @@ test('createOutboxDeliverer never reports success when lease commit fails after 
   assert.equal(rollbacks[0].lease_id, 'lease-commit-2');
   assert.equal(patches, 0);
 });
+
+test('createOutboxDeliverer returns webhookDeliveredAt on post-2xx retryable commit deferrals and skips forwardWebhook on checkpointed retry', async (t) => {
+  const { HitlRequestStore } = await import('../src/hitl-store.mjs');
+  const dir = tmpDir(t);
+  let clockMs = NOW_MS;
+  const hitlStore = new HitlRequestStore({
+    filePath: path.join(dir, 'hitl.json'),
+    now: () => new Date(clockMs).toISOString(),
+    processingLeaseMs: 5_000,
+  });
+  hitlStore.register(
+    {
+      request_id: 'req_checkpoint_rt_1',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Deploy v3',
+      summary: 'Confirm deploy',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_checkpoint_rt_1', chat_id: 'oc_1', created_at: NOW_ISO },
+  );
+
+  let webhookPosts = 0;
+  const patches = [];
+  const deliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => {
+      webhookPosts += 1;
+      // Simulate slow webhook that exceeds HITL processing lease and gets reclaimed before commitResolved.
+      clockMs += 10_000;
+      hitlStore.reclaimStaleProcessing(new Date(clockMs));
+      return { ok: true, status: 200, text: async () => '{}' };
+    },
+    hitlStore,
+    patchCard: async ({ messageId, card }) => {
+      patches.push({ messageId, card });
+    },
+  });
+
+  const baseEntry = {
+    kind: 'webhook',
+    identity: { request_id: 'req_checkpoint_rt_1' },
+    payload: {
+      event_type: 'card.action.trigger',
+      protocol: 'agent_hitl_v1',
+      request_id: 'req_checkpoint_rt_1',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      input_text: '',
+      operator_open_id: 'ou_tester',
+      event_id: 'evt_checkpoint_rt_1',
+      triggered_at: NOW_ISO,
+    },
+  };
+
+  // Cycle 1: slow webhook gets HTTP 200, commitResolved fails with not_processing -> deferred with webhookDeliveredAt.
+  const first = await deliver(baseEntry);
+  assert.equal(first.ok, false);
+  assert.equal(first.deferred, true);
+  assert.equal(typeof first.webhookDeliveredAt, 'string');
+  assert.ok(first.webhookDeliveredAt.length > 0);
+  assert.equal(webhookPosts, 1);
+  assert.equal(patches.length, 0);
+  assert.equal(hitlStore.get('req_checkpoint_rt_1').status, 'pending');
+
+  // Cycle 2: entry now carries webhook_delivered_at -> skips forwardWebhook, commits hitlStore, and locks card.
+  const second = await deliver({
+    ...baseEntry,
+    webhook_delivered_at: first.webhookDeliveredAt,
+  });
+  assert.equal(second.ok, true);
+  assert.equal(webhookPosts, 1, 'checkpointed retry must not re-POST webhook');
+  assert.equal(hitlStore.get('req_checkpoint_rt_1').status, 'resolved');
+  assert.equal(patches.length, 1);
+  assert.equal(patches[0].messageId, 'om_checkpoint_rt_1');
+});
+
+test('createOutboxDeliverer omits webhookDeliveredAt on pre-delivery deferrals (already_processing, conflict, revision_conflict)', async () => {
+  const entry = {
+    kind: 'webhook',
+    identity: { request_id: 'req_pre_defer_rt' },
+    payload: {
+      event_type: 'card.action.trigger',
+      protocol: 'agent_hitl_v1',
+      request_id: 'req_pre_defer_rt',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      operator_open_id: 'ou_tester',
+      event_id: 'evt_pre_defer_rt',
+      triggered_at: NOW_ISO,
+    },
+  };
+
+  for (const reason of ['already_processing', 'conflict', 'revision_conflict']) {
+    let webhookPosts = 0;
+    const deliver = createOutboxDeliverer({
+      webhookUrl: 'https://agent.example.com/hook',
+      fetchImpl: async () => {
+        webhookPosts += 1;
+        return { ok: true, status: 200, text: async () => '{}' };
+      },
+      hitlStore: {
+        beginProcessing: () => ({ ok: false, reason, record: { status: 'processing' } }),
+        commitResolved: () => ({ ok: true }),
+        rollbackPending: () => ({ ok: true }),
+      },
+    });
+    const res = await deliver(entry);
+    assert.equal(res.ok, false);
+    assert.equal(res.deferred, true);
+    assert.equal(res.webhookDeliveredAt, undefined, `${reason} must not set webhookDeliveredAt`);
+    assert.equal(webhookPosts, 0);
+  }
+});

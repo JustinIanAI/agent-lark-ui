@@ -161,7 +161,8 @@ export function createOutboxDeliverer({
     }
 
     if (entry.kind === 'webhook') {
-      if (!resolvedWebhookUrl) {
+      const existingWebhookDeliveredAt = nonEmptyString(entry.webhook_delivered_at) || null;
+      if (!existingWebhookDeliveredAt && !resolvedWebhookUrl) {
         return { ok: false, error: 'no webhook endpoint configured (AGENT_WEBHOOK_URL)' };
       }
       const payload = entry.payload ?? {};
@@ -291,28 +292,40 @@ export function createOutboxDeliverer({
 
       const idempotencyKey = requestId ? `hitl:${requestId}` : undefined;
       try {
-        /** @type {any} */
-        const result = await forwardWebhook({
-          url: resolvedWebhookUrl,
-          payload,
-          format: resolvedWebhookFormat,
-          timeoutMs: resolvedTimeoutMs,
-          ...(resolvedMaxRetries !== undefined ? { maxRetries: resolvedMaxRetries } : {}),
-          idempotencyKey,
-          ...(fetchImpl !== undefined ? { fetchImpl } : {}),
-          ...(logger ? { logger } : {}),
-        });
-        const ok =
-          result &&
-          typeof result === 'object' &&
-          (result.ok === true || (Number.isInteger(result.status) && result.status >= 200 && result.status < 300));
-        if (!ok) {
-          const deliveryError = result?.error ?? `webhook returned status ${result?.status ?? 'unknown'}`;
-          releaseLease(deliveryError);
-          return {
-            ok: false,
-            error: deliveryError,
-          };
+        let webhookDeliveredAt = existingWebhookDeliveredAt;
+        if (!webhookDeliveredAt) {
+          /** @type {any} */
+          const result = await forwardWebhook({
+            url: resolvedWebhookUrl,
+            payload,
+            format: resolvedWebhookFormat,
+            timeoutMs: resolvedTimeoutMs,
+            ...(resolvedMaxRetries !== undefined ? { maxRetries: resolvedMaxRetries } : {}),
+            idempotencyKey,
+            ...(fetchImpl !== undefined ? { fetchImpl } : {}),
+            ...(logger ? { logger } : {}),
+          });
+          const ok =
+            result &&
+            typeof result === 'object' &&
+            (result.ok === true || (Number.isInteger(result.status) && result.status >= 200 && result.status < 300));
+          if (!ok) {
+            const deliveryError = result?.error ?? `webhook returned status ${result?.status ?? 'unknown'}`;
+            releaseLease(deliveryError);
+            return {
+              ok: false,
+              error: deliveryError,
+            };
+          }
+          webhookDeliveredAt = new Date().toISOString();
+        } else {
+          logger?.info?.(
+            'Skipping duplicate webhook POST for already-delivered outbox entry; reconciling HITL store directly',
+            {
+              request_id: requestId,
+              webhook_delivered_at: webhookDeliveredAt,
+            },
+          );
         }
 
         // Reconcile HitlRequestStore using the held lease_id and lock the card
@@ -370,7 +383,12 @@ export function createOutboxDeliverer({
             });
             releaseLease(`decision commit not applied: ${reason}`);
             if (RETRYABLE_HITL_COMMIT_REASONS.has(reason)) {
-              return { ok: false, deferred: true, error: `decision commit not applied (${reason})` };
+              return {
+                ok: false,
+                deferred: true,
+                webhookDeliveredAt,
+                error: `decision commit not applied (${reason})`,
+              };
             }
             return { ok: false, error: `decision commit not applied (${reason})` };
           }
@@ -479,6 +497,7 @@ export function createOutboxDeliverer({
  *   setIntervalImpl?: typeof setInterval,
  *   clearIntervalImpl?: typeof clearInterval,
  *   maxAttempts?: number,
+ *   maxDefers?: number,
  *   baseBackoffMs?: number,
  *   maxBackoffMs?: number,
  *   leaseMs?: number,
@@ -500,6 +519,7 @@ export function createOutboxScheduler({
   setIntervalImpl = setInterval,
   clearIntervalImpl = clearInterval,
   maxAttempts,
+  maxDefers,
   baseBackoffMs,
   maxBackoffMs,
   leaseMs,
@@ -517,6 +537,7 @@ export function createOutboxScheduler({
       deliver,
       now,
       ...(maxAttempts !== undefined ? { maxAttempts } : {}),
+      ...(maxDefers !== undefined ? { maxDefers } : {}),
       ...(baseBackoffMs !== undefined ? { baseBackoffMs } : {}),
       ...(maxBackoffMs !== undefined ? { maxBackoffMs } : {}),
       ...(leaseMs !== undefined ? { leaseMs } : {}),

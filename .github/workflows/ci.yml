@@ -77,9 +77,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: release-gate-report-node-${{ matrix.node-version }}
+          name: release-gate-report-node-${{ matrix.node-version }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-gate-report-node-${{ matrix.node-version }}.json
           if-no-files-found: ignore
+          retention-days: 30
 
   release-gate:
     name: Offline release gate

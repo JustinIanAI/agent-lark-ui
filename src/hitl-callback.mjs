@@ -28,11 +28,10 @@ import {
   renderResolvedDecisionCard,
 } from './hitl-card.mjs';
 import { DEFAULT_PROCESSING_LEASE_MS, HitlStoreError, redactSensitiveText } from './hitl-store.mjs';
+import { isValidFeishuOpenId } from './internal/identifiers.mjs';
 import { sanitizeError } from './error-redact.mjs';
 
 const MAX_INPUT_CHARS = 2000;
-// BLOCK-2 (Codex R1): card-level allowlist entry shape — same as REQ-RA-008.
-const OPEN_ID_ALLOWLIST_RE = /^ou_[A-Za-z0-9_-]{6,64}$/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
@@ -249,7 +248,7 @@ export function createCardActionHandler({
         return false;
       }
     }
-    return OPEN_ID_ALLOWLIST_RE.test(entry);
+    return isValidFeishuOpenId(entry);
   };
   const effectiveLocalHitl = localHitl === undefined ? config?.localHitl === true : localHitl === true;
   const callbackSecrets = [config?.webhookUrl, config?.appSecret].filter(

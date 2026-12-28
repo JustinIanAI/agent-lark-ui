@@ -40,6 +40,7 @@ import {
   writeFileAtomicAsync,
 } from './internal/cas-fs.mjs';
 import { DEFAULT_OUTBOX_TOMBSTONE_RETENTION_MS } from './internal/defaults.mjs';
+import { isValidSafeId } from './internal/identifiers.mjs';
 import { sha256Hex } from './internal/utils.mjs';
 import { defaultScrubber } from './secret-scrub.mjs';
 
@@ -122,10 +123,10 @@ function validateIdentity(kind, identity) {
   if (kind === 'webhook') {
     const requestId = String(identity.request_id ?? '');
     const executionId = identity.execution_id ?? null;
-    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(requestId)) {
+    if (!isValidSafeId(requestId)) {
       throw new OutboxStoreError('webhook request_id must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric.');
     }
-    if (executionId !== null && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(String(executionId))) {
+    if (executionId !== null && !isValidSafeId(String(executionId))) {
       throw new OutboxStoreError(
         'webhook execution_id must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric or null.',
       );
@@ -137,7 +138,7 @@ function validateIdentity(kind, identity) {
     const messageId = String(identity.message_id ?? '');
     const targetState = String(identity.target_state ?? '');
     const cardRevision = String(identity.card_revision ?? '');
-    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(requestId)) {
+    if (!isValidSafeId(requestId)) {
       throw new OutboxStoreError('card_patch request_id must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric.');
     }
     if (!/^om_[A-Za-z0-9_-]{1,}$/.test(messageId)) {

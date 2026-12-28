@@ -4,8 +4,8 @@
  */
 
 import { isoNow as nowIso } from '../internal/cas-fs.mjs';
+import { isValidSafeId } from '../internal/identifiers.mjs';
 import {
-  EXECUTION_ID_RE,
   EXECUTION_OUTCOMES,
   REPORTED_BY_MAX_CHARS,
   SINGLE_LINE_CONTROL_RE,
@@ -53,7 +53,7 @@ export function createHitlReceipts(ctx, storage, maintenance) {
     if (!reportedBy.ok) return { ok: false };
     let executionId = null;
     if (execution.execution_id !== undefined && execution.execution_id !== null) {
-      if (typeof execution.execution_id !== 'string' || !EXECUTION_ID_RE.test(execution.execution_id)) {
+      if (!isValidSafeId(execution.execution_id)) {
         return { ok: false };
       }
       executionId = execution.execution_id;

@@ -7,6 +7,7 @@
  */
 
 import { collectConfigSecrets, loadCliConfig, oneLine, parseValueToken, splitFlag } from './cli-helpers.mjs';
+import { isValidSafeId } from './internal/identifiers.mjs';
 import { validateLeaseId, validateMessageId } from './internal/inbound-validation.mjs';
 import { scrubConfiguredSecrets } from './security/redact.mjs';
 import {
@@ -32,14 +33,8 @@ const USAGE = [
   '',
 ].join('\n');
 
-const SAFE_CHAT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-
 function invalid(message) {
   return { error: message };
-}
-
-function validateChatId(id) {
-  return typeof id === 'string' && SAFE_CHAT_ID_RE.test(id);
 }
 
 function parsePullArgs(argv) {
@@ -77,7 +72,7 @@ function parsePullArgs(argv) {
       const value = parsed.value;
       if (flag === '--chat-id') {
         if (options.chatId !== undefined) return invalid('duplicate --chat-id');
-        if (!validateChatId(value)) return invalid('invalid --chat-id value');
+        if (!isValidSafeId(value)) return invalid('invalid --chat-id value');
         options.chatId = value;
       } else if (flag === '--env-file') {
         if (options.envFile !== undefined) return invalid('duplicate --env-file');

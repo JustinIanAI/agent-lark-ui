@@ -13,6 +13,7 @@ import {
   DEFAULT_WEBHOOK_MAX_RETRIES,
   WEBHOOK_FORMATS,
 } from '../internal/defaults.mjs';
+import { isValidFeishuChatId } from '../internal/identifiers.mjs';
 import {
   ConfigError,
   PACKAGE_ROOT,
@@ -151,7 +152,7 @@ export function resolveHitlStorePath({
  * @returns {boolean}
  */
 export function isValidChatId(value) {
-  return typeof value === 'string' && /^oc_[A-Za-z0-9_-]{3,}$/.test(value);
+  return isValidFeishuChatId(value);
 }
 
 /**

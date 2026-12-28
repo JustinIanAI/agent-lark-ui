@@ -6,6 +6,7 @@ import { renderAppliedDecisionCard, renderFailedDecisionCard } from '../hitl-car
 import { REQUEST_ID_RE } from '../hitl-protocol.mjs';
 import { HitlRequestStore } from '../hitl-store.mjs';
 import { UsageError } from '../internal/errors.mjs';
+import { SAFE_ID_RE } from '../internal/identifiers.mjs';
 import { scrubConfiguredSecrets as scrubSecrets } from '../secret-scrub.mjs';
 import { redactSensitiveText } from '../security/redact.mjs';
 import {
@@ -15,7 +16,7 @@ import {
   patchDecisionCardViaChannel,
 } from './shared.mjs';
 
-export const EXECUTION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+export const EXECUTION_ID_RE = SAFE_ID_RE;
 export const SUMMARY_MAX_CHARS = 500;
 export const REPORTED_BY_MAX_CHARS = 128;
 

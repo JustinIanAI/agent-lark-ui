@@ -43,7 +43,6 @@ export const PRUNE_SUBJECT_GENERATIONS_BATCH = 32;
 
 export const SUMMARY_MAX_CHARS = 500;
 export const REPORTED_BY_MAX_CHARS = 128;
-export const EXECUTION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 export const EXECUTION_OUTCOMES = new Set(['applied', 'failed']);
 
 export { redactSensitiveText, replaceConfiguredSecrets, scrubConfiguredSecrets };

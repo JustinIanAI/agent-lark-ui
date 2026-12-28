@@ -271,3 +271,59 @@ test('check:arch enforces one-way boundaries and zero node:fs in pure src/reply/
     `Expected FORBIDDEN_EDGE for src/bridge/gating.mjs -> src/bridge/enrichment.mjs, got: ${JSON.stringify(result.errors)}`,
   );
 });
+
+test('check:arch enforces protocol/delivery classification and one-way layering for src/config/* and src/decision-delivery/*', (t) => {
+  const rootDir = makeTempFixture(t, {
+    'src/config.mjs': `export { loadConfig } from './config/load.mjs';\n`,
+    'src/config/env-file.mjs': `import { redactUrl } from './redact.mjs';\nexport const env = redactUrl;\n`,
+    'src/config/redact.mjs': `import { loadConfig } from './load.mjs';\nexport const redactUrl = loadConfig;\n`,
+    'src/config/load.mjs': `import { loadConfig as outer } from '../config.mjs';\nexport const loadConfig = outer;\n`,
+    'src/decision-delivery.mjs': `export { sendDecisionRequest } from './decision-delivery/send.mjs';\n`,
+    'src/decision-delivery/shared.mjs': `import { sendDecisionRequest } from './send.mjs';\nexport const shared = sendDecisionRequest;\n`,
+    'src/decision-delivery/send.mjs': `import { sendDecisionRequest as outer } from '../decision-delivery.mjs';\nexport const sendDecisionRequest = outer;\n`,
+  });
+
+  assert.equal(classifyLayer('src/config/env-file.mjs'), 'protocol');
+  assert.equal(classifyLayer('src/config/redact.mjs'), 'protocol');
+  assert.equal(classifyLayer('src/config/load.mjs'), 'protocol');
+  assert.equal(classifyLayer('src/decision-delivery/shared.mjs'), 'delivery');
+  assert.equal(classifyLayer('src/decision-delivery/lifecycle.mjs'), 'delivery');
+  assert.equal(classifyLayer('src/decision-delivery/execution.mjs'), 'delivery');
+  assert.equal(classifyLayer('src/decision-delivery/status.mjs'), 'delivery');
+  assert.equal(classifyLayer('src/decision-delivery/send.mjs'), 'delivery');
+
+  const result = analyzeArchitecture({ rootDir });
+  assert.ok(
+    result.errors.some((err) => err.includes('FORBIDDEN_EDGE: src/config/env-file.mjs -> src/config/redact.mjs')),
+    `Expected config/env-file leaf violation, got: ${JSON.stringify(result.errors)}`,
+  );
+  assert.ok(
+    result.errors.some((err) => err.includes('FORBIDDEN_EDGE: src/config/redact.mjs -> src/config/load.mjs')),
+    `Expected config/redact leaf violation, got: ${JSON.stringify(result.errors)}`,
+  );
+  assert.ok(
+    result.errors.some((err) => err.includes('FORBIDDEN_EDGE: src/config/load.mjs -> src/config.mjs')),
+    `Expected config/load -> outer facade violation, got: ${JSON.stringify(result.errors)}`,
+  );
+  assert.ok(
+    result.errors.some((err) =>
+      err.includes('FORBIDDEN_EDGE: src/decision-delivery/shared.mjs -> src/decision-delivery/send.mjs'),
+    ),
+    `Expected decision-delivery/shared leaf violation, got: ${JSON.stringify(result.errors)}`,
+  );
+  assert.ok(
+    result.errors.some((err) =>
+      err.includes('FORBIDDEN_EDGE: src/decision-delivery/send.mjs -> src/decision-delivery.mjs'),
+    ),
+    `Expected decision-delivery/send -> outer facade violation, got: ${JSON.stringify(result.errors)}`,
+  );
+});
+
+test('config and decision-delivery facades preserve PACKAGE_ROOT and public exports', async () => {
+  const config = await import('../src/config.mjs');
+  const delivery = await import('../src/decision-delivery.mjs');
+  const expectedRoot = path.resolve(import.meta.dirname, '..');
+
+  assert.equal(config.PACKAGE_ROOT, expectedRoot);
+  assert.equal(delivery.DEFAULT_STORE_PATH, path.join(expectedRoot, '.runtime', 'hitl-requests.json'));
+});

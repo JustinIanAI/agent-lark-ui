@@ -295,10 +295,10 @@ const FINE_GRAINED_RULES = Object.freeze([
       'MCP handlers must resolve channels via ctx / createChannelRegistry, not import src/sdk.mjs or src/channels/feishu.mjs directly',
   },
   {
-    from: (rel) => rel === 'src/config.mjs',
+    from: (rel) => rel === 'src/config.mjs' || rel.startsWith('src/config/'),
     to: (rel) => rel === 'src/adapters/webhook.mjs' || rel === 'src/media.mjs' || rel === 'src/sdk.mjs',
     reason:
-      'src/config.mjs must import shared defaults from src/internal/defaults.mjs, not adapter, media, or SDK modules',
+      'src/config* must import shared defaults from src/internal/defaults.mjs, not adapter, media, or SDK modules',
   },
   {
     from: (rel) =>
@@ -381,6 +381,7 @@ const FINE_GRAINED_RULES = Object.freeze([
     from: (rel) => PURE_REPLY_RENDERING_MODULES.has(rel),
     to: (rel) =>
       rel === 'src/config.mjs' ||
+      rel.startsWith('src/config/') ||
       rel === 'src/cli-helpers.mjs' ||
       rel === 'src/reply/env-title.mjs' ||
       rel === 'src/reply/delivery.mjs' ||
@@ -388,7 +389,7 @@ const FINE_GRAINED_RULES = Object.freeze([
       rel === 'src/reply.mjs' ||
       rel === 'src/sdk.mjs',
     reason:
-      'Pure src/reply/ rendering modules must not import src/config.mjs, src/cli-helpers.mjs, env-title, or transport modules',
+      'Pure src/reply/ rendering modules must not import src/config*, src/cli-helpers.mjs, env-title, or transport modules',
   },
   {
     from: (rel) => rel === 'src/reply/markdown.mjs',
@@ -454,6 +455,33 @@ const FINE_GRAINED_RULES = Object.freeze([
     to: (rel) => rel === 'src/bridge.mjs',
     reason: 'src/bridge/runtime.mjs must not import the outer facade src/bridge.mjs',
   },
+  {
+    from: (rel) => rel === 'src/config/env-file.mjs',
+    to: (rel) => rel === 'src/config.mjs' || (rel.startsWith('src/config/') && rel !== 'src/config/env-file.mjs'),
+    reason: 'src/config/env-file.mjs must remain a one-way leaf within src/config/',
+  },
+  {
+    from: (rel) => rel === 'src/config/redact.mjs',
+    to: (rel) => rel === 'src/config.mjs' || (rel.startsWith('src/config/') && rel !== 'src/config/redact.mjs'),
+    reason: 'src/config/redact.mjs must remain a one-way leaf within src/config/',
+  },
+  {
+    from: (rel) => rel.startsWith('src/config/'),
+    to: (rel) => rel === 'src/config.mjs',
+    reason: 'src/config/* submodules must not import the outer facade src/config.mjs',
+  },
+  {
+    from: (rel) => rel === 'src/decision-delivery/shared.mjs',
+    to: (rel) =>
+      rel === 'src/decision-delivery.mjs' ||
+      (rel.startsWith('src/decision-delivery/') && rel !== 'src/decision-delivery/shared.mjs'),
+    reason: 'src/decision-delivery/shared.mjs must remain a one-way leaf within src/decision-delivery/',
+  },
+  {
+    from: (rel) => rel.startsWith('src/decision-delivery/'),
+    to: (rel) => rel === 'src/decision-delivery.mjs',
+    reason: 'src/decision-delivery/* submodules must not import the outer facade src/decision-delivery.mjs',
+  },
 ]);
 
 /**
@@ -470,12 +498,14 @@ export function classifyLayer(rel) {
   if (rel.startsWith('src/hitl-store/')) return 'leaf';
   if (rel.startsWith('src/inbound-inbox/')) return 'leaf';
   if (rel.startsWith('src/security/')) return 'leaf';
+  if (rel.startsWith('src/config/')) return 'protocol';
   if (rel.startsWith('src/channels/')) return 'channels';
   if (rel.startsWith('src/adapters/')) return 'adapters';
   if (rel.startsWith('src/templates/')) return 'card-rendering';
   if (PURE_REPLY_RENDERING_MODULES.has(rel)) return 'card-rendering';
   if (rel.startsWith('src/reply/')) return 'delivery';
   if (rel.startsWith('src/bridge/')) return 'delivery';
+  if (rel.startsWith('src/decision-delivery/')) return 'delivery';
   if (rel.startsWith('src/mcp/')) return 'mcp';
   return SRC_TOP_LEVEL_LAYERS[rel] ?? null;
 }

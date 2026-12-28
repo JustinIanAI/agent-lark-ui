@@ -222,8 +222,60 @@ test('guard is generic over a different semantic version and derives stale liter
     assert.ok(staleFindings.length >= 1, JSON.stringify(stalePrior.findings));
     assert.equal(staleFindings[0].path, 'test/zz-stale-prior.test.mjs');
     assert.match(staleFindings[0].message, new RegExp(priorVersion.replace(/\./g, '\\.')));
+
+    // Stale pre-release token in a stable version user doc is rejected.
+    const readmePath = path.join(futureRoot, 'README.md');
+    const originalReadme = fs.readFileSync(readmePath, 'utf8');
+    fs.writeFileSync(readmePath, `${originalReadme}\nSee also v1.2.0-rc.1.\n`);
+    const stalePrereleaseInStable = runGuard({ root: futureRoot, runRuntime: false });
+    assert.ok(codesFor(stalePrereleaseInStable).includes('VERSION_DOC_STALE'));
+    fs.writeFileSync(readmePath, originalReadme);
   } finally {
     fs.rmSync(futureRoot, { recursive: true, force: true });
+  }
+});
+
+test('guard accepts valid pre-release version tokens and rejects stale tokens', () => {
+  const prereleaseVersion = '1.2.0-rc.1';
+  const prereleaseRoot = createMinimalGenericRoot(prereleaseVersion, {
+    priorChangelogVersions: [['1', '1', '0'].join('.')],
+  });
+  try {
+    const readmePath = path.join(prereleaseRoot, 'README.md');
+    const validReadme = [
+      '# Docs',
+      '',
+      `Current version v${prereleaseVersion}.`,
+      `Tarball URL: https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v${prereleaseVersion}.tar.gz`,
+      '',
+    ].join('\n');
+    fs.writeFileSync(readmePath, validReadme);
+
+    const pass = runGuard({ root: prereleaseRoot, runRuntime: false });
+    assert.equal(pass.ok, true, JSON.stringify(pass.findings));
+    assert.equal(pass.version, prereleaseVersion);
+
+    // Stale stable token in user doc fails with VERSION_DOC_STALE.
+    fs.writeFileSync(readmePath, `${validReadme}Previous release v1.2.0.\n`);
+    const staleStable = runGuard({ root: prereleaseRoot, runRuntime: false });
+    assert.equal(staleStable.ok, false);
+    assert.ok(
+      staleStable.findings.some((finding) => finding.code === 'VERSION_DOC_STALE' && finding.path === 'README.md'),
+      JSON.stringify(staleStable.findings),
+    );
+
+    // Stale pre-release token in user doc fails with VERSION_DOC_STALE.
+    fs.writeFileSync(readmePath, `${validReadme}Previous candidate v1.2.0-rc.0.\n`);
+    const stalePrerelease = runGuard({ root: prereleaseRoot, runRuntime: false });
+    assert.equal(stalePrerelease.ok, false);
+    assert.ok(
+      stalePrerelease.findings.some((finding) => finding.code === 'VERSION_DOC_STALE' && finding.path === 'README.md'),
+      JSON.stringify(stalePrerelease.findings),
+    );
+
+    fs.writeFileSync(readmePath, validReadme);
+  } finally {
+    fs.rmSync(prereleaseRoot, { recursive: true, force: true });
   }
 });
 

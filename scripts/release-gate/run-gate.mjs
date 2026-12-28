@@ -66,7 +66,7 @@ Stages (--stage is repeatable):
   c1             tarball hygiene guard (pack + manifest + content)
   c2             version consistency guard (static + runtime)
   c3             docs link guard + user docs onboarding guard
-  c4             clean /tmp tarball install E2E (offline + network-blocked under all-offline; live registry under c4/all)
+  c4             clean /tmp tarball install E2E (offline + network-blocked under all-offline or --offline; live registry under c4/all)
   c5             network-blocked installed offline smoke
   c6             CLI doctor/init/setup onboarding E2E
   c7             installed MCP stdio E2E (sessions A/B)
@@ -79,6 +79,7 @@ Stages (--stage is repeatable):
 
 Options:
   --stage <id>                 Stage to run (repeatable; comma-separated accepted)
+  --offline                    Force offline, network-blocked c4 install (conflicts with --stage all)
   --json                       Print the report as one JSON line
   --report <path>              Also write the report JSON to <path>
   --keep                       Keep sandboxes and report their basenames
@@ -99,6 +100,7 @@ class UsageError extends Error {}
 function parseArgs(argv) {
   const options = {
     stages: [],
+    offline: false,
     json: false,
     report: null,
     keep: false,
@@ -129,6 +131,9 @@ function parseArgs(argv) {
     }
     if (flag === '--help' || flag === '-h') {
       options.help = true;
+    } else if (flag === '--offline') {
+      if (inline !== undefined) throw new UsageError('--offline does not take a value');
+      options.offline = true;
     } else if (flag === '--json') {
       if (inline !== undefined) throw new UsageError('--json does not take a value');
       options.json = true;
@@ -179,6 +184,9 @@ function parseArgs(argv) {
   }
   if (options.help) return options;
   if (options.stages.length === 0) throw new UsageError('at least one --stage is required');
+  if (options.offline && options.stages.includes('all')) {
+    throw new UsageError('--offline cannot be combined with --stage all');
+  }
   return options;
 }
 
@@ -896,7 +904,7 @@ async function main(argv) {
           }),
         );
       } else if (id === 'c4') {
-        const c4Offline = expanded.allOffline && !expanded.all;
+        const c4Offline = Boolean(options.offline) || (expanded.allOffline && !expanded.all);
         c4Raw = await record('c4', stageTitles.c4, () =>
           runC4({ repoRoot, keep: options.keep, retain: true, offline: c4Offline, protectedRoots: rootPaths }),
         );

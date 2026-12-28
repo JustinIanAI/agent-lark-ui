@@ -20,8 +20,9 @@ Run the release gate from a clean checkout of the approved commit:
 - `c3` — docs link guard and published-era onboarding guard.
 - `c4` — clean `/tmp` tarball pack and install, bins, runtime dependency,
   installed tree hygiene, and `npm ls --omit=dev` (runs with network blocking
-  active and local offline dependency resolution under `all-offline`, and uses
-  live npm registry installation under `--stage c4` or `--stage all`).
+  active and local offline dependency resolution under `all-offline` or when
+  `--offline` is passed, and uses live npm registry installation under
+  `--stage c4` or `--stage all`).
 - `c5` — network-blocked offline smoke over the installed tarball, including
   store readback through public APIs.
 - `c6` — CLI onboarding E2E (`doctor`, `init`, `setup`) in an isolated
@@ -45,6 +46,8 @@ Run the release gate from a clean checkout of the approved commit:
 Useful invocations:
 
 ```sh
+npm run gate:release -- --stage static,c1,c2,c3,c4,c5,c6,c7,c10,release-docs --offline
+npm run gate:release -- --stage c4 --offline --json
 npm run gate:release -- --stage all-offline,release-docs --codex-mode skip --report /tmp/release-gate-report.json
 npm run gate:release -- --stage all-offline --json
 node scripts/release-gate/run-gate.mjs --stage all-offline --json
@@ -98,15 +101,22 @@ insufficient: protected roots under the real home (such as `~/.claude`,
    push annotated semver tag `v1.1.0` (matching `v*.*.*`) on the merge commit.
    Pushing the tag triggers `.github/workflows/release.yml`:
    - `verify-and-pack` (read-only `contents: read`, Node.js 22) verifies
-     tag-to-`package.json` version equality, runs `npm run typecheck`,
-     `npm run lint`, `npm run build`, and `npm test`, packs
-     `agent-lark-ui-1.1.0.tgz`, verifies that forbidden paths (`.github/`,
-     `test/`, `scripts/`, `docs/releases/<tag>.md`, and all `!docs/releases/...`
-     exclusions from `package.json#files`) are absent from the tarball,
-     generates `SHA256SUMS.txt`, and uploads both under a unique artifact name
-     (`release-<tag>-<run_id>-<run_attempt>`). Operators can also trigger
-     `workflow_dispatch` on `.github/workflows/release.yml` for a non-publishing
-     dry run.
+     tag-to-`package.json` version equality, detects whether the tag carries a
+     pre-release suffix (`is_prerelease=true|false`), derives the npm dist-tag
+     (`npm_tag`), runs `npm run typecheck`, `npm run lint`, `npm run build`,
+     and `npm test`, packs `agent-lark-ui-1.1.0.tgz`, verifies that forbidden
+     paths (`.github/`, `test/`, `scripts/`, `docs/releases/<tag>.md`, and all
+     `!docs/releases/...` exclusions from `package.json#files`) are absent from
+     the tarball, generates `SHA256SUMS.txt`, and uploads both under a unique
+     artifact name (`release-<tag>-<run_id>-<run_attempt>`). Stable tags (`vX.Y.Z`) set
+     `is_prerelease=false` and `npm_tag=latest`. Pre-release tags
+     (`vX.Y.Z-<prerelease>`) set `is_prerelease=true` and derive `npm_tag` from
+     the first dot-separated pre-release identifier in lowercase when it starts
+     with an ASCII letter, contains only lowercase letters, digits, or hyphens,
+     and is not `latest` (for example, `v1.2.0-rc.1` routes to `rc`); otherwise
+     `npm_tag` falls back to `next` (for example, `v1.2.0-1` or
+     `v1.2.0-latest.1`). Operators can also trigger `workflow_dispatch` on
+     `.github/workflows/release.yml` for a non-publishing dry run.
    - `release-gate` (read-only `contents: read`, Node.js 22, `fetch-depth: 0`)
      runs in parallel with `verify-and-pack` on a clean checkout using
      `npm run gate:release -- --stage all-offline,release-docs --codex-mode skip --report "${{ runner.temp }}/release-gate-report.json"`
@@ -124,13 +134,18 @@ insufficient: protected roots under the real home (such as `~/.claude`,
      reviewers to preserve Human Gate 2 approval. After owner approval in
      GitHub Actions, it verifies `npm --version` is at least `11.5.1`, verifies
      `SHA256SUMS.txt`, and runs
-     `npm publish dist-release/agent-lark-ui-1.1.0.tgz --provenance --access public`
+     `npm publish dist-release/agent-lark-ui-1.1.0.tgz --tag "${NPM_TAG}" --provenance --access public`
      using native OIDC trusted publishing with zero stored `NPM_TOKEN` secrets
      (`publishConfig` in `package.json` enforces `access: "public"` and
-     `provenance: true`).
+     `provenance: true`), keeping `agent-lark-ui@latest` pinned to stable
+     releases while pre-release tags publish to their derived non-latest
+     dist-tag.
    - `github-release` (`contents: write`) creates or updates the GitHub Release
      whose body is sourced from `docs/releases/v1.1.0.md` and attaches both
-     `agent-lark-ui-1.1.0.tgz` and `SHA256SUMS.txt`.
+     `agent-lark-ui-1.1.0.tgz` and `SHA256SUMS.txt`, passing
+     `--prerelease --latest=false` to `gh release edit` and `gh release create`
+     when `is_prerelease=true` and `--prerelease=false --latest` when
+     `is_prerelease=false`.
    - Upgrade the live service manually using the owner-approved procedure and
      existing owner env (automated live-service deployment remains out of
      scope); run post-publish verification below; record `H1`, `H2`, approved

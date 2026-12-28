@@ -35,7 +35,7 @@ export const RULES = Object.freeze([
 
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const USER_DOCS = ['README.md', 'docs/QUICKSTART.md', 'docs/INTEGRATIONS.md', 'docs/AGENT-ONBOARDING.md'];
-const VERSION_TOKEN_RE = /\bv\d+\.\d+\.\d+\b/g;
+const VERSION_TOKEN_RE = /\bv\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.(?!tar\.gz\b|tgz\b|zip\b|md\b)[0-9A-Za-z-]+)*)?\b/g;
 const UNPUBLISHED_PHRASE = 'not yet published on the npm registry';
 const CHANGELOG_VERSION_HEADING_RE = /^## \[(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\]/gm;
 // 1.0.0 is both a universal semver baseline in template/mock fixtures and a

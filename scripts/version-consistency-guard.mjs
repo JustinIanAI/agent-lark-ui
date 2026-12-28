@@ -9,14 +9,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
 
 import { escapeRegExp } from '../src/internal/utils.mjs';
 import { runGuardCli } from './lib/guard-cli.mjs';
 import { validateReleaseNotesHeaderAndSections } from './lib/release-notes-validator.mjs';
 
-const SCRIPT_PATH = fileURLToPath(import.meta.url);
-const DEFAULT_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '..');
+const SCRIPT_PATH = import.meta.filename;
+const DEFAULT_ROOT = path.resolve(import.meta.dirname, '..');
 
 export const RULES = Object.freeze([
   'VERSION_PACKAGE_INVALID',

@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
 
 import { runCommand, which, redact } from './lib/exec.mjs';
 import { createSandbox, sandboxEnv, assertIsolatedEnv, readHostAccessLog } from './lib/sandbox.mjs';
@@ -17,8 +16,7 @@ import { runC9 } from './checks/c9-evidence.mjs';
 import { evaluateHostPollution, runC10 } from './checks/c10-host-pollution.mjs';
 import { runReleaseDocs } from './checks/release-docs.mjs';
 
-const SCRIPT_PATH = fileURLToPath(import.meta.url);
-const DEFAULT_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '..', '..');
+const DEFAULT_ROOT = path.resolve(import.meta.dirname, '..', '..');
 const GATE_PREFIX = 'agent-lark-ui-gate-';
 const SINGLE_STAGES = [
   'static',

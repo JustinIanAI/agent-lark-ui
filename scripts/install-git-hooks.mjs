@@ -10,9 +10,8 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
 
-const SCRIPT_PATH = fileURLToPath(import.meta.url);
+const SCRIPT_PATH = import.meta.filename;
 export const HOOKS_DIR_NAME = '.githooks';
 const REQUIRED_HOOK_NAME = 'pre-commit';
 

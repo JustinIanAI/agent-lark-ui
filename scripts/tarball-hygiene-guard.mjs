@@ -8,7 +8,6 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
 
 import { runGuardCli } from './lib/guard-cli.mjs';
 import { listFilesRecursive } from './lib/guard-utils.mjs';
@@ -19,8 +18,8 @@ import {
   isPlaceholderSecretValue,
 } from './lib/secret-patterns.mjs';
 
-const SCRIPT_PATH = fileURLToPath(import.meta.url);
-const DEFAULT_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '..');
+const SCRIPT_PATH = import.meta.filename;
+const DEFAULT_ROOT = path.resolve(import.meta.dirname, '..');
 
 export const RULES = Object.freeze([
   'MF_PACKAGE_INVALID',

@@ -1273,7 +1273,6 @@ test('static hygiene: guard imports only Node builtins and shared lib helpers', 
   const allowed = new Set([
     'node:fs',
     'node:path',
-    'node:url',
     'node:process',
     './lib/guard-cli.mjs',
     './lib/guard-utils.mjs',

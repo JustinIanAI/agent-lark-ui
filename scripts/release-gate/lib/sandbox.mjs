@@ -2,9 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
 
-const LIB_DIR = path.dirname(fileURLToPath(import.meta.url));
+const LIB_DIR = import.meta.dirname;
 export const HOST_GUARD_PATH = path.join(LIB_DIR, 'host-guard.cjs');
 export const NETWORK_BLOCK_PATH = path.join(LIB_DIR, 'network-block.cjs');
 

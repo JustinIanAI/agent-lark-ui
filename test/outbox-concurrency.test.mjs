@@ -364,3 +364,134 @@ test('indexed highestRevision falls back to full scan on external r(N+1) advance
   assert.ok(injectedRace, 'expected simulated EEXIST publish race to trigger');
   assert.ok(readdirCalls >= 1, 'EEXIST conflict handler must fall back to full readRevisions scan');
 });
+
+test('indexed highestRevisionAsync, publishAsync, and claimNextAsync match #164 in-place index, r(N+1) probe, and forceScan fallback', async (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'outbox-async.json');
+  const storeDir = `${file}.d`;
+  const storeA = loadStore(file, { leaseMs: 1_000 });
+  const storeB = loadStore(file, { leaseMs: 1_000 });
+
+  let readdirAsyncCalls = 0;
+  const origReaddir = fs.promises.readdir;
+  /** @type {any} */ (fs.promises).readdir = (...args) => {
+    readdirAsyncCalls += 1;
+    return origReaddir.apply(fs.promises, args);
+  };
+  t.after(() => {
+    /** @type {any} */ (fs.promises).readdir = origReaddir;
+  });
+
+  // (a) External revision advance r(N+1): preserves STALE_LEASE and ALREADY_TERMINAL on markDeliveredAsync.
+  const e1 = storeA.enqueueUnique('webhook', { request_id: 'async-probe-advance', execution_id: null });
+  const c1A = await storeA.claimNextAsync(NOW_ISO);
+  assert.ok(c1A);
+  assert.equal(c1A.outbox_id, e1.outbox_id);
+
+  // storeB reclaims expired lease (r3) and re-claims (r4) while storeA's hotIndex still holds r2.
+  const laterMs = NOW_MS + 5_000;
+  const laterIso = new Date(laterMs).toISOString();
+  storeB.reclaimExpiredLease(e1.outbox_id, laterMs);
+  const c1B = await storeB.claimNextAsync(laterIso);
+  assert.ok(c1B);
+  assert.notEqual(c1B.lease_id, c1A.lease_id);
+
+  readdirAsyncCalls = 0;
+  await assert.rejects(
+    () => storeA.markDeliveredAsync(e1.outbox_id, c1A.lease_id, { now: NOW_ISO }),
+    /** @type {(error: any) => any} */ ((error) => error.code === 'STALE_LEASE'),
+  );
+  assert.ok(readdirAsyncCalls >= 1, 'external r(N+1) advance must trigger async full-scan fallback');
+
+  await storeB.markDeliveredAsync(e1.outbox_id, c1B.lease_id, { now: laterIso });
+  readdirAsyncCalls = 0;
+  await assert.rejects(
+    () => storeA.markDeliveredAsync(e1.outbox_id, c1A.lease_id, { now: NOW_ISO }),
+    /** @type {(error: any) => any} */ ((error) => error.code === 'ALREADY_TERMINAL'),
+  );
+  assert.ok(readdirAsyncCalls >= 1, 'external terminal advance must trigger async full-scan fallback');
+
+  // (b) External compaction (ENOENT on rN): fails closed on markDeliveredAsync.
+  const e2 = storeA.enqueueUnique('webhook', { request_id: 'async-probe-compact', execution_id: null });
+  const c2A = await storeA.claimNextAsync(NOW_ISO);
+  assert.ok(c2A);
+  await storeA.markDeliveredAsync(e2.outbox_id, c2A.lease_id, { now: NOW_ISO });
+
+  const compacted = await storeB.compactAsync(NOW_MS + 86_400_000 + 1);
+  assert.ok(compacted.compacted >= 1);
+
+  readdirAsyncCalls = 0;
+  await assert.rejects(
+    () => storeA.markDeliveredAsync(e2.outbox_id, c2A.lease_id, { now: NOW_ISO }),
+    /Outbox entry not found/,
+  );
+  assert.ok(readdirAsyncCalls >= 1, 'ENOENT on rN after external compaction must trigger async full-scan fallback');
+
+  // (c) Torn rN file: fails closed on markDeliveredAsync and reports corrupt in status().
+  const e3 = storeA.enqueueUnique('webhook', { request_id: 'async-probe-torn', execution_id: null });
+  const c3A = await storeA.claimNextAsync(NOW_ISO);
+  assert.ok(c3A);
+  fs.writeFileSync(path.join(storeDir, `${e3.outbox_id}-r000002.json`), '{torn', 'utf8');
+
+  readdirAsyncCalls = 0;
+  await assert.rejects(
+    () => storeA.markDeliveredAsync(e3.outbox_id, c3A.lease_id, { now: NOW_ISO }),
+    /Outbox entry not found/,
+  );
+  assert.ok(readdirAsyncCalls >= 1, 'torn rN file must trigger async full-scan fallback');
+  assert.equal(storeA.status().corrupt, 1);
+
+  // (d) EEXIST CAS publishAsync conflict: sets hotIndexDirty and falls back to forceScan for CAS_CONFLICT.
+  const e4 = storeA.enqueueUnique('webhook', { request_id: 'async-probe-cas', execution_id: null });
+  const c4A = await storeA.claimNextAsync(NOW_ISO);
+  assert.ok(c4A);
+
+  const origLink = fs.promises.link;
+  let injectedRace = false;
+  /** @type {any} */ (fs.promises).link = async (existingPath, newPath) => {
+    if (!injectedRace && String(newPath).endsWith(`${e4.outbox_id}-r000003.json`)) {
+      injectedRace = true;
+      fs.writeFileSync(
+        newPath,
+        JSON.stringify({
+          ...c4A,
+          revision: 3,
+          state: 'delivered',
+          lease_id: null,
+          lease_expires_at: null,
+        }),
+        { flag: 'wx' },
+      );
+    }
+    return origLink.call(fs.promises, existingPath, newPath);
+  };
+  t.after(() => {
+    /** @type {any} */ (fs.promises).link = origLink;
+  });
+
+  readdirAsyncCalls = 0;
+  await assert.rejects(
+    () => storeA.markDeliveredAsync(e4.outbox_id, c4A.lease_id, { now: NOW_ISO }),
+    /** @type {(error: any) => any} */ ((error) => error.code === 'CAS_CONFLICT'),
+  );
+  assert.ok(injectedRace, 'expected simulated async EEXIST publish race to trigger');
+  assert.ok(readdirAsyncCalls >= 1, 'async EEXIST conflict handler must fall back to full readRevisionsAsync scan');
+
+  // (e) Steady-state in-place hot index: claimNextAsync + markDeliveredAsync perform zero fs.promises.readdir calls.
+  const e5 = storeA.enqueueUnique('webhook', { request_id: 'async-probe-steady', execution_id: null });
+  // Sync once to clear hotIndexDirty from (d).
+  await storeA.claimNextAsync(NOW_ISO);
+  const e6 = storeA.enqueueUnique('webhook', { request_id: 'async-probe-steady-2', execution_id: null });
+  readdirAsyncCalls = 0;
+  const c6 = await storeA.claimNextAsync(NOW_ISO);
+  assert.ok(c6);
+  assert.equal(c6.outbox_id, e6.outbox_id);
+  const d6 = await storeA.markDeliveredAsync(e6.outbox_id, c6.lease_id, { now: NOW_ISO });
+  assert.equal(d6.state, 'delivered');
+  assert.equal(
+    readdirAsyncCalls,
+    0,
+    `expected 0 fs.promises.readdir calls on steady-state async claim+deliver, got ${readdirAsyncCalls}`,
+  );
+  assert.ok(e5.outbox_id);
+});

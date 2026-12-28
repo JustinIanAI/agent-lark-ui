@@ -189,11 +189,16 @@ test('createOutboxScheduler runs recover() on start, enforces single-flight drai
   let activeDeliveries = 0;
   let maxConcurrentDeliveries = 0;
   let releaseFirst = null;
+  let slowStartedResolve = null;
+  const slowStarted = new Promise((resolve) => {
+    slowStartedResolve = resolve;
+  });
   const deliveredIds = [];
   const deliver = async (entry) => {
     activeDeliveries += 1;
     maxConcurrentDeliveries = Math.max(maxConcurrentDeliveries, activeDeliveries);
     if (entry.identity?.request_id === 'req_slow') {
+      slowStartedResolve?.();
       await new Promise((resolve) => {
         releaseFirst = resolve;
       });
@@ -230,8 +235,8 @@ test('createOutboxScheduler runs recover() on start, enforces single-flight drai
   // Enqueue a slow entry and trigger concurrent drains to verify single-flight + coalescing.
   store.enqueueUnique('webhook', { request_id: 'req_slow', execution_id: null });
   const p1 = scheduler.triggerDrain();
-  // Wait a microtask so req_slow is in-flight.
-  await new Promise((r) => setImmediate(r));
+  // Wait until req_slow has been claimed and entered deliver().
+  await slowStarted;
   store.enqueueUnique('webhook', { request_id: 'req_coalesced', execution_id: null });
   const p2 = scheduler.triggerDrain();
   assert.equal(p1, p2, 'concurrent triggerDrain() must return the same single-flight promise');
@@ -979,6 +984,88 @@ test('createOutboxDeliverer never reports success when lease commit fails after 
   assert.equal(rollbacks.length, 1);
   assert.equal(rollbacks[0].lease_id, 'lease-commit-2');
   assert.equal(patches, 0);
+});
+
+test('regression: createOutboxScheduler.runCompact uses compactAsync with zero fs.fsyncSync, enforces single-flight, and forwards AbortSignal on stop()', async (t) => {
+  const { OUTBOX_COMPACT_AFTER_MS } = await import('../src/outbox-store.mjs');
+  const dir = tmpDir(t);
+  let clockMs = NOW_MS;
+  const store = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now: () => new Date(clockMs).toISOString(),
+  });
+  for (let i = 0; i < 6; i += 1) {
+    store.enqueueUnique('webhook', { request_id: `sched_cmp_${i}`, execution_id: null });
+    const c = store.claimNext(new Date(clockMs).toISOString());
+    store.markDelivered(c.outbox_id, c.lease_id);
+  }
+  clockMs += OUTBOX_COMPACT_AFTER_MS + 10_000;
+
+  const scheduler = createOutboxScheduler({
+    store,
+    deliver: async () => ({ ok: true }),
+    now: () => new Date(clockMs).toISOString(),
+    drainIntervalMs: 0,
+    compactIntervalMs: 0,
+  });
+
+  let fsyncSyncCalls = 0;
+  const origFsyncSync = fs.fsyncSync;
+  /** @type {any} */ (fs).fsyncSync = (...args) => {
+    fsyncSyncCalls += 1;
+    return origFsyncSync.apply(fs, args);
+  };
+  let r1;
+  let r2;
+  try {
+    const p1 = scheduler.runCompact();
+    const p2 = scheduler.runCompact();
+    assert.equal(p1, p2, 'concurrent runCompact() calls must coalesce to a single in-flight promise');
+    [r1, r2] = await Promise.all([p1, p2]);
+  } finally {
+    /** @type {any} */ (fs).fsyncSync = origFsyncSync;
+  }
+
+  assert.equal(fsyncSyncCalls, 0, `expected 0 fs.fsyncSync calls during runCompact(), got ${fsyncSyncCalls}`);
+  assert.equal(r1.compacted, 6);
+  assert.equal(r2.compacted, 6);
+  assert.equal(store.status().compacted, 6);
+
+  // Verify AbortSignal is forwarded and aborted on scheduler.stop()
+  /** @type {AbortSignal | null} */
+  let observedSignal = null;
+  let compactStartedResolve = null;
+  const compactStarted = new Promise((resolve) => {
+    compactStartedResolve = resolve;
+  });
+  const asyncMockStore = {
+    claimNext: () => null,
+    compactAsync: async (_now, opts = {}) => {
+      observedSignal = opts.signal ?? null;
+      compactStartedResolve?.();
+      await new Promise((resolve) => {
+        observedSignal?.addEventListener('abort', resolve, { once: true });
+      });
+      return { compacted: 0, pruned: 0, cancelled: true };
+    },
+  };
+  const abortScheduler = createOutboxScheduler({
+    store: asyncMockStore,
+    deliver: async () => ({ ok: true }),
+    drainIntervalMs: 0,
+    compactIntervalMs: 0,
+    runOnStart: false,
+  });
+  abortScheduler.start();
+  const compactPromise = abortScheduler.runCompact();
+  await compactStarted;
+  assert.ok(observedSignal);
+  assert.equal(observedSignal.aborted, false);
+  abortScheduler.stop();
+  assert.equal(observedSignal.aborted, true);
+  const compactResult = await compactPromise;
+  assert.equal(compactResult.cancelled, true);
+  assert.equal(await abortScheduler.runCompact(), null, 'runCompact after stop() must be a no-op');
 });
 
 test('createOutboxDeliverer returns webhookDeliveredAt on post-2xx retryable commit deferrals and skips forwardWebhook on checkpointed retry', async (t) => {

@@ -14,6 +14,16 @@ import { renderResolvedDecisionCard } from './hitl-card.mjs';
 
 export const DEFAULT_OUTBOX_DRAIN_MS = 5_000;
 export const DEFAULT_OUTBOX_COMPACT_MS = 3_600_000;
+const DEFAULT_SYNC_METHOD_SYMBOL = Symbol.for('agent-lark-ui.outbox.defaultSyncMethod');
+
+function shouldUseAsyncMethod(store, syncName, asyncName) {
+  if (typeof store?.[asyncName] !== 'function') return false;
+  const syncFn = store?.[syncName];
+  if (typeof syncFn === 'function' && !syncFn[DEFAULT_SYNC_METHOD_SYMBOL]) {
+    return false;
+  }
+  return true;
+}
 
 // Reasons from HitlRequestStore lease/commit calls that represent a durable
 // terminal decision (safe to skip outbox delivery/reconciliation) versus
@@ -737,6 +747,7 @@ export function createOutboxScheduler({
   let drainTimer = null;
   let compactTimer = null;
   let inFlightDrain = null;
+  let inFlightCompact = null;
   let pendingTrigger = false;
 
   function logWarn(message, error) {
@@ -756,6 +767,26 @@ export function createOutboxScheduler({
   }
 
   function runCompact() {
+    if (shouldUseAsyncMethod(store, 'compact', 'compactAsync')) {
+      if (stopped) return Promise.resolve(null);
+      if (inFlightCompact) return inFlightCompact;
+      if (!abortController) {
+        abortController = new AbortController();
+      }
+      const signal = abortController.signal;
+      inFlightCompact = (async () => {
+        try {
+          if (stopped || signal.aborted) return null;
+          return await store.compactAsync(now(), { signal });
+        } catch (error) {
+          logWarn('outbox compact failed', error);
+          return null;
+        } finally {
+          inFlightCompact = null;
+        }
+      })();
+      return inFlightCompact;
+    }
     if (stopped || typeof store.compact !== 'function') return null;
     try {
       return store.compact(now());
@@ -839,10 +870,14 @@ export function createOutboxScheduler({
   }
 
   async function waitForIdle() {
-    while (inFlightDrain) {
-      const current = inFlightDrain;
-      await Promise.allSettled([current]);
-      if (inFlightDrain === current) break;
+    while (inFlightDrain || inFlightCompact) {
+      const currentDrain = inFlightDrain;
+      const currentCompact = inFlightCompact;
+      const pending = [];
+      if (currentDrain) pending.push(currentDrain);
+      if (currentCompact) pending.push(currentCompact);
+      await Promise.allSettled(pending);
+      if (inFlightDrain === currentDrain && inFlightCompact === currentCompact) break;
     }
   }
 

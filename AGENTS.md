@@ -35,7 +35,7 @@ npm run gate:release -- --stage c4,c5,c6,c7,c10,release-docs
 
 - `npm run typecheck` — runs `tsc --noEmit` (TypeScript JSDoc type checking via `tsconfig.json` across `src/`, `bin/`, `scripts/`, and `test/`) and `npm run check:arch` (`scripts/check-arch.mjs`) to verify zero circular dependencies and one-way layering boundaries across `src/**/*.mjs`.
 - `npm run lint` — runs `biome check` (strict linting and formatting checks via `biome.json` across `src/`, `bin/`, `scripts/`, and `test/`), `npm run check:leaks`, `npm run check:docs-onboarding`, and `npm run check:links`.
-- `npm run format` — runs `biome format --write` to auto-format `.mjs` modules in `src/`, `bin/`, `scripts/`, and `test/`.
+- `npm run format` — runs `biome format --write` to auto-format `.mjs` modules in `src/`, `bin/`, `scripts/`, and `test/` as well as `.cjs` scripts under `scripts/`.
 - `npm run build` — runs `npm run check:version && npm run check:tarball` (`scripts/tarball-hygiene-guard.mjs`) to validate version consistency and npm tarball hygiene.
 - `npm test` — runs `node --test test/*.test.mjs`.
 - `npm run gate:release -- --stage c4,c5,c6,c7,c10,release-docs` — runs the runtime offline release-gate stages (clean tarball install, offline smoke, CLI onboarding, MCP stdio E2E, host-pollution guard self-test, and release-docs checks) without repeating the static guards already owned by `static-checks`. Stages `c8` (Codex CLI) and `c9` (live Feishu tenant sign-off) remain outside the `test` matrix and run in `release-gate` on `main` / `workflow_dispatch`. Note: when `c10` runs alongside other stages, the git worktree must be clean; to test `c10` or `c4` individually on a dirty worktree, run `npm run gate:release -- --stage c10` or `npm run gate:release -- --stage c4`.

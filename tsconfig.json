@@ -16,6 +16,7 @@
     "src/**/*.mjs",
     "bin/**/*.mjs",
     "scripts/**/*.mjs",
+    "scripts/**/*.cjs",
     "test/**/*.mjs"
   ]
 }

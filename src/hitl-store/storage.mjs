@@ -7,7 +7,14 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ensurePrivateDir, isoMs, publishCasFile, readDirSafe, readHardenedText } from '../internal/cas-fs.mjs';
+import {
+  ensurePrivateDir,
+  isoMs,
+  isoNow as nowIso,
+  publishCasFile,
+  readDirSafe,
+  readHardenedText,
+} from '../internal/cas-fs.mjs';
 import { sha256Hex } from '../internal/utils.mjs';
 import {
   ACTIVE_SUBDIR,
@@ -15,6 +22,9 @@ import {
   HITL_MAX_ENTRY_BYTES,
   HITL_MAX_LEGACY_FILE_BYTES,
   HitlStoreError,
+  MESSAGES_SUBDIR,
+  MESSAGE_INDEX_FILE_RE,
+  MESSAGE_INDEX_MARKER,
   REVISION_FILE_RE,
   SHARD_DIR_RE,
   STORE_VERSION,
@@ -23,9 +33,13 @@ import {
   activeShardDir,
   formatStatus,
   mergeRevisionMatches,
+  messageIndexPath,
+  messageShardDir,
   normalizeLegacyRecord,
+  normalizeMessageId,
   normalizeRecord,
   parseLegacyFileText,
+  parseMessageIndexText,
   parseRevisionText,
   revisionPath,
   shardPrefix,
@@ -393,6 +407,205 @@ export function createHitlStorage(ctx) {
     return formatStatus(requestId, record);
   }
 
+  function indexMemoryMessage(record) {
+    const msgId = normalizeMessageId(record?.message_id);
+    if (!msgId || typeof record?.request_id !== 'string' || record.request_id === '') return;
+    let ids = ctx.memoryByMessageId.get(msgId);
+    if (!ids) {
+      ids = new Set();
+      ctx.memoryByMessageId.set(msgId, ids);
+    }
+    ids.add(record.request_id);
+  }
+
+  function unindexMemoryMessage(requestId, previousRecord) {
+    const msgId = normalizeMessageId(previousRecord?.message_id);
+    if (!msgId) return;
+    const ids = ctx.memoryByMessageId.get(msgId);
+    if (!ids) return;
+    ids.delete(requestId);
+    if (ids.size === 0) ctx.memoryByMessageId.delete(msgId);
+  }
+
+  function messagesIndexMarkerPath() {
+    return path.join(ctx.storeDirPath, MESSAGE_INDEX_MARKER);
+  }
+
+  function hasMessagesIndexMarker() {
+    if (!ctx.storeDirPath) return false;
+    return fs.existsSync(messagesIndexMarkerPath());
+  }
+
+  function hasAnyActiveRevisionFiles() {
+    if (!ctx.storeDirPath) return false;
+    const activeRoot = path.join(ctx.storeDirPath, ACTIVE_SUBDIR);
+    const activeShards = readdirSafe(activeRoot);
+    if (activeShards) {
+      for (const shard of activeShards) {
+        if (!SHARD_DIR_RE.test(shard)) continue;
+        const names = readdirSafe(path.join(activeRoot, shard));
+        if (!names) continue;
+        for (const name of names) {
+          if (name.startsWith('r-') && REVISION_FILE_RE.test(name)) return true;
+        }
+      }
+    }
+    const rootNames = readdirSafe(ctx.storeDirPath);
+    if (rootNames) {
+      for (const name of rootNames) {
+        if (name.startsWith('r-') && REVISION_FILE_RE.test(name)) return true;
+      }
+    }
+    return false;
+  }
+
+  function publishMessageIndex(messageId, requestId, stampMs = null) {
+    if (!ctx.filePath) return { ok: false, skipped: true };
+    const trimmed = normalizeMessageId(messageId);
+    if (!trimmed || typeof requestId !== 'string' || requestId === '') {
+      return { ok: false, skipped: true };
+    }
+    const msgHash = sha256Hex(trimmed);
+    ensureShardDir(MESSAGES_SUBDIR, msgHash);
+    const target = messageIndexPath(ctx.storeDirPath, trimmed, requestId);
+    const envelope = {
+      store_version: STORE_VERSION,
+      message_id: trimmed,
+      request_id: requestId,
+    };
+    const published = publishCasFile({
+      dir: ctx.storeDirPath,
+      tmpPrefix: TMP_FILE_PREFIX,
+      ensureDir: true,
+      targetPath: target,
+      payload: envelope,
+      fsync: true,
+      stampMs,
+      onWriteError: (error, { tempPath }) =>
+        new HitlStoreError(`Unable to write HITL store temp file (${tempPath}): ${error?.message ?? error}`, {
+          cause: error,
+        }),
+      onLinkError: (error) =>
+        new HitlStoreError(`Unable to publish HITL message index (${target}): ${error?.message ?? error}`, {
+          cause: error,
+        }),
+    });
+    if (!published.ok && published.conflict) {
+      return { ok: true, existed: true };
+    }
+    return { ok: true, existed: false };
+  }
+
+  function writeMessagesIndexMarker(opNow = ctx.now()) {
+    if (!ctx.filePath) return false;
+    if (hasMessagesIndexMarker()) return true;
+    const stampMs = isoMs(opNow, Date.now());
+    const target = messagesIndexMarkerPath();
+    try {
+      const published = publishCasFile({
+        dir: ctx.storeDirPath,
+        tmpPrefix: TMP_FILE_PREFIX,
+        ensureDir: true,
+        targetPath: target,
+        payload: {
+          store_version: STORE_VERSION,
+          index: 'messages',
+          version: 1,
+          ready_at: nowIso(opNow),
+        },
+        fsync: true,
+        stampMs,
+      });
+      return Boolean(published.ok || published.conflict);
+    } catch {
+      // marker is non-fatal; readers will safely fall back until written
+      return false;
+    }
+  }
+
+  function findRequestIdByMessageId(messageId) {
+    const trimmed = normalizeMessageId(messageId);
+    if (trimmed === null) return null;
+
+    if (!ctx.filePath) {
+      const ids = ctx.memoryByMessageId.get(trimmed);
+      if (!ids || ids.size === 0) return null;
+      const matches = [];
+      for (const requestId of ids) {
+        const state = readMemoryState(requestId);
+        if (!state.found || state.compacted) continue;
+        if (normalizeMessageId(state.record?.message_id) !== trimmed) continue;
+        matches.push(requestId);
+      }
+      if (matches.length === 0) return null;
+      matches.sort();
+      return matches[0];
+    }
+
+    if (!hasMessagesIndexMarker() && hasAnyActiveRevisionFiles()) {
+      const merged = mergedReadMap();
+      const matches = [];
+      for (const [requestId, record] of merged.entries()) {
+        if (normalizeMessageId(record?.message_id) === trimmed) {
+          matches.push(requestId);
+        }
+      }
+      if (matches.length === 0) return null;
+      matches.sort();
+      return matches[0];
+    }
+
+    const msgHash = sha256Hex(trimmed);
+    const shardDir = messageShardDir(ctx.storeDirPath, msgHash);
+    const names = readdirSafe(shardDir);
+    const prefix = `m-${msgHash}.`;
+    const matchedSet = new Set();
+
+    if (names) {
+      for (const name of names) {
+        if (!name.startsWith(prefix)) continue;
+        const match = MESSAGE_INDEX_FILE_RE.exec(name);
+        if (!match || match[1] !== msgHash) continue;
+        const reqHash = match[2];
+        if (ctx.knownCompactedHashes.has(reqHash)) continue;
+        const file = path.join(shardDir, name);
+        const text = readText(file);
+        if (text === null) continue;
+        const entry = parseMessageIndexText(text, file, {
+          expectedMessageHash: msgHash,
+          expectedRequestHash: reqHash,
+        });
+        const state = readState(entry.requestId);
+        if (!state.found || state.compacted) continue;
+        if (normalizeMessageId(state.record?.message_id) !== trimmed) continue;
+        matchedSet.add(state.record.request_id);
+      }
+    }
+
+    const legacy = ctx.legacyAbsent ? null : readLegacyFile();
+    if (legacy) {
+      for (const [legacyId, raw] of legacy.requests.entries()) {
+        if (!raw || typeof raw !== 'object') continue;
+        if (normalizeMessageId(raw.message_id) !== trimmed) continue;
+        const requestId = typeof raw.request_id === 'string' && raw.request_id !== '' ? raw.request_id : legacyId;
+        const state = readState(requestId);
+        if (state.compacted) continue;
+        if (state.found) {
+          if (normalizeMessageId(state.record?.message_id) === trimmed) {
+            matchedSet.add(state.record.request_id);
+          }
+          continue;
+        }
+        matchedSet.add(requestId);
+      }
+    }
+
+    if (matchedSet.size === 0) return null;
+    const matches = [...matchedSet];
+    matches.sort();
+    return matches[0];
+  }
+
   function ensureStoreDir() {
     ensurePrivateDir(ctx.storeDirPath);
   }
@@ -426,14 +639,27 @@ export function createHitlStorage(ctx) {
     return tombTarget;
   }
 
-  function publishRevision(requestId, nextRevision, nextRecord, stampMs = null) {
+  function publishRevision(requestId, nextRevision, nextRecord, stampMs = null, { markIndexReady = true } = {}) {
     if (!ctx.filePath) {
+      const previous = ctx.memory.get(requestId)?.record ?? null;
       ctx.memory.set(requestId, {
         revision: nextRevision,
         record: structuredClone(nextRecord),
       });
+      if (nextRecord.status === COMPACTED_STATUS) {
+        unindexMemoryMessage(requestId, previous);
+      } else if (nextRevision === 1) {
+        indexMemoryMessage(nextRecord);
+      }
       return { ok: true, revision: nextRevision };
     }
+    const publishingTombstone = nextRecord.status === COMPACTED_STATUS;
+    const wasEmptyStore =
+      markIndexReady &&
+      nextRevision === 1 &&
+      !publishingTombstone &&
+      !hasMessagesIndexMarker() &&
+      !hasAnyActiveRevisionFiles();
     const hash = sha256Hex(requestId);
     ensureShardDir(ACTIVE_SUBDIR, hash);
     const target = revisionPath(ctx.storeDirPath, requestId, nextRevision);
@@ -460,8 +686,13 @@ export function createHitlStorage(ctx) {
     });
     if (!published.ok) return { ok: false, conflict: true };
     const state = readState(requestId);
-    const publishingTombstone = nextRecord.status === COMPACTED_STATUS;
     if (state.found && state.revision === nextRevision && state.compacted === publishingTombstone) {
+      if (nextRevision === 1 && !publishingTombstone) {
+        publishMessageIndex(nextRecord.message_id, nextRecord.request_id, stampMs);
+        if (wasEmptyStore) {
+          writeMessagesIndexMarker(stampMs ?? ctx.now());
+        }
+      }
       return { ok: true, revision: nextRevision, path: target };
     }
     if (state.compacted && !publishingTombstone) {
@@ -601,8 +832,13 @@ export function createHitlStorage(ctx) {
     mergedReadMap,
     get,
     getRevisionState,
+    findRequestIdByMessageId,
     list,
     getStatus,
+    indexMemoryMessage,
+    hasMessagesIndexMarker,
+    publishMessageIndex,
+    writeMessagesIndexMarker,
     ensureStoreDir,
     ensureShardDir,
     moveTombstoneToShard,

@@ -23,6 +23,7 @@ export function createHitlSupersession(ctx, storage, generations, maintenance) {
     readActiveCandidateState,
     readState,
     readAllActiveStates,
+    indexMemoryMessage,
     publishRevision,
     mutateRequest,
     finalRecord,
@@ -209,6 +210,7 @@ export function createHitlSupersession(ctx, storage, generations, maintenance) {
         subject_generation: null,
       });
       ctx.memory.set(requestId, { revision: 1, record: structuredClone(initial) });
+      indexMemoryMessage(initial);
       state = readMemoryState(requestId);
       created = true;
     }

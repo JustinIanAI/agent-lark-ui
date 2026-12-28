@@ -17,6 +17,8 @@ import {
 import { buildIncomingMessagePayload } from '../src/adapters/webhook.mjs';
 import { createInboundInbox } from '../src/inbound-inbox.mjs';
 import { createIncomingHandler } from '../src/bridge.mjs';
+import { HitlRequestStore } from '../src/hitl-store.mjs';
+import { normalizeDecisionRequest } from '../src/hitl-protocol.mjs';
 import { createLogger } from '../src/logger.mjs';
 
 const WEBHOOK_URL = 'https://agent.example.com/api/hooks/lark/top-secret-token';
@@ -658,4 +660,127 @@ test('context-hint: deriveContextHintFromRecord emits four fields from stored fi
   for (const value of [undefined, null, 'text', 42, []]) {
     assert.deepEqual(deriveContextHintFromRecord(value), DEFAULT_HINT);
   }
+});
+
+test('context-hint: prefers store.findRequestIdByMessageId over store.list() and fails closed on error', () => {
+  const calls = [];
+  const store = {
+    findRequestIdByMessageId(messageId) {
+      calls.push(['find', messageId]);
+      if (messageId === 'om_parent') return 'req_parent_hit';
+      return null;
+    },
+    list() {
+      calls.push(['list']);
+      throw new Error('list() should not be called when findRequestIdByMessageId exists');
+    },
+  };
+  const hint = deriveContextHint({
+    message: { root_id: ' om_root_miss ', parent_id: ' om_parent ' },
+    store,
+  });
+  assert.deepEqual(hint, {
+    has_explicit_mention: false,
+    thread_root_id: 'om_root_miss',
+    related_request_id: 'req_parent_hit',
+    delivery_intent: 'steer',
+  });
+  assert.deepEqual(calls, [
+    ['find', 'om_root_miss'],
+    ['find', 'om_parent'],
+  ]);
+
+  // Root hit stops before querying parent.
+  calls.length = 0;
+  const rootStore = {
+    findRequestIdByMessageId(messageId) {
+      calls.push(['find', messageId]);
+      if (messageId === 'om_root') return 'req_root_hit';
+      return 'req_parent_hit';
+    },
+    list() {
+      throw new Error('list() must not be called');
+    },
+  };
+  const rootHint = deriveContextHint({
+    message: { root_id: 'om_root', parent_id: 'om_parent' },
+    store: rootStore,
+  });
+  assert.equal(rootHint.related_request_id, 'req_root_hit');
+  assert.deepEqual(calls, [['find', 'om_root']]);
+
+  // Throwing or invalid return from findRequestIdByMessageId fails closed to null without calling list().
+  assert.equal(
+    deriveContextHint({
+      message: { root_id: 'om_root' },
+      store: {
+        findRequestIdByMessageId() {
+          throw new Error('index corrupt');
+        },
+        list() {
+          throw new Error('list() must not be called');
+        },
+      },
+    }).related_request_id,
+    null,
+  );
+  assert.equal(
+    deriveContextHint({
+      message: { root_id: 'om_root' },
+      store: {
+        findRequestIdByMessageId() {
+          return '';
+        },
+      },
+    }).related_request_id,
+    null,
+  );
+});
+
+test('context-hint: disk-backed HitlRequestStore resolves root_id over parent_id and breaks ties lexically via index', (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'requests.json');
+  const writer = new HitlRequestStore({ filePath: file, now: () => new Date('2026-12-17T12:00:00.000Z') });
+  const makeReq = (request_id) =>
+    normalizeDecisionRequest({
+      request_id,
+      source_bot: 'router',
+      kind: 'approval',
+      title: 'Decision',
+      summary: 'Summary',
+    });
+  writer.register(makeReq('req_a_parent'), { message_id: 'om_parent', chat_id: 'oc_1' });
+  writer.register(makeReq('req_z_root'), { message_id: 'om_root', chat_id: 'oc_1' });
+  writer.register(makeReq('req_b_root'), { message_id: '  om_root  ', chat_id: 'oc_1' });
+
+  const reader = new HitlRequestStore({ filePath: file });
+  // Spy on list() to prove the indexed path is used instead of a full-store scan.
+  reader.list = () => {
+    throw new Error('deriveContextHint must not call store.list() on HitlRequestStore');
+  };
+
+  const hint = deriveContextHint({
+    message: { root_id: ' om_root ', parent_id: ' om_parent ' },
+    store: reader,
+  });
+  assert.deepEqual(hint, {
+    has_explicit_mention: false,
+    thread_root_id: 'om_root',
+    related_request_id: 'req_b_root',
+    delivery_intent: 'steer',
+  });
+
+  const parentOnly = deriveContextHint({
+    message: { root_id: '', parent_id: 'om_parent' },
+    store: reader,
+  });
+  assert.equal(parentOnly.related_request_id, 'req_a_parent');
+  assert.equal(parentOnly.delivery_intent, 'steer');
+
+  const miss = deriveContextHint({
+    message: { root_id: 'om_unknown', parent_id: 'om_also_unknown' },
+    store: reader,
+  });
+  assert.equal(miss.related_request_id, null);
+  assert.equal(miss.delivery_intent, 'queue');
 });

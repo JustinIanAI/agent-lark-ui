@@ -28,10 +28,13 @@ export const COMPACTION_STATUSES = new Set(['applied', 'failed', 'invalidated', 
 export const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 export const REVISION_FILE_RE = /^r-([0-9a-f]{64})\.r(\d{6})\.json$/;
 export const SUBJECT_GEN_FILE_RE = /^s-([0-9a-f]{64})\.g(\d{6})\.json$/;
+export const MESSAGE_INDEX_FILE_RE = /^m-([0-9a-f]{64})\.([0-9a-f]{64})\.json$/;
 export const SHARD_DIR_RE = /^[0-9a-f]{2}$/;
 export const ACTIVE_SUBDIR = 'active';
 export const TOMBSTONES_SUBDIR = 'tombstones';
 export const SUBJECTS_SUBDIR = 'subjects';
+export const MESSAGES_SUBDIR = 'messages';
+export const MESSAGE_INDEX_MARKER = '.messages-index-v1.json';
 export const TMP_FILE_PREFIX = '.tmp-';
 export const ORPHAN_TMP_MAX_AGE_MS = 10 * 60_000;
 export const GENERATION_ALLOC_ATTEMPTS = 8;
@@ -120,6 +123,22 @@ export function tombstoneShardDir(storeDir, hash) {
 
 export function subjectShardDir(storeDir, subjectHash) {
   return path.join(storeDir, SUBJECTS_SUBDIR, shardPrefix(subjectHash));
+}
+
+export function normalizeMessageId(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed === '' ? null : trimmed;
+}
+
+export function messageShardDir(storeDir, messageHash) {
+  return path.join(storeDir, MESSAGES_SUBDIR, shardPrefix(messageHash));
+}
+
+export function messageIndexPath(storeDir, messageId, requestId) {
+  const msgHash = sha256Hex(messageId);
+  const reqHash = sha256Hex(requestId);
+  return path.join(messageShardDir(storeDir, msgHash), `m-${msgHash}.${reqHash}.json`);
 }
 
 export function revisionPath(storeDir, requestId, revision) {
@@ -329,6 +348,36 @@ export function parseRevisionText(text, file, { expectedHash, expectedRevision, 
     revision: parsed.revision,
     writeId: parsed.write_id,
     record: parsed.record,
+  };
+}
+
+export function parseMessageIndexText(text, file, { expectedMessageHash, expectedRequestHash }) {
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new HitlStoreError(`HITL message index file is corrupt (${file}); refusing to read.`, { cause: error });
+  }
+  const normalizedMessageId = normalizeMessageId(parsed?.message_id);
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    parsed.store_version !== STORE_VERSION ||
+    normalizedMessageId === null ||
+    typeof parsed.request_id !== 'string' ||
+    parsed.request_id === ''
+  ) {
+    throw new HitlStoreError(`HITL message index file is corrupt (${file}); invalid envelope.`);
+  }
+  if (expectedMessageHash && sha256Hex(normalizedMessageId) !== expectedMessageHash) {
+    throw new HitlStoreError(`HITL message index file is corrupt (${file}); message_id hash mismatch.`);
+  }
+  if (expectedRequestHash && sha256Hex(parsed.request_id) !== expectedRequestHash) {
+    throw new HitlStoreError(`HITL message index file is corrupt (${file}); request_id hash mismatch.`);
+  }
+  return {
+    messageId: normalizedMessageId,
+    requestId: parsed.request_id,
   };
 }
 

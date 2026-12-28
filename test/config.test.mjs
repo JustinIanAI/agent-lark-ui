@@ -883,9 +883,11 @@ test('outboxDrainMs and outboxCompactMs expose safe defaults while keeping outbo
   assert.equal(defaults.outboxDrainMs, 5_000);
   assert.equal(defaults.outboxCompactMs, 3_600_000);
   assert.equal(defaults.outboxConcurrency, 4);
+  assert.equal(defaults.outboxTombstoneRetentionMs, 7 * 86_400_000);
   assert.equal(describeConfig(defaults).outbox_drain_ms, 5_000);
   assert.equal(describeConfig(defaults).outbox_compact_ms, 3_600_000);
   assert.equal(describeConfig(defaults).outbox_concurrency, 4);
+  assert.equal(describeConfig(defaults).outbox_tombstone_retention_ms, 7 * 86_400_000);
 
   const overridden = loadConfig({
     env: {
@@ -893,6 +895,7 @@ test('outboxDrainMs and outboxCompactMs expose safe defaults while keeping outbo
       AGENT_OUTBOX_DRAIN_MS: '0',
       AGENT_OUTBOX_COMPACT_MS: '60000',
       AGENT_OUTBOX_CONCURRENCY: '2',
+      AGENT_OUTBOX_TOMBSTONE_RETENTION_MS: '86400000',
     },
     envFile,
   });
@@ -900,6 +903,16 @@ test('outboxDrainMs and outboxCompactMs expose safe defaults while keeping outbo
   assert.equal(overridden.outboxDrainMs, 0);
   assert.equal(overridden.outboxCompactMs, 60_000);
   assert.equal(overridden.outboxConcurrency, 2);
+  assert.equal(overridden.outboxTombstoneRetentionMs, 86_400_000);
+  assert.equal(describeConfig(overridden).outbox_tombstone_retention_ms, 86_400_000);
+
+  const feishuFallback = loadConfig({
+    env: {
+      FEISHU_OUTBOX_TOMBSTONE_RETENTION_MS: '0',
+    },
+    envFile,
+  });
+  assert.equal(feishuFallback.outboxTombstoneRetentionMs, 0);
 
   assert.throws(
     () => loadConfig({ env: { AGENT_OUTBOX_DRAIN_MS: '-1' }, envFile }),
@@ -912,6 +925,14 @@ test('outboxDrainMs and outboxCompactMs expose safe defaults while keeping outbo
   assert.throws(
     () => loadConfig({ env: { AGENT_OUTBOX_CONCURRENCY: '0' }, envFile }),
     (error) => error instanceof ConfigError,
+  );
+  assert.throws(
+    () => loadConfig({ env: { AGENT_OUTBOX_TOMBSTONE_RETENTION_MS: '-1' }, envFile }),
+    /** @type {(error: any) => any} */ ((error) => error instanceof ConfigError),
+  );
+  assert.throws(
+    () => loadConfig({ env: { FEISHU_OUTBOX_TOMBSTONE_RETENTION_MS: 'nope' }, envFile }),
+    /** @type {(error: any) => any} */ ((error) => error instanceof ConfigError),
   );
 });
 

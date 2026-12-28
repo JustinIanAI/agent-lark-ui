@@ -9,6 +9,7 @@ import path from 'node:path';
 import {
   DEFAULT_FEISHU_API_TIMEOUT_MS,
   DEFAULT_MEDIA_STREAM_TIMEOUT_MS,
+  DEFAULT_OUTBOX_TOMBSTONE_RETENTION_MS,
   DEFAULT_WEBHOOK_MAX_RETRIES,
   WEBHOOK_FORMATS,
 } from '../internal/defaults.mjs';
@@ -37,6 +38,8 @@ export const DEFAULT_OUTBOX_DRAIN_MS = 5_000;
 export const DEFAULT_OUTBOX_COMPACT_MS = 3_600_000;
 /** Default max concurrent deliveries per outbox drain pass. */
 export const DEFAULT_OUTBOX_CONCURRENCY = 4;
+/** Default retention window (ms) for archived outbox tombstones (7 days). */
+export { DEFAULT_OUTBOX_TOMBSTONE_RETENTION_MS };
 /** Default periodic inbound inbox GC interval (ms) when inboundInboxDir is enabled. */
 export const DEFAULT_INBOUND_GC_MS = 300_000;
 /** Default max concurrent chats polled during an inbound reconciliation sweep. */
@@ -551,6 +554,11 @@ export function parsePersistenceConfig({ getAny, packageRoot = PACKAGE_ROOT, cwd
     DEFAULT_OUTBOX_CONCURRENCY,
     'AGENT_OUTBOX_CONCURRENCY (or FEISHU_OUTBOX_CONCURRENCY)',
   );
+  const outboxTombstoneRetentionMs = parseNonNegativeInt(
+    getAny(['AGENT_OUTBOX_TOMBSTONE_RETENTION_MS', 'FEISHU_OUTBOX_TOMBSTONE_RETENTION_MS']),
+    DEFAULT_OUTBOX_TOMBSTONE_RETENTION_MS,
+    'AGENT_OUTBOX_TOMBSTONE_RETENTION_MS (or FEISHU_OUTBOX_TOMBSTONE_RETENTION_MS)',
+  );
 
   const auditRaw = getAny(['AGENT_LARK_AUDIT_PATH', 'FEISHU_AUDIT_PATH']).trim();
   const auditPath = auditRaw ? path.resolve(auditRaw) : null;
@@ -564,6 +572,7 @@ export function parsePersistenceConfig({ getAny, packageRoot = PACKAGE_ROOT, cwd
     outboxDrainMs,
     outboxCompactMs,
     outboxConcurrency,
+    outboxTombstoneRetentionMs,
     auditPath,
     feedDedupPath,
   };

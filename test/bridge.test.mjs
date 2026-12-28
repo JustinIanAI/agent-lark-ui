@@ -1728,6 +1728,7 @@ test('startBridge schedules outbox draining on startup, interval, and onReconnec
       outboxPath,
       outboxDrainMs: 25,
       outboxCompactMs: 0,
+      outboxTombstoneRetentionMs: 5_000,
       webhookFormat: 'orca-inbound',
       webhookMaxRetries: 0,
     }),
@@ -1791,6 +1792,13 @@ test('startBridge schedules outbox draining on startup, interval, and onReconnec
   });
   await new Promise((resolve) => setTimeout(resolve, 80));
   assert.equal(patchCalls.length, 2, 'stopped scheduler must not drain further entries');
+
+  // Verify startBridge wired config.outboxTombstoneRetentionMs (5_000 ms) into bridge.outboxStore.
+  const compactAt = Date.now() + 86_400_000 + 60_000;
+  const compactedRes = bridge.outboxStore.compact(compactAt);
+  assert.ok(compactedRes.compacted >= 3);
+  const prunedRes = bridge.outboxStore.compact(compactAt + 5_000);
+  assert.equal(prunedRes.pruned, compactedRes.compacted);
 });
 
 function makeDeferred() {

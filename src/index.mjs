@@ -68,6 +68,7 @@ export {
   DEFAULT_LEASE_MS,
   OUTBOX_MAX_ENTRY_BYTES,
   OUTBOX_COMPACT_AFTER_MS,
+  DEFAULT_OUTBOX_TOMBSTONE_RETENTION_MS,
 } from './outbox-store.mjs';
 
 export {

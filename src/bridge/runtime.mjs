@@ -114,6 +114,9 @@ export async function startBridge({
         filePath: config.outboxPath,
         scrubber: (text) => scrubConfiguredSecrets(text, configuredSecrets),
         auditLog,
+        ...(config.outboxTombstoneRetentionMs !== undefined
+          ? { tombstoneRetentionMs: config.outboxTombstoneRetentionMs }
+          : {}),
       })
     : null;
   const outboxScheduler = outboxStore

@@ -17,3 +17,6 @@ export const DEFAULT_MEDIA_STREAM_TIMEOUT_MS = 30_000;
 
 /** Default per-request HTTP timeout (ms) applied to Feishu/Lark SDK clients. */
 export const DEFAULT_FEISHU_API_TIMEOUT_MS = 15_000;
+
+/** Default retention window (ms) for archived outbox tombstones (7 days). */
+export const DEFAULT_OUTBOX_TOMBSTONE_RETENTION_MS = 7 * 86_400_000;

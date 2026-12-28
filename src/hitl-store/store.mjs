@@ -72,9 +72,9 @@ export class HitlRequestStore {
 
     this.#storage = createHitlStorage(this.#ctx);
     this.#asyncStorage = createHitlAsyncStorage(this.#ctx, this.#storage);
-    const generations = createHitlGenerations(this.#ctx, this.#storage);
+    const generations = createHitlGenerations(this.#ctx, this.#storage, this.#asyncStorage);
     this.#storage.setAfterWrite(generations.afterWrite);
-    this.#maintenance = createHitlMaintenance(this.#ctx, this.#storage, generations);
+    this.#maintenance = createHitlMaintenance(this.#ctx, this.#storage, generations, this.#asyncStorage);
     this.#supersession = createHitlSupersession(this.#ctx, this.#storage, generations, this.#maintenance);
     const { reclaimStaleProcessing: recoverStale, ...leaseOps } = createHitlLeases(
       this.#ctx,
@@ -159,6 +159,11 @@ export class HitlRequestStore {
   /** @param {{ now?: Date|string|number }} [options] */
   maintain(options = {}) {
     return this.#maintenance.maintain(options);
+  }
+
+  /** @param {{ now?: Date|string|number }} [options] */
+  async maintainAsync(options = {}) {
+    return this.#maintenance.maintainAsync(options);
   }
 
   /** @param {{ now?: Date|string|number }} [options] */

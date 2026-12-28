@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -1036,4 +1037,521 @@ test('invalidateSuperseded and registerAndSupersede fall back cleanly when subje
     ['req_unindexed_b'],
   );
   assert.equal(store.get('req_unindexed_b')?.status, 'invalidated');
+});
+
+async function measureMaxTimerStall(fn, intervalMs = 5) {
+  let lastTick = performance.now();
+  let maxStallMs = 0;
+  const probe = setInterval(() => {
+    const now = performance.now();
+    const stall = Math.max(0, now - lastTick - intervalMs);
+    if (stall > maxStallMs) maxStallMs = stall;
+    lastTick = now;
+  }, intervalMs);
+  try {
+    const result = await fn();
+    const finalStall = Math.max(0, performance.now() - lastTick - intervalMs);
+    if (finalStall > maxStallMs) maxStallMs = finalStall;
+    return { result, maxStallMs };
+  } finally {
+    clearInterval(probe);
+  }
+}
+
+test('maintainAsync() matches maintain() parity: orphan temps, leftovers, compaction, generation pruning, and bounded hash cache', async (t) => {
+  // 1. In-memory store and missing store dir return zeroed no-op shape.
+  const memStore = new HitlRequestStore({ filePath: null });
+  assert.deepEqual(await memStore.maintainAsync(), {
+    ok: true,
+    compacted: 0,
+    swept_temps: 0,
+    cleaned_leftovers: 0,
+    pruned_generations: 0,
+  });
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-maintain-async-parity-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const storePath = path.join(dir, 'hitl.json');
+  const storeDir = `${storePath}.d`;
+  const nowMs = Date.parse('2026-12-20T12:00:00.000Z');
+  const oldBaseMs = nowMs - 48 * 3600_000;
+
+  const missingDirStore = new HitlRequestStore({ filePath: storePath, now: () => new Date(nowMs) });
+  assert.deepEqual(await missingDirStore.maintainAsync(), {
+    ok: true,
+    compacted: 0,
+    swept_temps: 0,
+    cleaned_leftovers: 0,
+    pruned_generations: 0,
+  });
+
+  // 2. Seed storeDir with orphan temps, crash-leftover revision beneath tombstone,
+  // COMPACT_AFTER_RECORDS + 8 eligible terminal records, and prunable subject generations.
+  const activeRoot = path.join(storeDir, 'active');
+  fs.mkdirSync(activeRoot, { recursive: true, mode: 0o700 });
+
+  // Orphan temp files: one stale dead-PID temp (should sweep), one fresh live-PID temp (should keep).
+  const staleTmp = path.join(storeDir, '.tmp-99999999-stale-orphan');
+  const freshTmp = path.join(storeDir, `.tmp-${process.pid}-fresh-active`);
+  fs.writeFileSync(staleTmp, '{}');
+  fs.writeFileSync(freshTmp, '{}');
+  const staleAt = new Date(nowMs - 20 * 60_000);
+  fs.utimesSync(staleTmp, staleAt, staleAt);
+  const freshAt = new Date();
+  fs.utimesSync(freshTmp, freshAt, freshAt);
+
+  // Crash-leftover lower revision in active/<shard>/ beneath a flat tombstone in storeDir.
+  const leftoverId = 'req_leftover_async';
+  const leftoverHash = sha256Hex(leftoverId);
+  const leftoverActDir = path.join(activeRoot, leftoverHash.slice(0, 2));
+  fs.mkdirSync(leftoverActDir, { recursive: true, mode: 0o700 });
+  const leftoverRev1 = path.join(leftoverActDir, `r-${leftoverHash}.r000001.json`);
+  const leftoverTombFlat = path.join(storeDir, `r-${leftoverHash}.r000002.json`);
+  fs.writeFileSync(
+    leftoverRev1,
+    JSON.stringify({
+      store_version: 2,
+      revision: 1,
+      write_id: 'w-leftover-1',
+      record: {
+        request_id: leftoverId,
+        status: 'invalidated',
+        created_at: new Date(oldBaseMs).toISOString(),
+        updated_at: new Date(oldBaseMs).toISOString(),
+        request: { request_id: leftoverId },
+      },
+    }),
+  );
+  fs.writeFileSync(
+    leftoverTombFlat,
+    JSON.stringify({
+      store_version: 2,
+      revision: 2,
+      write_id: 'w-leftover-2',
+      record: {
+        request_id: leftoverId,
+        status: COMPACTED_STATUS,
+        compacted_at: new Date(oldBaseMs + 1000).toISOString(),
+      },
+    }),
+  );
+
+  // Seed COMPACT_AFTER_RECORDS + 8 eligible terminal records.
+  const excess = 8;
+  for (let i = 0; i < COMPACT_AFTER_RECORDS + excess; i += 1) {
+    const id = `req_async_term_${String(i).padStart(4, '0')}`;
+    const hash = sha256Hex(id);
+    const shardDir = path.join(activeRoot, hash.slice(0, 2));
+    fs.mkdirSync(shardDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      path.join(shardDir, `r-${hash}.r000001.json`),
+      JSON.stringify({
+        store_version: 2,
+        revision: 1,
+        write_id: `w-at-${i}`,
+        record: {
+          request_id: id,
+          status: 'invalidated',
+          created_at: new Date(oldBaseMs + i * 1000).toISOString(),
+          updated_at: new Date(oldBaseMs + i * 1000).toISOString(),
+          expires_at: null,
+          processing: null,
+          resolution: null,
+          execution: null,
+          request: { request_id: id },
+        },
+      }),
+    );
+  }
+
+  // Seed subject generations: g1..g4 pointing to terminal records, g5 bound active Gmax.
+  const subject = 'pr:acme/service#async-prune';
+  const subjectHash = sha256Hex(subject);
+  const subjectDir = path.join(storeDir, 'subjects', subjectHash.slice(0, 2));
+  fs.mkdirSync(subjectDir, { recursive: true, mode: 0o700 });
+  for (let g = 1; g <= 4; g += 1) {
+    const reqId = `req_async_term_${String(g).padStart(4, '0')}`;
+    fs.writeFileSync(
+      path.join(subjectDir, `s-${subjectHash}.g${String(g).padStart(6, '0')}.json`),
+      JSON.stringify({
+        store_version: 2,
+        generation: g,
+        subject_id: subject,
+        request_id: reqId,
+        subject_revision: `rev_${g}`,
+        created_at: new Date(oldBaseMs + g * 1000).toISOString(),
+      }),
+    );
+  }
+  const boundId = 'req_async_bound_g5';
+  const boundHash = sha256Hex(boundId);
+  const boundShard = path.join(activeRoot, boundHash.slice(0, 2));
+  fs.mkdirSync(boundShard, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(
+    path.join(boundShard, `r-${boundHash}.r000001.json`),
+    JSON.stringify({
+      store_version: 2,
+      revision: 1,
+      write_id: 'w-bound-g5',
+      record: {
+        request_id: boundId,
+        status: 'pending',
+        subject_id: subject,
+        subject_generation: 5,
+        created_at: new Date(nowMs - 5_000).toISOString(),
+        updated_at: new Date(nowMs - 5_000).toISOString(),
+        request: { request_id: boundId, subject_id: subject, subject_revision: 'rev_5' },
+      },
+    }),
+  );
+  fs.writeFileSync(
+    path.join(subjectDir, `s-${subjectHash}.g000005.json`),
+    JSON.stringify({
+      store_version: 2,
+      generation: 5,
+      subject_id: subject,
+      request_id: boundId,
+      subject_revision: 'rev_5',
+      created_at: new Date(nowMs - 5_000).toISOString(),
+    }),
+  );
+
+  const cap = 5;
+  const store = new HitlRequestStore({
+    filePath: storePath,
+    now: () => new Date(nowMs),
+    maxKnownCompactedHashes: cap,
+  });
+  const res = await store.maintainAsync();
+  assert.equal(res.ok, true);
+  assert.equal(res.swept_temps, 1);
+  assert.equal(res.cleaned_leftovers, 1);
+  assert.equal(res.compacted, excess);
+  assert.equal(res.pruned_generations, 4);
+
+  // Verify filesystem side effects match maintain().
+  assert.equal(fs.existsSync(staleTmp), false);
+  assert.equal(fs.existsSync(freshTmp), true);
+  assert.equal(fs.existsSync(leftoverRev1), false);
+  assert.equal(fs.existsSync(leftoverTombFlat), false);
+  assert.equal(
+    fs.existsSync(path.join(storeDir, 'tombstones', leftoverHash.slice(0, 2), `r-${leftoverHash}.r000002.json`)),
+    true,
+  );
+  assert.equal(store.knownCompactedHashCount, cap);
+  for (let i = 0; i < excess; i += 1) {
+    const id = `req_async_term_${String(i).padStart(4, '0')}`;
+    assert.equal(store.get(id), null);
+    assert.equal(store.resolve(id, { choice_id: 'approve' }).reason, 'compacted');
+  }
+  assert.equal(fs.readdirSync(subjectDir).length, 1);
+  assert.equal(fs.existsSync(path.join(subjectDir, `s-${subjectHash}.g000005.json`)), true);
+});
+
+test('maintainAsync() preserves Rule A crash-window orphans above bound Gmax during subject generation pruning', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-maintain-async-rule-a-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const storePath = path.join(dir, 'hitl.json');
+  const storeDir = `${storePath}.d`;
+  const activeRoot = path.join(storeDir, 'active');
+  const nowMs = Date.parse('2026-12-20T12:00:00.000Z');
+  const oldBaseMs = nowMs - 48 * 3600_000;
+
+  // Seed COMPACT_AFTER_RECORDS + 2 eligible terminal records so compaction triggers generation pruning.
+  for (let i = 0; i < COMPACT_AFTER_RECORDS + 2; i += 1) {
+    const id = `req_ra_term_${String(i).padStart(4, '0')}`;
+    const hash = sha256Hex(id);
+    const shardDir = path.join(activeRoot, hash.slice(0, 2));
+    fs.mkdirSync(shardDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      path.join(shardDir, `r-${hash}.r000001.json`),
+      JSON.stringify({
+        store_version: 2,
+        revision: 1,
+        write_id: `w-ra-${i}`,
+        record: {
+          request_id: id,
+          status: 'invalidated',
+          created_at: new Date(oldBaseMs + i * 1000).toISOString(),
+          updated_at: new Date(oldBaseMs + i * 1000).toISOString(),
+          request: { request_id: id },
+        },
+      }),
+    );
+  }
+
+  const subject = 'pr:acme/service#async-rule-a';
+  const subjectHash = sha256Hex(subject);
+  const subjectDir = path.join(storeDir, 'subjects', subjectHash.slice(0, 2));
+  fs.mkdirSync(subjectDir, { recursive: true, mode: 0o700 });
+
+  const store = new HitlRequestStore({ filePath: storePath, now: () => new Date(nowMs) });
+  // g1..g2 terminal, g3 bound Gmax, g4 unbound crash-window orphan above Gmax.
+  for (let g = 1; g <= 2; g += 1) {
+    fs.writeFileSync(
+      path.join(subjectDir, `s-${subjectHash}.g${String(g).padStart(6, '0')}.json`),
+      JSON.stringify({
+        store_version: 2,
+        generation: g,
+        subject_id: subject,
+        request_id: `req_ra_term_${String(g).padStart(4, '0')}`,
+        subject_revision: `rev_${g}`,
+        created_at: new Date(oldBaseMs + g * 1000).toISOString(),
+      }),
+    );
+  }
+  const bound = store.registerAndSupersede(
+    {
+      request_id: 'req_ra_bound',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Bound Gmax',
+      summary: 'Active bound generation',
+      subject_id: subject,
+      subject_revision: 'rev_3',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_bound', chat_id: 'oc_1' },
+  );
+  assert.equal(bound.ok, true);
+  assert.equal(bound.record.subject_generation, 3);
+
+  store.register(
+    {
+      request_id: 'req_ra_orphan_g4',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Rule A orphan',
+      summary: 'Unbound crash-window orphan above Gmax',
+      subject_id: subject,
+      subject_revision: 'rev_4',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_orphan', chat_id: 'oc_1' },
+  );
+  fs.writeFileSync(
+    path.join(subjectDir, `s-${subjectHash}.g000004.json`),
+    JSON.stringify({
+      store_version: 2,
+      generation: 4,
+      subject_id: subject,
+      request_id: 'req_ra_orphan_g4',
+      subject_revision: 'rev_4',
+      created_at: new Date(nowMs).toISOString(),
+    }),
+  );
+
+  const res = await store.maintainAsync();
+  assert.equal(res.ok, true);
+  assert.equal(res.compacted, 2);
+  assert.equal(res.pruned_generations, 2);
+  assert.equal(fs.existsSync(path.join(subjectDir, `s-${subjectHash}.g000001.json`)), false);
+  assert.equal(fs.existsSync(path.join(subjectDir, `s-${subjectHash}.g000002.json`)), false);
+  assert.equal(fs.existsSync(path.join(subjectDir, `s-${subjectHash}.g000003.json`)), true);
+  assert.equal(fs.existsSync(path.join(subjectDir, `s-${subjectHash}.g000004.json`)), true);
+  assert.equal(store.get('req_ra_orphan_g4')?.status, 'pending');
+});
+
+test('maintainAsync() fails closed on corrupt revision and subject-generation files', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-maintain-async-corrupt-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const storePath = path.join(dir, 'hitl.json');
+  const storeDir = `${storePath}.d`;
+  const id = 'req_corrupt_leftover';
+  const hash = sha256Hex(id);
+  const shardDir = path.join(storeDir, 'active', hash.slice(0, 2));
+  fs.mkdirSync(shardDir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(shardDir, `r-${hash}.r000001.json`), '{corrupt json');
+  fs.writeFileSync(
+    path.join(shardDir, `r-${hash}.r000002.json`),
+    JSON.stringify({
+      store_version: 2,
+      revision: 2,
+      write_id: 'w-2',
+      record: {
+        request_id: id,
+        status: COMPACTED_STATUS,
+        compacted_at: '2026-12-19T00:00:00.000Z',
+      },
+    }),
+  );
+
+  const store = new HitlRequestStore({ filePath: storePath });
+  await assert.rejects(
+    () => store.maintainAsync(),
+    (error) => error instanceof HitlStoreError,
+  );
+  // Fail-closed: corrupt lower revision must not be unlinked.
+  assert.equal(fs.existsSync(path.join(shardDir, `r-${hash}.r000001.json`)), true);
+});
+
+test('maintainAsync() skips concurrently mutated candidates and CAS EEXIST conflicts safely', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-maintain-async-race-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const storePath = path.join(dir, 'hitl.json');
+  const storeDir = `${storePath}.d`;
+  const activeRoot = path.join(storeDir, 'active');
+  const nowMs = Date.parse('2026-12-20T12:00:00.000Z');
+  const oldBaseMs = nowMs - 48 * 3600_000;
+
+  const excess = 4;
+  for (let i = 0; i < COMPACT_AFTER_RECORDS + excess; i += 1) {
+    const id = `req_race_${String(i).padStart(4, '0')}`;
+    const hash = sha256Hex(id);
+    const shardDir = path.join(activeRoot, hash.slice(0, 2));
+    fs.mkdirSync(shardDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      path.join(shardDir, `r-${hash}.r000001.json`),
+      JSON.stringify({
+        store_version: 2,
+        revision: 1,
+        write_id: `w-race-${i}`,
+        record: {
+          request_id: id,
+          status: 'invalidated',
+          created_at: new Date(oldBaseMs + i * 1000).toISOString(),
+          updated_at: new Date(oldBaseMs + i * 1000).toISOString(),
+          request: { request_id: id },
+        },
+      }),
+    );
+  }
+
+  // Candidate 0 will encounter a CAS EEXIST conflict during publishRevisionAsync.
+  const conflictId = 'req_race_0000';
+  const conflictHash = sha256Hex(conflictId);
+  const conflictTarget = path.resolve(activeRoot, conflictHash.slice(0, 2), `r-${conflictHash}.r000002.json`);
+
+  // Candidate 1 will be mutated to revision 2 before its pre-compaction readStateAsync check.
+  const mutatedId = 'req_race_0001';
+  const mutatedHash = sha256Hex(mutatedId);
+  const mutatedShardDir = path.resolve(activeRoot, mutatedHash.slice(0, 2));
+
+  const originalLink = fsPromises.link;
+  const originalReaddir = fsPromises.readdir;
+  let conflictInjected = false;
+  let mutationInjected = false;
+  let activeShardScanCount = 0;
+
+  /** @type {any} */ (fsPromises).readdir = async (target, ...rest) => {
+    const resolved = path.resolve(String(target));
+    if (resolved === mutatedShardDir) {
+      activeShardScanCount += 1;
+      // Scan 1 is cleanupCompactedLeftoversAsync, Scan 2 is collectActiveRevisionFilesAsync,
+      // Scan 3 is readAllRevisionGroupsAsync, Scan 4 is readStateAsync for candidate 1.
+      if (activeShardScanCount === 4 && !mutationInjected) {
+        mutationInjected = true;
+        fs.writeFileSync(
+          path.join(mutatedShardDir, `r-${mutatedHash}.r000002.json`),
+          JSON.stringify({
+            store_version: 2,
+            revision: 2,
+            write_id: 'w-concurrent-mutation',
+            record: {
+              request_id: mutatedId,
+              status: 'invalidated',
+              created_at: new Date(oldBaseMs + 1000).toISOString(),
+              updated_at: new Date(nowMs - 1000).toISOString(),
+              request: { request_id: mutatedId },
+            },
+          }),
+        );
+      }
+    }
+    return originalReaddir(target, ...rest);
+  };
+
+  /** @type {any} */ (fsPromises).link = async (existingPath, newPath) => {
+    if (!conflictInjected && path.resolve(String(newPath)) === conflictTarget) {
+      conflictInjected = true;
+      const err = Object.assign(new Error('EEXIST: file already exists'), { code: 'EEXIST' });
+      throw err;
+    }
+    return originalLink(existingPath, newPath);
+  };
+
+  const store = new HitlRequestStore({ filePath: storePath, now: () => new Date(nowMs) });
+  try {
+    const res = await store.maintainAsync();
+    assert.equal(res.ok, true);
+    assert.equal(conflictInjected, true);
+    assert.equal(mutationInjected, true);
+    // Candidates 2 and 3 compact; candidate 0 (CAS EEXIST) and candidate 1 (concurrent mutation) are skipped.
+    assert.equal(res.compacted, 2);
+    assert.equal(store.get(conflictId)?.status, 'invalidated');
+    assert.equal(store.get(mutatedId)?.status, 'invalidated');
+    assert.equal(store.get('req_race_0002'), null);
+    assert.equal(store.get('req_race_0003'), null);
+  } finally {
+    /** @type {any} */ (fsPromises).link = originalLink;
+    /** @type {any} */ (fsPromises).readdir = originalReaddir;
+  }
+});
+
+test('maintainAsync() keeps event-loop timer latency <50ms during 1,500-record scan and 100-record compaction', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-maintain-async-latency-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const storePath = path.join(dir, 'hitl.json');
+  const storeDir = `${storePath}.d`;
+  const activeRoot = path.join(storeDir, 'active');
+  const nowMs = Date.parse('2026-12-20T12:00:00.000Z');
+  const oldBaseMs = nowMs - 48 * 3600_000;
+
+  for (let b = 0; b < 256; b += 1) {
+    fs.mkdirSync(path.join(activeRoot, b.toString(16).padStart(2, '0')), { recursive: true, mode: 0o700 });
+  }
+
+  const seedRange = (start, end) => {
+    for (let i = start; i < end; i += 1) {
+      const id = `req_lat_${String(i).padStart(4, '0')}`;
+      const hash = sha256Hex(id);
+      const shardDir = path.join(activeRoot, hash.slice(0, 2));
+      fs.writeFileSync(
+        path.join(shardDir, `r-${hash}.r000001.json`),
+        JSON.stringify({
+          store_version: 2,
+          revision: 1,
+          write_id: `w-lat-${i}`,
+          record: {
+            request_id: id,
+            status: 'invalidated',
+            created_at: new Date(oldBaseMs + i * 1000).toISOString(),
+            updated_at: new Date(oldBaseMs + i * 1000).toISOString(),
+            expires_at: null,
+            processing: null,
+            resolution: null,
+            execution: null,
+            request: { request_id: id },
+          },
+        }),
+      );
+    }
+  };
+
+  // Phase 1: 1,500 records (scan-only, below COMPACT_AFTER_RECORDS).
+  seedRange(0, 1500);
+  const store = new HitlRequestStore({ filePath: storePath, now: () => new Date(nowMs) });
+  const scan1500 = await measureMaxTimerStall(() => store.maintainAsync());
+  assert.equal(scan1500.result.ok, true);
+  assert.equal(scan1500.result.compacted, 0);
+  assert.ok(
+    scan1500.maxStallMs < 50,
+    `maintainAsync() 1,500-record scan must keep event-loop stall <50ms, got ${scan1500.maxStallMs.toFixed(2)}ms`,
+  );
+
+  // Phase 2: 2,100 records (compacts 100 records).
+  seedRange(1500, COMPACT_AFTER_RECORDS + 100);
+  const compact100 = await measureMaxTimerStall(() => store.maintainAsync());
+  assert.equal(compact100.result.ok, true);
+  assert.equal(compact100.result.compacted, 100);
+  assert.ok(
+    compact100.maxStallMs < 50,
+    `maintainAsync() 100-record compaction must keep event-loop stall <50ms, got ${compact100.maxStallMs.toFixed(2)}ms`,
+  );
 });

@@ -1255,3 +1255,73 @@ test('startBridge default mode keeps v0.9.1 timers/connected log and logs additi
   );
   bridge.stopBackgroundTimers();
 });
+
+test('startBridge hitlMaintainTimer awaits maintainAsync, skips overlapping ticks, logs sanitized errors, and supports sync fallback', async (t) => {
+  const dir = tempDir(t);
+  const intervals = installTimerSpy(t);
+  const { sdk } = makeFakeBridgeSdk();
+  const { lines, logger, output } = captureLogger();
+  const config = bridgeConfig({
+    localHitl: true,
+    webhookUrl: '',
+    webhookDisplay: '',
+    hitlStorePath: path.join(dir, 'hitl.json'),
+    hitlMaintainMs: 123_456,
+  });
+  const bridge = await startBridge({ config, logger, sdk });
+  const maintainHandle = intervals.find((handle) => handle.ms === 123_456);
+  assert.ok(maintainHandle, 'expected hitlMaintainTimer to be registered');
+
+  let asyncCalls = 0;
+  /** @type {(value: any) => void} */
+  let resolveFirst = () => {};
+  /** @type {(value: any) => void} */
+  let resolveInflight = () => {};
+  /** @type {any} */ (bridge.hitlStore).maintainAsync = () => {
+    asyncCalls += 1;
+    if (asyncCalls === 1) {
+      return new Promise((resolve) => {
+        resolveFirst = resolve;
+      });
+    }
+    if (asyncCalls === 2) {
+      return Promise.reject(new Error('disk failure leaking bridge-secret-sentinel'));
+    }
+    return new Promise((resolve) => {
+      resolveInflight = resolve;
+    });
+  };
+
+  // Tick 1 starts async maintenance; Tick 2 overlaps while Tick 1 is pending and must be skipped.
+  const tick1 = maintainHandle.fn();
+  assert.equal(asyncCalls, 1);
+  await maintainHandle.fn();
+  assert.equal(asyncCalls, 1, 'overlapping tick must be skipped while maintainAsync is running');
+  resolveFirst({ ok: true, compacted: 0, swept_temps: 0, cleaned_leftovers: 0, pruned_generations: 0 });
+  await tick1;
+
+  // Tick 3 rejects: error must be caught, logged with sanitized secrets, and reset the running guard.
+  await maintainHandle.fn();
+  assert.equal(asyncCalls, 2);
+  const warnLog = lines.find((line) => line.level === 'warn' && line.message === 'hitl store maintenance failed');
+  assert.ok(warnLog, 'expected warning log on maintainAsync rejection');
+  assert.equal(output().includes('bridge-secret-sentinel'), false);
+
+  // Tick 4 starts after error recovery; stopBackgroundTimers() during in-flight pass stops timer cleanly.
+  const tick4 = maintainHandle.fn();
+  assert.equal(asyncCalls, 3);
+  bridge.stopBackgroundTimers();
+  assert.equal(maintainHandle.cleared, true);
+  resolveInflight({ ok: true, compacted: 0, swept_temps: 0, cleaned_leftovers: 0, pruned_generations: 0 });
+  await tick4;
+
+  // Minimal mock fallback: when maintainAsync is absent, timer falls back to synchronous maintain().
+  let syncCalls = 0;
+  /** @type {any} */ (bridge.hitlStore).maintainAsync = undefined;
+  /** @type {any} */ (bridge.hitlStore).maintain = () => {
+    syncCalls += 1;
+    return { ok: true, compacted: 0, swept_temps: 0, cleaned_leftovers: 0, pruned_generations: 0 };
+  };
+  await maintainHandle.fn();
+  assert.equal(syncCalls, 1);
+});

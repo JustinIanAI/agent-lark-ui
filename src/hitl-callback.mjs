@@ -33,6 +33,8 @@ import { sanitizeError } from './error-redact.mjs';
 const MAX_INPUT_CHARS = 2000;
 // BLOCK-2 (Codex R1): card-level allowlist entry shape — same as REQ-RA-008.
 const OPEN_ID_ALLOWLIST_RE = /^ou_[A-Za-z0-9_-]{6,64}$/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 function str(value) {
   return typeof value === 'string' ? value : '';
@@ -101,46 +103,58 @@ function extractInputText(action) {
   return raw.trim().slice(0, MAX_INPUT_CHARS);
 }
 
-function resolvedResponse(record, content) {
+function resolvedResponse(record, content, renderOptions) {
   return {
     toast: { type: 'warning', content },
-    card: rawCard(renderResolvedDecisionCard(record.request, record.resolution)),
+    card: rawCard(renderResolvedDecisionCard(record.request, record.resolution, renderOptions)),
   };
 }
 
-function expiredResponse(record, content, at) {
+function expiredResponse(record, content, at, renderOptions) {
   return {
     toast: { type: 'warning', content },
     card: rawCard(
-      renderExpiredDecisionCard(record.request, {
-        reason: record.expired_reason ?? '该决策已超过有效期',
-        at,
-      }),
+      renderExpiredDecisionCard(
+        record.request,
+        {
+          reason: record.expired_reason ?? '该决策已超过有效期',
+          at,
+        },
+        renderOptions,
+      ),
     ),
   };
 }
 
-function invalidatedResponse(record, content, at) {
+function invalidatedResponse(record, content, at, renderOptions) {
   return {
     toast: { type: 'warning', content },
     card: rawCard(
-      renderInvalidatedDecisionCard(record.request, {
-        reason: record.invalidated_reason ?? '对象版本已更新',
-        superseded_by: record.superseded_by ?? null,
-        at: record.invalidated_at ?? at,
-      }),
+      renderInvalidatedDecisionCard(
+        record.request,
+        {
+          reason: record.invalidated_reason ?? '对象版本已更新',
+          superseded_by: record.superseded_by ?? null,
+          at: record.invalidated_at ?? at,
+        },
+        renderOptions,
+      ),
     ),
   };
 }
 
-function cancelledResponse(record, content, at) {
+function cancelledResponse(record, content, at, renderOptions) {
   return {
     toast: { type: 'warning', content },
     card: rawCard(
-      renderCancelledDecisionCard(record.request, {
-        reason: record.cancelled_reason ?? '该决策已取消',
-        at: record.cancelled_at ?? at,
-      }),
+      renderCancelledDecisionCard(
+        record.request,
+        {
+          reason: record.cancelled_reason ?? '该决策已取消',
+          at: record.cancelled_at ?? at,
+        },
+        renderOptions,
+      ),
     ),
   };
 }
@@ -154,29 +168,33 @@ function receiptInfoForRecord(record, fallbackAt) {
   };
 }
 
-function appliedResponse(record, content, fallbackAt) {
+function appliedResponse(record, content, fallbackAt, renderOptions) {
   return {
     toast: { type: 'warning', content },
-    card: rawCard(renderAppliedDecisionCard(record.request, receiptInfoForRecord(record, fallbackAt))),
+    card: rawCard(renderAppliedDecisionCard(record.request, receiptInfoForRecord(record, fallbackAt), renderOptions)),
   };
 }
 
-function failedResponse(record, content, fallbackAt) {
+function failedResponse(record, content, fallbackAt, renderOptions) {
   return {
     toast: { type: 'warning', content },
-    card: rawCard(renderFailedDecisionCard(record.request, receiptInfoForRecord(record, fallbackAt))),
+    card: rawCard(renderFailedDecisionCard(record.request, receiptInfoForRecord(record, fallbackAt), renderOptions)),
   };
 }
 
-function processingResponse(request, processing, content, targetLabel) {
+function processingResponse(request, processing, content, targetLabel, renderOptions) {
   return {
     toast: { type: 'info', content },
     card: rawCard(
-      renderProcessingDecisionCard(request, {
-        choice_label: processing?.choice_label ?? '所选项',
-        at: processing?.started_at,
-        targetLabel,
-      }),
+      renderProcessingDecisionCard(
+        request,
+        {
+          choice_label: processing?.choice_label ?? '所选项',
+          at: processing?.started_at,
+          targetLabel,
+        },
+        renderOptions,
+      ),
     ),
   };
 }
@@ -194,6 +212,8 @@ function processingResponse(request, processing, content, targetLabel) {
  * @param {object} [params.outboxStore] v0.8.0 outbox injectable (null = disabled)
  * @param {object} [params.auditLog] v0.8.0 audit log injectable (null = disabled)
  * @param {boolean} [params.localHitl] commit card actions locally without webhook
+ * @param {((approverId: string) => boolean) | null} [params.validateApproverId] optional channel-specific approver ID validator
+ * @param {{ validateApproverId?: ((approverId: string) => boolean) | null } | null} [params.channel] optional ChannelAdapter carrying validateApproverId
  */
 export function createCardActionHandler({
   config,
@@ -207,7 +227,30 @@ export function createCardActionHandler({
   outboxStore = null,
   auditLog = null,
   localHitl,
+  validateApproverId = undefined,
+  channel = null,
 }) {
+  const resolvedValidateApproverId =
+    typeof validateApproverId === 'function'
+      ? validateApproverId
+      : typeof channel?.validateApproverId === 'function'
+        ? channel.validateApproverId
+        : undefined;
+  const cardRenderOptions = resolvedValidateApproverId ? { validateApproverId: resolvedValidateApproverId } : undefined;
+  const isValidApproverEntry = (entry) => {
+    if (typeof entry !== 'string') return false;
+    if (resolvedValidateApproverId) {
+      if (entry.trim() === '' || entry !== entry.trim() || CONTROL_CHAR_RE.test(entry)) {
+        return false;
+      }
+      try {
+        return resolvedValidateApproverId(entry) === true;
+      } catch {
+        return false;
+      }
+    }
+    return OPEN_ID_ALLOWLIST_RE.test(entry);
+  };
   const effectiveLocalHitl = localHitl === undefined ? config?.localHitl === true : localHitl === true;
   const callbackSecrets = [config?.webhookUrl, config?.appSecret].filter(
     (value) => typeof value === 'string' && value.trim() !== '',
@@ -388,6 +431,7 @@ export function createCardActionHandler({
             messageId,
             renderDecisionCard(request, {
               notice: `⚠️ 投递 ${targetLabel} 失败，请点击重试`,
+              ...(cardRenderOptions ?? {}),
             }),
             request.request_id,
             'retry',
@@ -460,6 +504,7 @@ export function createCardActionHandler({
             messageId,
             renderDecisionCard(request, {
               notice: `⚠️ 投递 ${targetLabel} 失败，请点击重试`,
+              ...(cardRenderOptions ?? {}),
             }),
             request.request_id,
             'retry',
@@ -477,7 +522,12 @@ export function createCardActionHandler({
           choice_id: option.id,
           error: sanitizeCallbackError(error),
         });
-        await safePatch(messageId, renderResolvedDecisionCard(request, resolution), request.request_id, 'resolved');
+        await safePatch(
+          messageId,
+          renderResolvedDecisionCard(request, resolution, cardRenderOptions),
+          request.request_id,
+          'resolved',
+        );
         return;
       }
     }
@@ -497,52 +547,72 @@ export function createCardActionHandler({
       if (record?.status === 'resolved' && record.resolution) {
         await safePatch(
           messageId,
-          renderResolvedDecisionCard(record.request, record.resolution),
+          renderResolvedDecisionCard(record.request, record.resolution, cardRenderOptions),
           record.request?.request_id ?? request.request_id,
           'resolved',
         );
       } else if (record?.status === 'expired') {
         await safePatch(
           messageId,
-          renderExpiredDecisionCard(record.request, {
-            reason: record.expired_reason,
-            at: resolution.resolved_at,
-          }),
+          renderExpiredDecisionCard(
+            record.request,
+            {
+              reason: record.expired_reason,
+              at: resolution.resolved_at,
+            },
+            cardRenderOptions,
+          ),
           record.request?.request_id ?? request.request_id,
           'expired',
         );
       } else if (record?.status === 'invalidated') {
         await safePatch(
           messageId,
-          renderInvalidatedDecisionCard(record.request, {
-            reason: record.invalidated_reason,
-            superseded_by: record.superseded_by,
-            at: record.invalidated_at,
-          }),
+          renderInvalidatedDecisionCard(
+            record.request,
+            {
+              reason: record.invalidated_reason,
+              superseded_by: record.superseded_by,
+              at: record.invalidated_at,
+            },
+            cardRenderOptions,
+          ),
           record.request?.request_id ?? request.request_id,
           'invalidated',
         );
       } else if (record?.status === 'cancelled') {
         await safePatch(
           messageId,
-          renderCancelledDecisionCard(record.request, {
-            reason: record.cancelled_reason,
-            at: record.cancelled_at,
-          }),
+          renderCancelledDecisionCard(
+            record.request,
+            {
+              reason: record.cancelled_reason,
+              at: record.cancelled_at,
+            },
+            cardRenderOptions,
+          ),
           record.request?.request_id ?? request.request_id,
           'cancelled',
         );
       } else if (record?.status === 'applied') {
         await safePatch(
           messageId,
-          renderAppliedDecisionCard(record.request, receiptInfoForRecord(record, resolution.resolved_at)),
+          renderAppliedDecisionCard(
+            record.request,
+            receiptInfoForRecord(record, resolution.resolved_at),
+            cardRenderOptions,
+          ),
           record.request?.request_id ?? request.request_id,
           'applied',
         );
       } else if (record?.status === 'failed') {
         await safePatch(
           messageId,
-          renderFailedDecisionCard(record.request, receiptInfoForRecord(record, resolution.resolved_at)),
+          renderFailedDecisionCard(
+            record.request,
+            receiptInfoForRecord(record, resolution.resolved_at),
+            cardRenderOptions,
+          ),
           record.request?.request_id ?? request.request_id,
           'failed',
         );
@@ -602,7 +672,7 @@ export function createCardActionHandler({
         },
       );
     }
-    await safePatch(messageId, renderResolvedDecisionCard(request, resolution), request.request_id);
+    await safePatch(messageId, renderResolvedDecisionCard(request, resolution, cardRenderOptions), request.request_id);
   };
 
   /**
@@ -702,7 +772,7 @@ export function createCardActionHandler({
       allowedApprovers !== undefined &&
       (!Array.isArray(allowedApprovers) ||
         allowedApprovers.length === 0 ||
-        allowedApprovers.some((entry) => typeof entry !== 'string' || !OPEN_ID_ALLOWLIST_RE.test(entry)) ||
+        allowedApprovers.some((entry) => !isValidApproverEntry(entry)) ||
         !operatorOpenId ||
         !allowedApprovers.includes(operatorOpenId))
     ) {
@@ -714,11 +784,11 @@ export function createCardActionHandler({
     // dedupe cache, write to the store or forward a webhook.
     if (record.status === 'applied') {
       auditTerminal(record, 'decision_applied', 'applied');
-      return appliedResponse(record, '该决策已执行', now());
+      return appliedResponse(record, '该决策已执行', now(), cardRenderOptions);
     }
     if (record.status === 'failed') {
       auditTerminal(record, 'decision_failed', 'failed');
-      return failedResponse(record, '该决策执行失败', now());
+      return failedResponse(record, '该决策执行失败', now(), cardRenderOptions);
     }
 
     let duplicate = false;
@@ -731,15 +801,15 @@ export function createCardActionHandler({
 
     if (record.status === 'resolved') {
       auditTerminal(record, 'decision_resolved', 'resolved');
-      return resolvedResponse(record, '该决策已处理');
+      return resolvedResponse(record, '该决策已处理', cardRenderOptions);
     }
     if (record.status === 'invalidated') {
       auditTerminal(record, 'decision_invalidated', 'invalidated');
-      return invalidatedResponse(record, '该决策已失效（对象版本已更新）', now());
+      return invalidatedResponse(record, '该决策已失效（对象版本已更新）', now(), cardRenderOptions);
     }
     if (record.status === 'cancelled') {
       auditTerminal(record, 'decision_cancelled', 'cancelled');
-      return cancelledResponse(record, '该决策已取消', now());
+      return cancelledResponse(record, '该决策已取消', now(), cardRenderOptions);
     }
     const storedRevision =
       typeof record.request?.subject_revision === 'string' && record.request.subject_revision.trim() !== ''
@@ -754,10 +824,14 @@ export function createCardActionHandler({
       return {
         toast: { type: 'warning', content: '该决策已失效（对象版本已更新）' },
         card: rawCard(
-          renderInvalidatedDecisionCard(record.request, {
-            reason: '对象版本已更新',
-            at: now(),
-          }),
+          renderInvalidatedDecisionCard(
+            record.request,
+            {
+              reason: '对象版本已更新',
+              at: now(),
+            },
+            cardRenderOptions,
+          ),
         ),
       };
     }
@@ -766,12 +840,19 @@ export function createCardActionHandler({
       if (hitlStore.isProcessingStale(record, checkNow, processingLeaseMs)) {
         hitlStore.reclaimStaleProcessing(checkNow, {
           leaseMs: processingLeaseMs,
+          requestId: recordId,
         });
         record = hitlStore.get(recordId) ?? record;
       }
     }
     if (record.status === 'processing') {
-      return processingResponse(record.request, record.processing, '⏳ 正在处理中，请勿重复点击', targetLabel);
+      return processingResponse(
+        record.request,
+        record.processing,
+        '⏳ 正在处理中，请勿重复点击',
+        targetLabel,
+        cardRenderOptions,
+      );
     }
     if (record.status === 'expired' || (record.status === 'pending' && hitlStore.isExpired(record, now()))) {
       let current = record;
@@ -783,12 +864,13 @@ export function createCardActionHandler({
             marked.record.processing,
             '⏳ 正在处理中，请勿重复点击',
             targetLabel,
+            cardRenderOptions,
           );
         }
         if (marked.record) current = marked.record;
       }
       auditTerminal(current, 'decision_expired', 'expired');
-      return expiredResponse(current, '该决策已处理或已失效', now());
+      return expiredResponse(current, '该决策已处理或已失效', now(), cardRenderOptions);
     }
     if (duplicate) {
       return toast('warning', '该操作正在处理中，请稍候');
@@ -832,10 +914,10 @@ export function createCardActionHandler({
     );
     if (!begun.ok) {
       if (begun.reason === 'already_resolved' && begun.record) {
-        return resolvedResponse(begun.record, '该决策已处理');
+        return resolvedResponse(begun.record, '该决策已处理', cardRenderOptions);
       }
       if (begun.reason === 'expired' && begun.record) {
-        return expiredResponse(begun.record, '该决策已处理或已失效', triggeredAt);
+        return expiredResponse(begun.record, '该决策已处理或已失效', triggeredAt, cardRenderOptions);
       }
       if (begun.reason === 'already_processing' && begun.record) {
         return processingResponse(
@@ -843,19 +925,20 @@ export function createCardActionHandler({
           begun.record.processing,
           '⏳ 正在处理中，请勿重复点击',
           targetLabel,
+          cardRenderOptions,
         );
       }
       if (begun.reason === 'invalidated' && begun.record) {
-        return invalidatedResponse(begun.record, '该决策已失效（对象版本已更新）', triggeredAt);
+        return invalidatedResponse(begun.record, '该决策已失效（对象版本已更新）', triggeredAt, cardRenderOptions);
       }
       if (begun.reason === 'cancelled' && begun.record) {
-        return cancelledResponse(begun.record, '该决策已取消', triggeredAt);
+        return cancelledResponse(begun.record, '该决策已取消', triggeredAt, cardRenderOptions);
       }
       if (begun.reason === 'already_applied' && begun.record) {
-        return appliedResponse(begun.record, '该决策已执行', triggeredAt);
+        return appliedResponse(begun.record, '该决策已执行', triggeredAt, cardRenderOptions);
       }
       if (begun.reason === 'already_failed' && begun.record) {
-        return failedResponse(begun.record, '该决策执行失败', triggeredAt);
+        return failedResponse(begun.record, '该决策执行失败', triggeredAt, cardRenderOptions);
       }
       return toast('error', '该决策不存在或已失效');
     }
@@ -904,11 +987,15 @@ export function createCardActionHandler({
     return {
       toast: { type: 'info', content: `已收到选择，正在同步至 ${targetLabel}…` },
       card: rawCard(
-        renderProcessingDecisionCard(request, {
-          choice_label: option.label,
-          at: triggeredAt,
-          targetLabel,
-        }),
+        renderProcessingDecisionCard(
+          request,
+          {
+            choice_label: option.label,
+            at: triggeredAt,
+            targetLabel,
+          },
+          cardRenderOptions,
+        ),
       ),
     };
   }

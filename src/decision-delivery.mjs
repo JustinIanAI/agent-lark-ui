@@ -115,6 +115,7 @@ export async function updateDecisionLifecycle({
   dryRun = false,
   now = () => new Date().toISOString(),
   auditStore = null,
+  validateApproverId = undefined,
 }) {
   if (action !== 'invalidate' && action !== 'cancel') {
     throw new UsageError('action must be "invalidate" or "cancel".');
@@ -146,11 +147,18 @@ export async function updateDecisionLifecycle({
       message: `Decision request not found: ${requestId}`,
     };
   }
+  const resolvedValidateApproverId =
+    typeof validateApproverId === 'function'
+      ? validateApproverId
+      : typeof channel?.validateApproverId === 'function'
+        ? channel.validateApproverId
+        : undefined;
+  const cardRenderOptions = resolvedValidateApproverId ? { validateApproverId: resolvedValidateApproverId } : undefined;
   const targetStatus = action === 'cancel' ? 'cancelled' : 'invalidated';
   const renderLocked = (record, info = {}) =>
     action === 'cancel'
-      ? renderCancelledDecisionCard(record.request, info)
-      : renderInvalidatedDecisionCard(record.request, info);
+      ? renderCancelledDecisionCard(record.request, info, cardRenderOptions)
+      : renderInvalidatedDecisionCard(record.request, info, cardRenderOptions);
 
   if (dryRun) {
     if (current.status === 'resolved') {
@@ -385,15 +393,15 @@ function executionConflictResult({ code, action, requestId, status = null, messa
   };
 }
 
-function renderExecutionReceiptCard(record, execution) {
+function renderExecutionReceiptCard(record, execution, options = undefined) {
   const info = {
     ...execution,
     choice_label: record?.resolution?.choice_label ?? null,
     at: execution?.reported_at ?? null,
   };
   return record.status === 'failed'
-    ? renderFailedDecisionCard(record.request, info)
-    : renderAppliedDecisionCard(record.request, info);
+    ? renderFailedDecisionCard(record.request, info, options)
+    : renderAppliedDecisionCard(record.request, info, options);
 }
 
 /**
@@ -418,6 +426,7 @@ export async function updateDecisionExecution({
   secrets = [],
   patchUnavailableError = null,
   auditStore = null,
+  validateApproverId = undefined,
 } = {}) {
   if (action !== 'apply' && action !== 'fail') {
     throw new UsageError('action must be "apply" or "fail".');
@@ -437,6 +446,13 @@ export async function updateDecisionExecution({
   );
   if (!validated.ok) throw new UsageError(validated.error);
 
+  const resolvedValidateApproverId =
+    typeof validateApproverId === 'function'
+      ? validateApproverId
+      : typeof channel?.validateApproverId === 'function'
+        ? channel.validateApproverId
+        : undefined;
+  const cardRenderOptions = resolvedValidateApproverId ? { validateApproverId: resolvedValidateApproverId } : undefined;
   const outcome = action === 'apply' ? 'applied' : 'failed';
   const scrubber = (text) => scrubSecrets(text, secrets);
   const storeErrorResult = (error) =>
@@ -492,7 +508,11 @@ export async function updateDecisionExecution({
         request_id: requestId,
         status: outcome,
         message_id: current.message_id ?? null,
-        card: renderExecutionReceiptCard({ ...current, status: outcome, resolution: current.resolution }, execution),
+        card: renderExecutionReceiptCard(
+          { ...current, status: outcome, resolution: current.resolution },
+          execution,
+          cardRenderOptions,
+        ),
         execution,
       };
     }
@@ -527,7 +547,7 @@ export async function updateDecisionExecution({
         request_id: requestId,
         status: current.status,
         message_id: current.message_id ?? null,
-        card: execution ? renderExecutionReceiptCard(current, execution) : null,
+        card: execution ? renderExecutionReceiptCard(current, execution, cardRenderOptions) : null,
         execution,
       };
     }
@@ -587,10 +607,10 @@ export async function updateDecisionExecution({
   if (shouldPatch) {
     let patchResult;
     if (channel) {
-      const card = renderExecutionReceiptCard(record, record.execution);
+      const card = renderExecutionReceiptCard(record, record.execution, cardRenderOptions);
       patchResult = await patchDecisionCardViaChannel(channel, record.message_id, card);
     } else if (client) {
-      const card = renderExecutionReceiptCard(record, record.execution);
+      const card = renderExecutionReceiptCard(record, record.execution, cardRenderOptions);
       patchResult = await patchDecisionCard(client, record.message_id, card);
     } else {
       patchResult = {
@@ -1214,12 +1234,20 @@ export async function sendDecisionRequest({
     readbackRecord.superseded_by.trim() !== ''
   ) {
     try {
-      const selfSupersededCard = renderInvalidatedDecisionCard(outboundRequest, {
-        reason: readbackRecord.invalidated_reason ?? '对象版本已更新',
-        superseded_by: readbackRecord.superseded_by,
-        at: readbackRecord.invalidated_at ?? now(),
-      });
-      await patchDecisionCard(client, messageId, selfSupersededCard);
+      const selfSupersededCard = renderInvalidatedDecisionCard(
+        outboundRequest,
+        {
+          reason: readbackRecord.invalidated_reason ?? '对象版本已更新',
+          superseded_by: readbackRecord.superseded_by,
+          at: readbackRecord.invalidated_at ?? now(),
+        },
+        cardRenderOptions,
+      );
+      if (channel) {
+        await patchDecisionCardViaChannel(channel, messageId, selfSupersededCard);
+      } else {
+        await patchDecisionCard(client, messageId, selfSupersededCard);
+      }
     } catch {
       // Best-effort patch for a concurrently superseded card; never fail delivery.
     }

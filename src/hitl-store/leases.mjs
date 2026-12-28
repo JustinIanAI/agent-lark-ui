@@ -6,8 +6,11 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { isoMs, isoNow as nowIso } from '../internal/cas-fs.mjs';
+import { sha256Hex } from '../internal/utils.mjs';
 import {
+  ACTIVE_SUBDIR,
   cleanSingleLine,
   isExpiredRecord,
   isStaleProcessingRecord,
@@ -19,8 +22,9 @@ import {
 } from './policy.mjs';
 
 export function createHitlLeases(ctx, storage, generations, maintenance) {
-  const { readState, readAllActiveStates, publishRevision, mutateRequest } = storage;
-  const { afterWrite } = generations;
+  const { readdirSafe, readActiveCandidateState, readState, readAllActiveStates, publishRevision, mutateRequest } =
+    storage;
+  const { listSubjectGenerationEntries, parseSubjectGenerationFile, afterWrite } = generations;
   const { runWrite } = maintenance;
 
   function resolve(requestId, resolution, now = ctx.now()) {
@@ -68,29 +72,38 @@ export function createHitlLeases(ctx, storage, generations, maintenance) {
     );
   }
 
-  function reclaimStaleProcessing(now = ctx.now(), { leaseMs = undefined } = {}) {
+  function reclaimStaleProcessing(now = ctx.now(), { leaseMs = undefined, requestId = undefined } = {}) {
     const explicitLease = leaseMs === undefined ? undefined : validateLeaseMs(leaseMs);
     return runWrite(now, (opNow) => {
-      const active = readAllActiveStates();
       const at = nowIso(opNow);
-      const ids = [...active.keys()].sort((a, b) => a.localeCompare(b));
-      const recovered = [];
-      for (const id of ids) {
-        const state = active.get(id);
-        if (!state?.found || state.compacted) continue;
-        if (state.record.status !== 'processing') continue;
+      const tryReclaim = (id, state) => {
+        if (!state?.found || state.compacted) return false;
+        if (state.record.status !== 'processing') return false;
         const isStale =
           explicitLease === undefined
             ? isStaleProcessingRecord(state.record, opNow, ctx.processingLeaseMs)
             : isStaleProcessingRecord(state.record, opNow, ctx.processingLeaseMs, explicitLease);
-        if (!isStale) continue;
+        if (!isStale) return false;
         const next = structuredClone(state.record);
         next.status = 'pending';
         next.processing = null;
         next.last_recovered_at = at;
         next.updated_at = at;
         const pub = publishRevision(id, state.revision + 1, next, isoMs(opNow, Date.now()));
-        if (pub.ok) {
+        return pub.ok;
+      };
+      if (requestId !== undefined && requestId !== null) {
+        if (typeof requestId !== 'string' || requestId === '') return [];
+        const state = readState(requestId);
+        const recovered = tryReclaim(requestId, state) ? [requestId] : [];
+        if (recovered.length > 0) afterWrite(opNow);
+        return recovered;
+      }
+      const active = readAllActiveStates();
+      const ids = [...active.keys()].sort((a, b) => a.localeCompare(b));
+      const recovered = [];
+      for (const id of ids) {
+        if (tryReclaim(id, active.get(id))) {
           recovered.push(id);
         }
       }
@@ -182,8 +195,36 @@ export function createHitlLeases(ctx, storage, generations, maintenance) {
       const revision = currentRevision.trim();
       const at = now ?? ctx.now();
       const atIso = nowIso(at);
-      const active = readAllActiveStates();
-      const ordered = [...active.entries()].sort(([left], [right]) => left.localeCompare(right));
+      let ordered;
+      if (ctx.filePath) {
+        const dirNames = readdirSafe(ctx.storeDirPath) ?? [];
+        const subjectEntries = listSubjectGenerationEntries(sha256Hex(subject), dirNames);
+        const candidateIds = new Set();
+        for (const entry of subjectEntries) {
+          const envelope = parseSubjectGenerationFile(entry.file);
+          if (!envelope || envelope.subject_id !== subject) continue;
+          candidateIds.add(envelope.request_id);
+        }
+        if (candidateIds.size > 0) {
+          const sortedIds = [...candidateIds].sort((left, right) => left.localeCompare(right));
+          const activeShardNames =
+            sortedIds.length > 4 ? new Set(readdirSafe(path.join(ctx.storeDirPath, ACTIVE_SUBDIR)) ?? []) : null;
+          ordered = [];
+          for (const id of sortedIds) {
+            if (supersededByValue && id === supersededByValue) continue;
+            const state = readActiveCandidateState(id, dirNames, activeShardNames);
+            if (state.found && !state.compacted) {
+              ordered.push([id, state]);
+            }
+          }
+        } else {
+          const active = readAllActiveStates(dirNames);
+          ordered = [...active.entries()].sort(([left], [right]) => left.localeCompare(right));
+        }
+      } else {
+        const active = readAllActiveStates();
+        ordered = [...active.entries()].sort(([left], [right]) => left.localeCompare(right));
+      }
       const invalidated = [];
       for (const [id, initialState] of ordered) {
         if (supersededByValue && id === supersededByValue) continue;

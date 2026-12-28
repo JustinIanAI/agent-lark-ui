@@ -52,6 +52,15 @@ export function unlinkBestEffort(file, unlinkSync = fs.unlinkSync) {
   }
 }
 
+export async function unlinkBestEffortAsync(file, unlink = fsPromises.unlink) {
+  try {
+    await unlink(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Recursively create a private directory (`0o700`) and apply best-effort
  * `chmodSync` mode hardening.
@@ -61,6 +70,20 @@ export function ensurePrivateDir(dir, { mkdirSync = fs.mkdirSync, chmodSync = fs
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {
     chmodSync(dir, 0o700);
+  } catch {
+    // best-effort mode hardening
+  }
+}
+
+/**
+ * Async variant of `ensurePrivateDir`: recursively creates a private directory
+ * (`0o700`) and applies best-effort `chmod` mode hardening.
+ */
+export async function ensurePrivateDirAsync(dir, { mkdir = fsPromises.mkdir, chmod = fsPromises.chmod } = {}) {
+  if (!dir) return;
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  try {
+    await chmod(dir, 0o700);
   } catch {
     // best-effort mode hardening
   }
@@ -319,6 +342,90 @@ export function publishCasFile({
     throw error;
   }
   unlinkBestEffort(resolvedTemp, unlinkSync);
+  return { ok: true };
+}
+
+/**
+ * Async atomic POSIX compare-and-swap file publish using `node:fs/promises`:
+ *   1. Optionally ensure `dir` exists (`0o700`) and allocate `tempPath`.
+ *   2. Open `tempPath` exclusively (`wx`, mode `0o600`).
+ *   3. Write UTF-8 `text` (or JSON-serialized `payload`) and optionally `fh.sync()`.
+ *   4. Close `fh` and optionally apply best-effort `utimes` stamping.
+ *   5. Hard-link `tempPath` -> `targetPath` via `fsPromises.link`.
+ *   6. Unlink `tempPath` on every exit path (when created).
+ *
+ * Returns `{ ok: true }` on success, `{ ok: false, conflict: true }` on
+ * `EEXIST`, and delegates non-conflict errors to `onWriteError` / `onLinkError`
+ * / `onError`.
+ */
+export async function publishCasFileAsync({
+  dir = null,
+  tmpPrefix = DEFAULT_TMP_PREFIX,
+  ensureDir = false,
+  tempPath = null,
+  targetPath = undefined,
+  text = undefined,
+  payload = undefined,
+  fsync = true,
+  stampMs = null,
+  onError = null,
+  onWriteError = null,
+  onLinkError = null,
+  mkdir = fsPromises.mkdir,
+  chmod = fsPromises.chmod,
+  open = fsPromises.open,
+  utimes = fsPromises.utimes,
+  link = fsPromises.link,
+  unlink = fsPromises.unlink,
+}) {
+  if (ensureDir && dir) {
+    await ensurePrivateDirAsync(dir, { mkdir, chmod });
+  }
+  const resolvedTemp = tempPath ?? path.join(dir, `${tmpPrefix}${process.pid}-${randomUUID()}`);
+  const body = text !== undefined ? text : typeof payload === 'string' ? payload : JSON.stringify(payload);
+  let fh = null;
+  let created = false;
+  let phase = 'write';
+  try {
+    fh = await open(resolvedTemp, 'wx', 0o600);
+    created = true;
+    await fh.writeFile(body, 'utf8');
+    if (fsync) {
+      await fh.sync();
+    }
+    await fh.close();
+    fh = null;
+    if (Number.isFinite(stampMs)) {
+      try {
+        const at = new Date(stampMs);
+        await utimes(resolvedTemp, at, at);
+      } catch {
+        // best-effort logical mtime stamp for orphan-temp age checks
+      }
+    }
+    phase = 'link';
+    await link(resolvedTemp, targetPath);
+  } catch (error) {
+    if (fh !== null) {
+      try {
+        await fh.close();
+      } catch {
+        // ignore close failure
+      }
+    }
+    if (created) {
+      await unlinkBestEffortAsync(resolvedTemp, unlink);
+    }
+    if (error?.code === 'EEXIST' && (phase === 'link' || !onWriteError)) {
+      return { ok: false, conflict: true };
+    }
+    const errorFactory = phase === 'write' ? (onWriteError ?? onError) : (onLinkError ?? onError);
+    if (typeof errorFactory === 'function') {
+      throw errorFactory(error, { phase, tempPath: resolvedTemp, targetPath });
+    }
+    throw error;
+  }
+  await unlinkBestEffortAsync(resolvedTemp, unlink);
   return { ok: true };
 }
 

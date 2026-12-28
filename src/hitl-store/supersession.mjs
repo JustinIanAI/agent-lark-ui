@@ -4,9 +4,11 @@
  * `src/hitl-store/`.
  */
 
+import path from 'node:path';
 import { isoMs, isoNow as nowIso } from '../internal/cas-fs.mjs';
 import { sha256Hex } from '../internal/utils.mjs';
 import {
+  ACTIVE_SUBDIR,
   HitlStoreError,
   buildInitialRecord,
   cleanSingleLine,
@@ -15,8 +17,16 @@ import {
 } from './policy.mjs';
 
 export function createHitlSupersession(ctx, storage, generations, maintenance) {
-  const { readdirSafe, readMemoryState, readState, readAllActiveStates, publishRevision, mutateRequest, finalRecord } =
-    storage;
+  const {
+    readdirSafe,
+    readMemoryState,
+    readActiveCandidateState,
+    readState,
+    readAllActiveStates,
+    publishRevision,
+    mutateRequest,
+    finalRecord,
+  } = storage;
   const {
     parseSubjectGenerationFile,
     listSubjectGenerationEntries,
@@ -62,21 +72,36 @@ export function createHitlSupersession(ctx, storage, generations, maintenance) {
     if (!Number.isInteger(gmax) || gmax <= 0) return [];
     const subjectHash = sha256Hex(subject);
     const allocatedByRequest = new Map();
+    const candidateIds = new Set();
     const dirNames = readdirSafe(ctx.storeDirPath) ?? [];
     const subjectEntries = listSubjectGenerationEntries(subjectHash, dirNames);
     for (const entry of subjectEntries) {
-      if (entry.generation < gmax) continue;
       const envelope = parseSubjectGenerationFile(entry.file);
       if (!envelope) continue;
       if (envelope.subject_id !== subject) continue;
-      const existing = allocatedByRequest.get(envelope.request_id) ?? 0;
-      if (envelope.generation > existing) {
-        allocatedByRequest.set(envelope.request_id, envelope.generation);
+      candidateIds.add(envelope.request_id);
+      if (envelope.generation >= gmax) {
+        const existing = allocatedByRequest.get(envelope.request_id) ?? 0;
+        if (envelope.generation > existing) {
+          allocatedByRequest.set(envelope.request_id, envelope.generation);
+        }
       }
     }
-    const active = readAllActiveStates(dirNames);
+    const otherCandidateIds = [...candidateIds]
+      .filter((id) => id !== excludeRequestId)
+      .sort((left, right) => left.localeCompare(right));
+    const useTargetedCandidates = subjectEntries.length > 0 && (gmax > 1 || otherCandidateIds.length > 0);
+    let ordered;
+    if (useTargetedCandidates) {
+      const activeShardNames =
+        otherCandidateIds.length > 4 ? new Set(readdirSafe(path.join(ctx.storeDirPath, ACTIVE_SUBDIR)) ?? []) : null;
+      ordered = otherCandidateIds.map(
+        (id) => /** @type {[string, any]} */ ([id, readActiveCandidateState(id, dirNames, activeShardNames)]),
+      );
+    } else {
+      ordered = [...readAllActiveStates(dirNames).entries()].sort(([left], [right]) => left.localeCompare(right));
+    }
     const invalidated = [];
-    const ordered = [...active.entries()].sort(([left], [right]) => left.localeCompare(right));
     for (const [id, initialState] of ordered) {
       if (id === excludeRequestId) continue;
       let state = initialState;

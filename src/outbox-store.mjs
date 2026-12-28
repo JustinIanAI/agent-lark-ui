@@ -19,6 +19,7 @@
 
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import {
   DEFAULT_ASYNC_CONCURRENCY,
@@ -27,12 +28,14 @@ import {
   isoNow,
   mapBoundedAsync,
   publishCasFile,
+  publishCasFileAsync,
   readDirSafe,
   readDirSafeAsync,
   readHardenedText,
   readHardenedTextAsync,
   sweepOrphanTemps,
   unlinkBestEffort,
+  unlinkBestEffortAsync,
 } from './internal/cas-fs.mjs';
 import { sha256Hex } from './internal/utils.mjs';
 import { defaultScrubber } from './secret-scrub.mjs';
@@ -51,6 +54,8 @@ const TMP_FILE_PREFIX = '.tmp-';
 
 const OUTBOX_STATES = new Set(['pending', 'in_flight', 'delivered', 'dead_letter', 'compacted']);
 const TERMINAL_STATES = new Set(['delivered', 'dead_letter', 'compacted']);
+const DEFAULT_SYNC_METHOD_SYMBOL = Symbol.for('agent-lark-ui.outbox.defaultSyncMethod');
+const COMPACT_ASYNC_BATCH_SIZE = 4;
 
 export class OutboxStoreError extends Error {
   /** @type {string | undefined} */
@@ -237,6 +242,12 @@ export function createOutboxStore({
   let hotCachedStat = null;
   let hotSnapshotRacy = true;
   let hotIndexDirty = true;
+  let hotMutationVersion = 0;
+  let inFlightHotSync = null;
+  let storeDirEnsured = false;
+  let archiveDirEnsured = false;
+  const inFlightClaimIds = new Set();
+  const inFlightClaimRequestIds = new Set();
   // Stat-validated filename index for archived tombstones in <storeDir>/archive/.
   let archiveIndex = new Map();
   let archiveCachedStat = null;
@@ -330,6 +341,15 @@ export function createOutboxStore({
     }
   }
 
+  async function statDirSafeAsync(dir) {
+    try {
+      return await fsPromises.stat(dir);
+    } catch (error) {
+      if (error?.code === 'ENOENT') return null;
+      throw new OutboxStoreError(`Unable to stat outbox directory (${dir}).`, { cause: error });
+    }
+  }
+
   function statMatches(a, b) {
     return (
       a !== null &&
@@ -375,6 +395,21 @@ export function createOutboxStore({
     return readLatestEntryInDir(storeDir, items);
   }
 
+  async function readLatestEntryInDirAsync(dir, items) {
+    const file = path.join(dir, items[items.length - 1].name);
+    const read = await readTextAsync(file);
+    if (read.quarantined || read.text === null) return null;
+    try {
+      return parseEnvelope(read.text, file);
+    } catch {
+      return null;
+    }
+  }
+
+  function readLatestEntryAsync(items) {
+    return readLatestEntryInDirAsync(storeDir, items);
+  }
+
   function syncHotIndex({ withNames = false } = {}) {
     if (!storeDir) return { index: hotIndex, names: [] };
     const stat = statDirSafe(storeDir);
@@ -385,7 +420,7 @@ export function createOutboxStore({
       hotById.clear();
       hotCachedStat = null;
       hotSnapshotRacy = true;
-      hotIndexDirty = true;
+      hotIndexDirty = false;
       return { index: hotIndex, names: [] };
     }
     const realNowMs = Date.now();
@@ -463,6 +498,151 @@ export function createOutboxStore({
     hotSnapshotRacy = isRacyStat(stat, realNowMs);
     hotIndexDirty = false;
     return { index: hotIndex, names };
+  }
+
+  async function syncHotIndexAsync({ withNames = false } = {}) {
+    if (!storeDir) return { index: hotIndex, names: [] };
+    if (!withNames && inFlightHotSync && inFlightHotSync.version === hotMutationVersion) {
+      return inFlightHotSync.promise;
+    }
+    const versionBefore = hotMutationVersion;
+    const run = (async () => {
+      const stat = await statDirSafeAsync(storeDir);
+      if (!stat) {
+        if (hotMutationVersion === versionBefore) {
+          hotIndex.clear();
+          nonTerminalIds.clear();
+          hotFileMap.clear();
+          hotById.clear();
+          hotCachedStat = null;
+          hotSnapshotRacy = true;
+          hotIndexDirty = false;
+          storeDirEnsured = false;
+        }
+        return { index: hotIndex, names: [] };
+      }
+      storeDirEnsured = true;
+      const realNowMs = Date.now();
+      if (
+        !withNames &&
+        !hotIndexDirty &&
+        !hotSnapshotRacy &&
+        hotMutationVersion === versionBefore &&
+        statMatches(stat, hotCachedStat)
+      ) {
+        return { index: hotIndex, names: null };
+      }
+      const names = await readDirNamesAsync(storeDir);
+      const currentSet = new Set(names);
+      const dirtyIds = new Set();
+      for (const name of names) {
+        if (hotFileMap.has(name)) continue;
+        const match = OUTBOX_ENTRY_RE.exec(name);
+        if (!match) continue;
+        const outboxId = `o-${match[1]}`;
+        const revision = Number(match[2]);
+        if (!Number.isInteger(revision) || revision < 1) continue;
+        hotFileMap.set(name, { outboxId, revision });
+        let files = hotById.get(outboxId);
+        if (!files) {
+          files = new Set();
+          hotById.set(outboxId, files);
+        }
+        files.add(name);
+        dirtyIds.add(outboxId);
+      }
+      if (hotMutationVersion === versionBefore) {
+        for (const [name, info] of hotFileMap.entries()) {
+          if (currentSet.has(name)) continue;
+          hotFileMap.delete(name);
+          const files = hotById.get(info.outboxId);
+          if (files) {
+            files.delete(name);
+            if (files.size === 0) {
+              hotById.delete(info.outboxId);
+              deleteHotIndexRecord(info.outboxId);
+              dirtyIds.delete(info.outboxId);
+            } else {
+              dirtyIds.add(info.outboxId);
+            }
+          }
+        }
+      }
+      const toRead = [];
+      for (const outboxId of dirtyIds) {
+        const files = hotById.get(outboxId);
+        if (!files || files.size === 0) {
+          deleteHotIndexRecord(outboxId);
+          continue;
+        }
+        let highestRev = 0;
+        let highestName = null;
+        for (const name of files) {
+          const rev = hotFileMap.get(name)?.revision ?? 0;
+          if (rev > highestRev) {
+            highestRev = rev;
+            highestName = name;
+          }
+        }
+        const fileCount = files.size;
+        const cached = hotIndex.get(outboxId);
+        if (
+          cached &&
+          (cached.highestRevision > highestRev ||
+            (cached.highestRevision === highestRev && cached.fileCount === fileCount))
+        ) {
+          continue;
+        }
+        toRead.push({ outboxId, highestRev, highestName, fileCount });
+      }
+      if (toRead.length > 0) {
+        const readResults = await mapBoundedAsync(
+          toRead,
+          async (item) => {
+            const entry = item.highestName
+              ? await readLatestEntryAsync([{ name: item.highestName, revision: item.highestRev }])
+              : null;
+            return { ...item, entry };
+          },
+          { concurrency: DEFAULT_ASYNC_CONCURRENCY, yieldBetweenBatches: false },
+        );
+        for (const item of readResults) {
+          const cached = hotIndex.get(item.outboxId);
+          if (cached && cached.highestRevision > item.highestRev) {
+            continue;
+          }
+          setHotIndexRecord(item.outboxId, {
+            highestRevision: item.highestRev,
+            fileCount: item.fileCount,
+            entry: item.entry,
+            corrupt: item.entry === null,
+          });
+        }
+      }
+      if (hotMutationVersion === versionBefore) {
+        hotCachedStat = {
+          mtimeMs: stat.mtimeMs,
+          ctimeMs: stat.ctimeMs,
+          ino: stat.ino,
+          size: stat.size,
+        };
+        hotSnapshotRacy = isRacyStat(stat, realNowMs);
+        hotIndexDirty = false;
+      }
+      return { index: hotIndex, names };
+    })();
+    if (!withNames) {
+      const token = { version: versionBefore, promise: run };
+      inFlightHotSync = token;
+      try {
+        return await run;
+      } finally {
+        if (inFlightHotSync === token) {
+          inFlightHotSync = null;
+        }
+      }
+    }
+    return run;
   }
 
   function syncArchiveIndex() {
@@ -554,7 +734,17 @@ export function createOutboxStore({
     return readRevisionsInDir(storeDir, outboxId, preGroupedItems);
   }
 
-  function highestRevision(outboxId) {
+  function probePathExists(filePath) {
+    try {
+      fs.lstatSync(filePath);
+      return true;
+    } catch (error) {
+      if (error?.code === 'ENOENT') return false;
+      return true;
+    }
+  }
+
+  function highestRevisionFull(outboxId) {
     const scan = readRevisions(outboxId);
     if (scan.corruptCount > 0) {
       // Corrupt revision present: fail closed — the entry is corrupt, the
@@ -565,6 +755,178 @@ export function createOutboxStore({
     return entry
       ? { revision: entry.revision, entry, corrupt: false, fileCount: scan.fileCount }
       : { revision: 0, entry: null, corrupt: false, fileCount: 0 };
+  }
+
+  async function probePathExistsAsync(filePath) {
+    try {
+      await fsPromises.lstat(filePath);
+      return true;
+    } catch (error) {
+      if (error?.code === 'ENOENT') return false;
+      return true;
+    }
+  }
+
+  function highestRevision(outboxId, { forceScan = false } = {}) {
+    if (!storeDir) return { revision: 0, entry: null, corrupt: false, fileCount: 0 };
+    if (!forceScan) {
+      const record = hotIndex.get(outboxId);
+      if (record && !record.corrupt && Number.isInteger(record.highestRevision) && record.highestRevision >= 1) {
+        const rev = record.highestRevision;
+        const currentFile = entryPath(storeDir, outboxId, rev);
+        const read = readText(currentFile);
+        if (!read.quarantined && read.text !== null) {
+          let parsed = null;
+          try {
+            parsed = parseEnvelope(read.text, currentFile);
+          } catch {
+            parsed = null;
+          }
+          if (
+            parsed &&
+            parsed.revision === rev &&
+            parsed.outbox_id === outboxId &&
+            !probePathExists(entryPath(storeDir, outboxId, rev + 1))
+          ) {
+            return {
+              revision: parsed.revision,
+              entry: parsed,
+              corrupt: false,
+              fileCount: record.fileCount,
+            };
+          }
+        }
+        // Fallback: rN missing (ENOENT / externally compacted), quarantined/corrupt,
+        // or r(N+1) exists on disk (external revision advance).
+        hotIndexDirty = true;
+      }
+    }
+    const full = highestRevisionFull(outboxId);
+    if (full.corrupt) {
+      setHotIndexRecord(outboxId, {
+        highestRevision: full.revision,
+        fileCount: full.fileCount,
+        entry: null,
+        corrupt: true,
+      });
+    } else if (full.entry) {
+      setHotIndexRecord(outboxId, {
+        highestRevision: full.entry.revision,
+        fileCount: full.fileCount,
+        entry: full.entry,
+        corrupt: false,
+      });
+    } else {
+      deleteHotIndexRecord(outboxId);
+    }
+    return full;
+  }
+
+  async function readRevisionsInDirAsync(dir, outboxId, preGroupedItems = null) {
+    if (!dir) return { entries: [], corruptCount: 0, fileCount: 0 };
+    const matched =
+      preGroupedItems ??
+      groupEntries(
+        (await readDirNamesAsync(dir)).filter((name) => name.startsWith(`${outboxId}-r`)),
+        OUTBOX_REV_PREFIX_RE,
+        { filterKey: (key) => key === outboxId },
+      ).get(outboxId) ??
+      [];
+    const reads = await Promise.all(
+      matched.map(async (item) => {
+        const file = path.join(dir, item.name);
+        const read = await readTextAsync(file);
+        return { file, read };
+      }),
+    );
+    const entries = [];
+    let corruptCount = 0;
+    for (const { file, read } of reads) {
+      if (read.quarantined || read.text === null) {
+        corruptCount += 1;
+        continue;
+      }
+      try {
+        entries.push(parseEnvelope(read.text, file));
+      } catch {
+        corruptCount += 1;
+      }
+    }
+    return { entries, corruptCount, fileCount: matched.length };
+  }
+
+  function readRevisionsAsync(outboxId, preGroupedItems = null) {
+    return readRevisionsInDirAsync(storeDir, outboxId, preGroupedItems);
+  }
+
+  async function highestRevisionFullAsync(outboxId) {
+    const scan = await readRevisionsAsync(outboxId);
+    if (scan.corruptCount > 0) {
+      return { revision: 0, entry: null, corrupt: true, fileCount: scan.fileCount };
+    }
+    const entry = scan.entries.length ? scan.entries[scan.entries.length - 1] : null;
+    return entry
+      ? { revision: entry.revision, entry, corrupt: false, fileCount: scan.fileCount }
+      : { revision: 0, entry: null, corrupt: false, fileCount: 0 };
+  }
+
+  async function highestRevisionAsync(outboxId, { forceScan = false } = {}) {
+    if (!storeDir) return { revision: 0, entry: null, corrupt: false, fileCount: 0 };
+    if (!forceScan) {
+      const record = hotIndex.get(outboxId);
+      if (record && !record.corrupt && Number.isInteger(record.highestRevision) && record.highestRevision >= 1) {
+        const rev = record.highestRevision;
+        const currentFile = entryPath(storeDir, outboxId, rev);
+        const read = await readTextAsync(currentFile);
+        if (!read.quarantined && read.text !== null) {
+          let parsed = null;
+          try {
+            parsed = parseEnvelope(read.text, currentFile);
+          } catch {
+            parsed = null;
+          }
+          if (
+            parsed &&
+            parsed.revision === rev &&
+            parsed.outbox_id === outboxId &&
+            !(await probePathExistsAsync(entryPath(storeDir, outboxId, rev + 1)))
+          ) {
+            return {
+              revision: parsed.revision,
+              entry: parsed,
+              corrupt: false,
+              fileCount: record.fileCount,
+            };
+          }
+        }
+        // Fallback: rN missing (ENOENT / externally compacted), quarantined/corrupt,
+        // or r(N+1) exists on disk (external revision advance).
+        hotIndexDirty = true;
+      }
+    }
+    const versionBefore = hotMutationVersion;
+    const full = await highestRevisionFullAsync(outboxId);
+    const cached = hotIndex.get(outboxId);
+    if (full.corrupt) {
+      setHotIndexRecord(outboxId, {
+        highestRevision: full.revision,
+        fileCount: full.fileCount,
+        entry: null,
+        corrupt: true,
+      });
+    } else if (full.entry) {
+      if (!cached || cached.corrupt || cached.highestRevision <= full.entry.revision) {
+        setHotIndexRecord(outboxId, {
+          highestRevision: full.entry.revision,
+          fileCount: full.fileCount,
+          entry: full.entry,
+          corrupt: false,
+        });
+      }
+    } else if (hotMutationVersion === versionBefore) {
+      deleteHotIndexRecord(outboxId);
+    }
+    return full;
   }
 
   function highestArchiveRevision(outboxId) {
@@ -599,20 +961,161 @@ export function createOutboxStore({
       fsync: true,
       onError: (error) => new OutboxStoreError(`Unable to publish outbox revision (${target}).`, { cause: error }),
     });
-    if (!published.ok) return { ok: false, conflict: true };
-    hotIndexDirty = true;
-    // Mandatory post-link highest-revision re-scan.
-    const state = highestRevision(envelope.outbox_id);
-    if (state.entry) {
-      setHotIndexRecord(envelope.outbox_id, {
-        highestRevision: state.entry.revision,
-        fileCount: state.fileCount,
-        entry: state.entry,
+    if (!published.ok) {
+      hotIndexDirty = true;
+      return { ok: false, conflict: true };
+    }
+    hotMutationVersion += 1;
+    storeDirEnsured = true;
+    const outboxId = envelope.outbox_id;
+    const name = entryFileName(outboxId, nextRevision);
+    if (probePathExists(entryPath(storeDir, outboxId, nextRevision + 1))) {
+      hotIndexDirty = true;
+      const state = highestRevisionFull(outboxId);
+      if (state.corrupt) {
+        setHotIndexRecord(outboxId, {
+          highestRevision: state.revision,
+          fileCount: state.fileCount,
+          entry: null,
+          corrupt: true,
+        });
+        return { ok: true, revision: nextRevision };
+      }
+      if (state.entry) {
+        setHotIndexRecord(outboxId, {
+          highestRevision: state.entry.revision,
+          fileCount: state.fileCount,
+          entry: state.entry,
+          corrupt: false,
+        });
+        return { ok: true, revision: nextRevision, entry: state.entry };
+      }
+      return { ok: true, revision: nextRevision };
+    }
+    hotFileMap.set(name, { outboxId, revision: nextRevision });
+    let files = hotById.get(outboxId);
+    if (!files) {
+      files = new Set();
+      hotById.set(outboxId, files);
+    }
+    files.add(name);
+    setHotIndexRecord(outboxId, {
+      highestRevision: nextRevision,
+      fileCount: files.size,
+      entry: envelope,
+      corrupt: false,
+    });
+    const stat = statDirSafe(storeDir);
+    if (stat) {
+      hotCachedStat = {
+        mtimeMs: stat.mtimeMs,
+        ctimeMs: stat.ctimeMs,
+        ino: stat.ino,
+        size: stat.size,
+      };
+      hotSnapshotRacy = isRacyStat(stat, Date.now());
+    }
+    return { ok: true, revision: nextRevision, entry: envelope };
+  }
+
+  /**
+   * Async wx temp + fh.sync() + link CAS publish. Returns conflict on EEXIST.
+   * fsync failures are NOT swallowed: an unwritten temp must never link.
+   */
+  async function publishAsync(nextRevision, envelope) {
+    if (!storeDir || readOnly) {
+      return { ok: true, revision: nextRevision };
+    }
+    const target = entryPath(storeDir, envelope.outbox_id, nextRevision);
+    let published;
+    try {
+      published = await publishCasFileAsync({
+        dir: storeDir,
+        tmpPrefix: TMP_FILE_PREFIX,
+        ensureDir: !storeDirEnsured,
+        targetPath: target,
+        payload: envelope,
+        fsync: true,
+        onError: (error) => new OutboxStoreError(`Unable to publish outbox revision (${target}).`, { cause: error }),
+      });
+      storeDirEnsured = true;
+    } catch (error) {
+      if (storeDirEnsured && error?.cause?.code === 'ENOENT') {
+        storeDirEnsured = false;
+        published = await publishCasFileAsync({
+          dir: storeDir,
+          tmpPrefix: TMP_FILE_PREFIX,
+          ensureDir: true,
+          targetPath: target,
+          payload: envelope,
+          fsync: true,
+          onError: (err) => new OutboxStoreError(`Unable to publish outbox revision (${target}).`, { cause: err }),
+        });
+        storeDirEnsured = true;
+      } else {
+        throw error;
+      }
+    }
+    if (!published.ok) {
+      hotIndexDirty = true;
+      return { ok: false, conflict: true };
+    }
+    hotMutationVersion += 1;
+    const outboxId = envelope.outbox_id;
+    const name = entryFileName(outboxId, nextRevision);
+    if (await probePathExistsAsync(entryPath(storeDir, outboxId, nextRevision + 1))) {
+      hotIndexDirty = true;
+      const state = await highestRevisionFullAsync(outboxId);
+      if (state.corrupt) {
+        setHotIndexRecord(outboxId, {
+          highestRevision: state.revision,
+          fileCount: state.fileCount,
+          entry: null,
+          corrupt: true,
+        });
+        return { ok: true, revision: nextRevision };
+      }
+      if (state.entry) {
+        const cached = hotIndex.get(outboxId);
+        if (!cached || cached.corrupt || cached.highestRevision <= state.entry.revision) {
+          setHotIndexRecord(outboxId, {
+            highestRevision: state.entry.revision,
+            fileCount: state.fileCount,
+            entry: state.entry,
+            corrupt: false,
+          });
+        }
+        return { ok: true, revision: nextRevision, entry: state.entry };
+      }
+      return { ok: true, revision: nextRevision };
+    }
+    hotFileMap.set(name, { outboxId, revision: nextRevision });
+    let files = hotById.get(outboxId);
+    if (!files) {
+      files = new Set();
+      hotById.set(outboxId, files);
+    }
+    files.add(name);
+    const cached = hotIndex.get(outboxId);
+    if (!cached || cached.corrupt || cached.highestRevision <= nextRevision) {
+      setHotIndexRecord(outboxId, {
+        highestRevision: nextRevision,
+        fileCount: files.size,
+        entry: envelope,
         corrupt: false,
       });
-      return { ok: true, revision: nextRevision, entry: state.entry };
     }
-    return { ok: true, revision: nextRevision };
+    const stat = await statDirSafeAsync(storeDir);
+    if (stat) {
+      hotCachedStat = {
+        mtimeMs: stat.mtimeMs,
+        ctimeMs: stat.ctimeMs,
+        ino: stat.ino,
+        size: stat.size,
+      };
+      hotSnapshotRacy = isRacyStat(stat, Date.now());
+    }
+    return { ok: true, revision: nextRevision, entry: envelope };
   }
 
   /**
@@ -708,7 +1211,7 @@ export function createOutboxStore({
         let current = existing;
         for (let attempt = 0; attempt < 4; attempt += 1) {
           if (attempt > 0) {
-            current = highestRevision(outboxId);
+            current = highestRevision(outboxId, { forceScan: true });
           }
           if (!current.entry || current.corrupt || current.entry.state !== 'pending') {
             return { ...(current.entry ?? existing.entry), outbox_id: outboxId, already_enqueued: true };
@@ -739,7 +1242,7 @@ export function createOutboxStore({
             };
           }
         }
-        const fresh = highestRevision(outboxId);
+        const fresh = highestRevision(outboxId, { forceScan: true });
         return { ...(fresh.entry ?? existing.entry), outbox_id: outboxId, already_enqueued: true };
       }
       return { ...existing.entry, outbox_id: outboxId, already_enqueued: true };
@@ -768,7 +1271,7 @@ export function createOutboxStore({
     envelope.revision = 1;
     const published = publish(1, envelope);
     if (!published.ok) {
-      const current = highestRevision(outboxId);
+      const current = highestRevision(outboxId, { forceScan: true });
       if (current.entry) return { ...current.entry, outbox_id: outboxId, already_enqueued: true };
       throw new OutboxStoreConflictError(`Outbox entry ${outboxId} was concurrently published.`);
     }
@@ -796,63 +1299,85 @@ export function createOutboxStore({
       return null;
     }
     const nowMs = isoMs(nowValue, Date.now());
-    const claimable = [];
-    let skippedFuture = 0;
-    const { index } = syncHotIndex();
-    for (const outboxId of nonTerminalIds) {
-      const record = index.get(outboxId);
-      const entry = record?.entry;
-      if (!entry || record.corrupt) continue;
-      if (TERMINAL_STATES.has(entry.state)) continue;
-      if (entry.state !== 'pending') continue;
-      if (isoMs(entry.next_attempt_at, 0) > nowMs) {
-        skippedFuture += 1;
-        continue;
+    function collectClaimable(wasSynced) {
+      const claimable = [];
+      let skippedFuture = 0;
+      for (const outboxId of [...nonTerminalIds]) {
+        const record = hotIndex.get(outboxId);
+        let entry = record?.entry;
+        if (!entry || record.corrupt) continue;
+        if (TERMINAL_STATES.has(entry.state)) continue;
+        if (entry.state !== 'pending') continue;
+        if (!wasSynced && probePathExists(entryPath(storeDir, outboxId, entry.revision + 1))) {
+          const fresh = highestRevision(outboxId, { forceScan: true });
+          if (!fresh.entry || fresh.corrupt) continue;
+          entry = fresh.entry;
+          if (TERMINAL_STATES.has(entry.state)) continue;
+          if (entry.state !== 'pending') continue;
+        }
+        if (isoMs(entry.next_attempt_at, 0) > nowMs) {
+          skippedFuture += 1;
+          continue;
+        }
+        const requestId = entry.identity?.request_id ?? entry.payload?.request_id ?? null;
+        if (
+          excludeRequestIds &&
+          excludeRequestIds.size > 0 &&
+          typeof requestId === 'string' &&
+          requestId !== '' &&
+          excludeRequestIds.has(requestId)
+        ) {
+          continue;
+        }
+        // B-02 lock: bound enforcement BEFORE claiming. An entry that has
+        // already exhausted its attempts or deferrals is dead-lettered directly;
+        // the return value is null (never the dead_letter entry as work).
+        const deferCount = entryDeferCount(entry);
+        const maxDefersBound = entryMaxDefers(entry);
+        const webhookDeliveredAt = entryWebhookDeliveredAt(entry);
+        if (entry.attempts >= entry.max_attempts || deferCount >= maxDefersBound) {
+          const deadReason =
+            deferCount >= maxDefersBound ? 'max_defers_exceeded_before_claim' : 'max_attempts_exceeded_before_claim';
+          const dead = buildEnvelope(outboxId, entry.kind, 'dead_letter', {
+            attempts: entry.attempts,
+            maxAttempts: entry.max_attempts,
+            deferCount,
+            maxDefers: maxDefersBound,
+            webhookDeliveredAt,
+            error: deadReason,
+            payload: entry.payload,
+            identity: entry.identity,
+            nowMs,
+            createdAt: entry.created_at,
+          });
+          dead.revision = entry.revision + 1;
+          const published = publish(dead.revision, dead);
+          if (!published.ok) continue;
+          if (stats) stats.deadLettered = (stats.deadLettered ?? 0) + 1;
+          auditEvent('outbox_dead_letter', {
+            outbox_id: outboxId,
+            kind: entry.kind,
+            state: 'dead_letter',
+            request_id: entry.identity?.request_id ?? entry.payload?.request_id ?? null,
+          });
+          continue;
+        }
+        claimable.push({ entry, outboxId, revision: entry.revision });
       }
-      const requestId = entry.identity?.request_id ?? entry.payload?.request_id ?? null;
-      if (
-        excludeRequestIds &&
-        excludeRequestIds.size > 0 &&
-        typeof requestId === 'string' &&
-        requestId !== '' &&
-        excludeRequestIds.has(requestId)
-      ) {
-        continue;
+      return { claimable, skippedFuture };
+    }
+    let synced = false;
+    const dirStat = statDirSafe(storeDir);
+    if (hotIndexDirty || !dirStat || !statMatches(dirStat, hotCachedStat)) {
+      syncHotIndex();
+      synced = true;
+    }
+    let { claimable, skippedFuture } = collectClaimable(synced);
+    if (claimable.length === 0 && !synced) {
+      const { names } = syncHotIndex();
+      if (names !== null) {
+        ({ claimable, skippedFuture } = collectClaimable(true));
       }
-      // B-02 lock: bound enforcement BEFORE claiming. An entry that has
-      // already exhausted its attempts or deferrals is dead-lettered directly;
-      // the return value is null (never the dead_letter entry as work).
-      const deferCount = entryDeferCount(entry);
-      const maxDefersBound = entryMaxDefers(entry);
-      const webhookDeliveredAt = entryWebhookDeliveredAt(entry);
-      if (entry.attempts >= entry.max_attempts || deferCount >= maxDefersBound) {
-        const deadReason =
-          deferCount >= maxDefersBound ? 'max_defers_exceeded_before_claim' : 'max_attempts_exceeded_before_claim';
-        const dead = buildEnvelope(outboxId, entry.kind, 'dead_letter', {
-          attempts: entry.attempts,
-          maxAttempts: entry.max_attempts,
-          deferCount,
-          maxDefers: maxDefersBound,
-          webhookDeliveredAt,
-          error: deadReason,
-          payload: entry.payload,
-          identity: entry.identity,
-          nowMs,
-          createdAt: entry.created_at,
-        });
-        dead.revision = entry.revision + 1;
-        const published = publish(dead.revision, dead);
-        if (!published.ok) continue;
-        if (stats) stats.deadLettered = (stats.deadLettered ?? 0) + 1;
-        auditEvent('outbox_dead_letter', {
-          outbox_id: outboxId,
-          kind: entry.kind,
-          state: 'dead_letter',
-          request_id: entry.identity?.request_id ?? entry.payload?.request_id ?? null,
-        });
-        continue;
-      }
-      claimable.push({ entry, outboxId, revision: entry.revision });
     }
     if (claimable.length === 0) {
       if (stats) stats.skippedFuture = skippedFuture;
@@ -882,6 +1407,173 @@ export function createOutboxStore({
       return null;
     }
     return published.entry ?? next;
+  }
+
+  async function claimNextAsync(nowValue, opts = {}) {
+    const claimLeaseMs = opts?.leaseMs !== undefined ? opts.leaseMs : leaseMsResolved;
+    if (!Number.isFinite(claimLeaseMs) || claimLeaseMs <= 0) {
+      throw new TypeError('leaseMs must be a positive number.');
+    }
+    const excludeRequestIds = opts?.excludeRequestIds;
+    if (excludeRequestIds !== undefined && excludeRequestIds !== null && !(excludeRequestIds instanceof Set)) {
+      throw new TypeError('excludeRequestIds must be a Set.');
+    }
+    const stats = opts?.stats && typeof opts.stats === 'object' ? opts.stats : null;
+    if (!storeDir) {
+      if (stats) stats.skippedFuture = 0;
+      return null;
+    }
+    const nowMs = isoMs(nowValue, Date.now());
+    async function collectClaimableAsync(wasSynced) {
+      const claimable = [];
+      let skippedFuture = 0;
+      for (const outboxId of [...nonTerminalIds]) {
+        const record = hotIndex.get(outboxId);
+        let entry = record?.entry;
+        if (!entry || record.corrupt) continue;
+        if (TERMINAL_STATES.has(entry.state)) continue;
+        if (entry.state !== 'pending') continue;
+        if (inFlightClaimIds.has(outboxId)) {
+          continue;
+        }
+        if (!wasSynced && (await probePathExistsAsync(entryPath(storeDir, outboxId, entry.revision + 1)))) {
+          const fresh = await highestRevisionAsync(outboxId, { forceScan: true });
+          if (!fresh.entry || fresh.corrupt) continue;
+          entry = fresh.entry;
+          if (TERMINAL_STATES.has(entry.state)) continue;
+          if (entry.state !== 'pending') continue;
+        }
+        if (isoMs(entry.next_attempt_at, 0) > nowMs) {
+          skippedFuture += 1;
+          continue;
+        }
+        if (inFlightClaimIds.has(outboxId)) {
+          continue;
+        }
+        const requestId = entry.identity?.request_id ?? entry.payload?.request_id ?? null;
+        const hasRequestId = typeof requestId === 'string' && requestId !== '';
+        if (
+          excludeRequestIds &&
+          hasRequestId &&
+          (excludeRequestIds.has(requestId) || inFlightClaimRequestIds.has(requestId))
+        ) {
+          continue;
+        }
+        // B-02: bound enforcement BEFORE claiming. An entry that has
+        // already exhausted its attempts or deferrals is dead-lettered directly;
+        // the return value is null (never the dead_letter entry as work).
+        const deferCount = entryDeferCount(entry);
+        const maxDefersBound = entryMaxDefers(entry);
+        const webhookDeliveredAt = entryWebhookDeliveredAt(entry);
+        if (entry.attempts >= entry.max_attempts || deferCount >= maxDefersBound) {
+          inFlightClaimIds.add(outboxId);
+          let published;
+          try {
+            const deadReason =
+              deferCount >= maxDefersBound ? 'max_defers_exceeded_before_claim' : 'max_attempts_exceeded_before_claim';
+            const dead = buildEnvelope(outboxId, entry.kind, 'dead_letter', {
+              attempts: entry.attempts,
+              maxAttempts: entry.max_attempts,
+              deferCount,
+              maxDefers: maxDefersBound,
+              webhookDeliveredAt,
+              error: deadReason,
+              payload: entry.payload,
+              identity: entry.identity,
+              nowMs,
+              createdAt: entry.created_at,
+            });
+            dead.revision = entry.revision + 1;
+            published = await publishAsync(dead.revision, dead);
+          } finally {
+            inFlightClaimIds.delete(outboxId);
+          }
+          if (!published.ok) continue;
+          if (stats) stats.deadLettered = (stats.deadLettered ?? 0) + 1;
+          auditEvent('outbox_dead_letter', {
+            outbox_id: outboxId,
+            kind: entry.kind,
+            state: 'dead_letter',
+            request_id: entry.identity?.request_id ?? entry.payload?.request_id ?? null,
+          });
+          continue;
+        }
+        claimable.push({ entry, outboxId, revision: entry.revision, requestId: hasRequestId ? requestId : null });
+      }
+      return { claimable, skippedFuture };
+    }
+    let synced = false;
+    const dirStat = await statDirSafeAsync(storeDir);
+    if (hotIndexDirty || !dirStat || !statMatches(dirStat, hotCachedStat)) {
+      await syncHotIndexAsync();
+      synced = true;
+    }
+    let { claimable, skippedFuture } = await collectClaimableAsync(synced);
+    if (claimable.length === 0 && !synced) {
+      const { names } = await syncHotIndexAsync();
+      if (names !== null) {
+        ({ claimable, skippedFuture } = await collectClaimableAsync(true));
+      }
+    }
+    if (claimable.length === 0) {
+      if (stats) stats.skippedFuture = skippedFuture;
+      return null;
+    }
+    claimable.sort((a, b) => a.entry.next_attempt_at.localeCompare(b.entry.next_attempt_at));
+    for (const winner of claimable) {
+      if (inFlightClaimIds.has(winner.outboxId)) continue;
+      if (
+        excludeRequestIds &&
+        winner.requestId !== null &&
+        (excludeRequestIds.has(winner.requestId) || inFlightClaimRequestIds.has(winner.requestId))
+      ) {
+        continue;
+      }
+      const latestRecord = hotIndex.get(winner.outboxId);
+      if (
+        latestRecord &&
+        (latestRecord.corrupt ||
+          !latestRecord.entry ||
+          latestRecord.entry.state !== 'pending' ||
+          latestRecord.highestRevision > winner.revision)
+      ) {
+        continue;
+      }
+      inFlightClaimIds.add(winner.outboxId);
+      if (winner.requestId !== null) {
+        inFlightClaimRequestIds.add(winner.requestId);
+      }
+      let published;
+      const next = buildEnvelope(winner.outboxId, winner.entry.kind, 'in_flight', {
+        attempts: winner.entry.attempts + 1,
+        maxAttempts: winner.entry.max_attempts,
+        deferCount: entryDeferCount(winner.entry),
+        maxDefers: entryMaxDefers(winner.entry),
+        webhookDeliveredAt: entryWebhookDeliveredAt(winner.entry),
+        leaseId: randomUUID(),
+        generation: winner.entry.generation + 1,
+        nextAttemptAt: winner.entry.next_attempt_at,
+        leaseExpiresAt: new Date(nowMs + claimLeaseMs).toISOString(),
+        payload: winner.entry.payload,
+        identity: winner.entry.identity,
+        nowMs,
+        createdAt: winner.entry.created_at,
+      });
+      next.revision = winner.revision + 1;
+      try {
+        published = await publishAsync(next.revision, next);
+      } finally {
+        inFlightClaimIds.delete(winner.outboxId);
+        if (winner.requestId !== null) {
+          inFlightClaimRequestIds.delete(winner.requestId);
+        }
+      }
+      if (published.ok) {
+        return published.entry ?? next;
+      }
+    }
+    if (stats) stats.skippedFuture = skippedFuture;
+    return null;
   }
 
   /**
@@ -928,7 +1620,7 @@ export function createOutboxStore({
     const published = publish(next.revision, next);
     if (!published.ok) {
       // CAS conflict: re-read and fail closed — never return a silent success.
-      const fresh = highestRevision(outboxId);
+      const fresh = highestRevision(outboxId, { forceScan: true });
       if (!fresh.entry) {
         const error = new OutboxStoreError(`Outbox entry ${outboxId} completion lost a CAS race.`);
         error.code = 'CAS_CONFLICT';
@@ -967,74 +1659,232 @@ export function createOutboxStore({
     return published.entry ?? next;
   }
 
-  function markDelivered(outboxId, leaseId, opts = {}) {
-    return fencedMark(outboxId, leaseId, opts, (entry, effectiveMaxAttempts) =>
-      buildEnvelope(outboxId, entry.kind, 'delivered', {
-        attempts: entry.attempts,
-        maxAttempts: effectiveMaxAttempts,
-        deferCount: entryDeferCount(entry),
-        maxDefers: entryMaxDefers(entry),
-        webhookDeliveredAt: entryWebhookDeliveredAt(entry),
-        leaseId: null,
-        generation: entry.generation,
-        payload: entry.payload,
-        identity: entry.identity,
-        nowMs: isoMs(opts.now ?? entry.updated_at, Date.now()),
-        createdAt: entry.created_at,
-      }),
-    );
+  /**
+   * @param {string} outboxId
+   * @param {string} leaseId
+   * @param {{ generation?: number, now?: any, maxAttempts?: number }} [options]
+   * @param {(entry: any, effectiveMaxAttempts: number) => any} [build]
+   */
+  async function fencedMarkAsync(outboxId, leaseId, { generation, now: nowValue, maxAttempts } = {}, build) {
+    const current = await highestRevisionAsync(outboxId);
+    const entry = current.entry;
+    if (!entry) {
+      throw new OutboxStoreError(`Outbox entry not found: ${outboxId}`, { cause: null });
+    }
+    const effectiveMaxAttempts =
+      Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts < entry.max_attempts
+        ? maxAttempts
+        : entry.max_attempts;
+    if (entry.state !== 'in_flight') {
+      const error = new OutboxStoreError(`Outbox entry ${outboxId} is ${entry.state}, not in_flight.`);
+      error.code = 'ALREADY_TERMINAL';
+      throw error;
+    }
+    if (entry.lease_id !== leaseId) {
+      const error = new OutboxStoreError(`Outbox entry ${outboxId} completion rejected: stale lease.`);
+      error.code = 'STALE_LEASE';
+      throw error;
+    }
+    if (generation !== undefined && generation !== null && entry.generation !== generation) {
+      const error = new OutboxStoreError(`Outbox entry ${outboxId} completion rejected: generation mismatch.`);
+      error.code = 'STALE_LEASE';
+      throw error;
+    }
+    if (isoMs(entry.lease_expires_at, NaN) <= isoMs(nowValue ?? clock(), Date.now())) {
+      const error = new OutboxStoreError(`Outbox entry ${outboxId} completion rejected: lease expired.`);
+      error.code = 'STALE_LEASE';
+      throw error;
+    }
+    const next = build(entry, effectiveMaxAttempts);
+    next.revision = entry.revision + 1;
+    const published = await publishAsync(next.revision, next);
+    if (!published.ok) {
+      const fresh = await highestRevisionAsync(outboxId, { forceScan: true });
+      if (!fresh.entry) {
+        const error = new OutboxStoreError(`Outbox entry ${outboxId} completion lost a CAS race.`);
+        error.code = 'CAS_CONFLICT';
+        throw error;
+      }
+      if (fresh.entry.state !== entry.state || fresh.entry.lease_id !== leaseId) {
+        const error =
+          fresh.entry.state === 'in_flight' && fresh.entry.lease_id !== leaseId
+            ? new OutboxStoreError(`Outbox entry ${outboxId} completion rejected: stale lease.`)
+            : new OutboxStoreError(`Outbox entry ${outboxId} completion lost a CAS race.`);
+        error.code =
+          fresh.entry.state === 'in_flight' && fresh.entry.lease_id !== leaseId ? 'STALE_LEASE' : 'CAS_CONFLICT';
+        throw error;
+      }
+      const error = new OutboxStoreError(`Outbox entry ${outboxId} completion lost a CAS race.`);
+      error.code = 'CAS_CONFLICT';
+      throw error;
+    }
+    if (next.state === 'delivered') {
+      auditEvent('outbox_delivered', {
+        outbox_id: outboxId,
+        kind: next.kind,
+        state: next.state,
+        request_id: next.identity?.request_id ?? next.payload?.request_id ?? null,
+      });
+    } else if (next.state === 'dead_letter') {
+      auditEvent('outbox_dead_letter', {
+        outbox_id: outboxId,
+        kind: next.kind,
+        state: next.state,
+        request_id: next.identity?.request_id ?? next.payload?.request_id ?? null,
+      });
+    }
+    return published.entry ?? next;
   }
 
-  function markFailed(outboxId, leaseId, error, opts = {}) {
-    return fencedMark(outboxId, leaseId, opts, (entry, effectiveMaxAttempts) => {
-      const errorText = error === undefined || error === null ? null : String(error);
-      const failNowMs = isoMs(opts.now ?? clock(), Date.now());
-      const deferCount = entryDeferCount(entry);
-      const maxDefersBound = entryMaxDefers(entry);
-      const webhookDeliveredAt = entryWebhookDeliveredAt(entry);
-      if (entry.attempts >= effectiveMaxAttempts) {
-        return buildEnvelope(outboxId, entry.kind, 'dead_letter', {
-          attempts: entry.attempts,
-          maxAttempts: effectiveMaxAttempts,
-          deferCount,
-          maxDefers: maxDefersBound,
-          webhookDeliveredAt,
-          error: errorText,
-          payload: entry.payload,
-          identity: entry.identity,
-          nowMs: failNowMs,
-          createdAt: entry.created_at,
-        });
-      }
-      const rawBackoff =
-        opts.backoffMs !== undefined
-          ? typeof opts.backoffMs === 'function'
-            ? opts.backoffMs(entry.attempts)
-            : opts.backoffMs
-          : opts.baseBackoffMs !== undefined || opts.maxBackoffMs !== undefined
-            ? Math.min(
-                opts.maxBackoffMs ?? maxBackoffResolved,
-                (opts.baseBackoffMs ?? baseBackoffResolved) * 2 ** Math.max(0, entry.attempts - 1),
-              )
-            : backoffFn(entry.attempts);
-      if (!Number.isFinite(rawBackoff) || rawBackoff < 0) {
-        throw new TypeError('backoffMs must resolve to a non-negative number.');
-      }
-      const backoff = rawBackoff;
-      return buildEnvelope(outboxId, entry.kind, 'pending', {
+  function buildDeliveredEnvelope(outboxId, entry, effectiveMaxAttempts, opts) {
+    return buildEnvelope(outboxId, entry.kind, 'delivered', {
+      attempts: entry.attempts,
+      maxAttempts: effectiveMaxAttempts,
+      deferCount: entryDeferCount(entry),
+      maxDefers: entryMaxDefers(entry),
+      webhookDeliveredAt: entryWebhookDeliveredAt(entry),
+      leaseId: null,
+      generation: entry.generation,
+      payload: entry.payload,
+      identity: entry.identity,
+      nowMs: isoMs(opts.now ?? entry.updated_at, Date.now()),
+      createdAt: entry.created_at,
+    });
+  }
+
+  function buildFailedEnvelope(outboxId, entry, effectiveMaxAttempts, error, opts) {
+    const errorText = error === undefined || error === null ? null : String(error);
+    const failNowMs = isoMs(opts.now ?? clock(), Date.now());
+    const deferCount = entryDeferCount(entry);
+    const maxDefersBound = entryMaxDefers(entry);
+    const webhookDeliveredAt = entryWebhookDeliveredAt(entry);
+    if (entry.attempts >= effectiveMaxAttempts) {
+      return buildEnvelope(outboxId, entry.kind, 'dead_letter', {
         attempts: entry.attempts,
-        maxAttempts: entry.max_attempts,
+        maxAttempts: effectiveMaxAttempts,
         deferCount,
         maxDefers: maxDefersBound,
         webhookDeliveredAt,
-        nextAttemptAt: new Date(failNowMs + backoff).toISOString(),
         error: errorText,
         payload: entry.payload,
         identity: entry.identity,
         nowMs: failNowMs,
         createdAt: entry.created_at,
       });
+    }
+    const rawBackoff =
+      opts.backoffMs !== undefined
+        ? typeof opts.backoffMs === 'function'
+          ? opts.backoffMs(entry.attempts)
+          : opts.backoffMs
+        : opts.baseBackoffMs !== undefined || opts.maxBackoffMs !== undefined
+          ? Math.min(
+              opts.maxBackoffMs ?? maxBackoffResolved,
+              (opts.baseBackoffMs ?? baseBackoffResolved) * 2 ** Math.max(0, entry.attempts - 1),
+            )
+          : backoffFn(entry.attempts);
+    if (!Number.isFinite(rawBackoff) || rawBackoff < 0) {
+      throw new TypeError('backoffMs must resolve to a non-negative number.');
+    }
+    const backoff = rawBackoff;
+    return buildEnvelope(outboxId, entry.kind, 'pending', {
+      attempts: entry.attempts,
+      maxAttempts: entry.max_attempts,
+      deferCount,
+      maxDefers: maxDefersBound,
+      webhookDeliveredAt,
+      nextAttemptAt: new Date(failNowMs + backoff).toISOString(),
+      error: errorText,
+      payload: entry.payload,
+      identity: entry.identity,
+      nowMs: failNowMs,
+      createdAt: entry.created_at,
     });
+  }
+
+  function buildDeferEnvelope(outboxId, entry, opts) {
+    const deferNowMs = isoMs(opts.now ?? clock(), Date.now());
+    const rawDelay =
+      opts.delayMs !== undefined
+        ? opts.delayMs
+        : opts.baseBackoffMs !== undefined
+          ? opts.baseBackoffMs
+          : baseBackoffResolved;
+    if (!Number.isFinite(rawDelay) || rawDelay < 0) {
+      throw new TypeError('delayMs must resolve to a non-negative number.');
+    }
+    const reasonText = opts.reason === undefined || opts.reason === null ? null : String(opts.reason);
+    const currentMaxDefers = entryMaxDefers(entry);
+    const effectiveMaxDefers =
+      Number.isInteger(opts.maxDefers) && opts.maxDefers >= 1 && opts.maxDefers < currentMaxDefers
+        ? opts.maxDefers
+        : currentMaxDefers;
+    const nextDeferCount = entryDeferCount(entry) + 1;
+    const existingWebhookDeliveredAt = entryWebhookDeliveredAt(entry);
+    const nextWebhookDeliveredAt =
+      typeof opts.webhookDeliveredAt === 'string' && opts.webhookDeliveredAt.trim() !== ''
+        ? opts.webhookDeliveredAt
+        : existingWebhookDeliveredAt;
+
+    if (nextDeferCount >= effectiveMaxDefers) {
+      return buildEnvelope(outboxId, entry.kind, 'dead_letter', {
+        attempts: Math.max(0, entry.attempts - 1),
+        maxAttempts: entry.max_attempts,
+        deferCount: nextDeferCount,
+        maxDefers: effectiveMaxDefers,
+        webhookDeliveredAt: nextWebhookDeliveredAt,
+        leaseId: null,
+        generation: entry.generation,
+        nextAttemptAt: null,
+        leaseExpiresAt: null,
+        error: reasonText ?? 'max_defers_exceeded',
+        payload: entry.payload,
+        identity: entry.identity,
+        nowMs: deferNowMs,
+        createdAt: entry.created_at,
+      });
+    }
+
+    return buildEnvelope(outboxId, entry.kind, 'pending', {
+      attempts: Math.max(0, entry.attempts - 1),
+      maxAttempts: entry.max_attempts,
+      deferCount: nextDeferCount,
+      maxDefers: currentMaxDefers,
+      webhookDeliveredAt: nextWebhookDeliveredAt,
+      leaseId: null,
+      generation: entry.generation,
+      nextAttemptAt: new Date(deferNowMs + rawDelay).toISOString(),
+      leaseExpiresAt: null,
+      error: reasonText,
+      payload: entry.payload,
+      identity: entry.identity,
+      nowMs: deferNowMs,
+      createdAt: entry.created_at,
+    });
+  }
+
+  function markDelivered(outboxId, leaseId, opts = {}) {
+    return fencedMark(outboxId, leaseId, opts, (entry, effectiveMaxAttempts) =>
+      buildDeliveredEnvelope(outboxId, entry, effectiveMaxAttempts, opts),
+    );
+  }
+
+  function markDeliveredAsync(outboxId, leaseId, opts = {}) {
+    return fencedMarkAsync(outboxId, leaseId, opts, (entry, effectiveMaxAttempts) =>
+      buildDeliveredEnvelope(outboxId, entry, effectiveMaxAttempts, opts),
+    );
+  }
+
+  function markFailed(outboxId, leaseId, error, opts = {}) {
+    return fencedMark(outboxId, leaseId, opts, (entry, effectiveMaxAttempts) =>
+      buildFailedEnvelope(outboxId, entry, effectiveMaxAttempts, error, opts),
+    );
+  }
+
+  function markFailedAsync(outboxId, leaseId, error, opts = {}) {
+    return fencedMarkAsync(outboxId, leaseId, opts, (entry, effectiveMaxAttempts) =>
+      buildFailedEnvelope(outboxId, entry, effectiveMaxAttempts, error, opts),
+    );
   }
 
   /**
@@ -1055,66 +1905,25 @@ export function createOutboxStore({
    * }} [opts]
    */
   function defer(outboxId, leaseId, opts = {}) {
-    return fencedMark(outboxId, leaseId, opts, (entry) => {
-      const deferNowMs = isoMs(opts.now ?? clock(), Date.now());
-      const rawDelay =
-        opts.delayMs !== undefined
-          ? opts.delayMs
-          : opts.baseBackoffMs !== undefined
-            ? opts.baseBackoffMs
-            : baseBackoffResolved;
-      if (!Number.isFinite(rawDelay) || rawDelay < 0) {
-        throw new TypeError('delayMs must resolve to a non-negative number.');
-      }
-      const reasonText = opts.reason === undefined || opts.reason === null ? null : String(opts.reason);
-      const currentMaxDefers = entryMaxDefers(entry);
-      const effectiveMaxDefers =
-        Number.isInteger(opts.maxDefers) && opts.maxDefers >= 1 && opts.maxDefers < currentMaxDefers
-          ? opts.maxDefers
-          : currentMaxDefers;
-      const nextDeferCount = entryDeferCount(entry) + 1;
-      const existingWebhookDeliveredAt = entryWebhookDeliveredAt(entry);
-      const nextWebhookDeliveredAt =
-        typeof opts.webhookDeliveredAt === 'string' && opts.webhookDeliveredAt.trim() !== ''
-          ? opts.webhookDeliveredAt
-          : existingWebhookDeliveredAt;
+    return fencedMark(outboxId, leaseId, opts, (entry) => buildDeferEnvelope(outboxId, entry, opts));
+  }
 
-      if (nextDeferCount >= effectiveMaxDefers) {
-        return buildEnvelope(outboxId, entry.kind, 'dead_letter', {
-          attempts: Math.max(0, entry.attempts - 1),
-          maxAttempts: entry.max_attempts,
-          deferCount: nextDeferCount,
-          maxDefers: effectiveMaxDefers,
-          webhookDeliveredAt: nextWebhookDeliveredAt,
-          leaseId: null,
-          generation: entry.generation,
-          nextAttemptAt: null,
-          leaseExpiresAt: null,
-          error: reasonText ?? 'max_defers_exceeded',
-          payload: entry.payload,
-          identity: entry.identity,
-          nowMs: deferNowMs,
-          createdAt: entry.created_at,
-        });
-      }
-
-      return buildEnvelope(outboxId, entry.kind, 'pending', {
-        attempts: Math.max(0, entry.attempts - 1),
-        maxAttempts: entry.max_attempts,
-        deferCount: nextDeferCount,
-        maxDefers: currentMaxDefers,
-        webhookDeliveredAt: nextWebhookDeliveredAt,
-        leaseId: null,
-        generation: entry.generation,
-        nextAttemptAt: new Date(deferNowMs + rawDelay).toISOString(),
-        leaseExpiresAt: null,
-        error: reasonText,
-        payload: entry.payload,
-        identity: entry.identity,
-        nowMs: deferNowMs,
-        createdAt: entry.created_at,
-      });
-    });
+  /**
+   * Async variant of `defer`.
+   * @param {string} outboxId
+   * @param {string} leaseId
+   * @param {{
+   *   generation?: number,
+   *   now?: any,
+   *   delayMs?: number,
+   *   baseBackoffMs?: number,
+   *   reason?: string | null,
+   *   maxDefers?: number,
+   *   webhookDeliveredAt?: string | null,
+   * }} [opts]
+   */
+  function deferAsync(outboxId, leaseId, opts = {}) {
+    return fencedMarkAsync(outboxId, leaseId, opts, (entry) => buildDeferEnvelope(outboxId, entry, opts));
   }
 
   function reclaimExpiredLease(outboxId, nowValue) {
@@ -1141,7 +1950,7 @@ export function createOutboxStore({
     next.revision = entry.revision + 1;
     const published = publish(next.revision, next);
     if (!published.ok) {
-      const fresh = highestRevision(outboxId);
+      const fresh = highestRevision(outboxId, { forceScan: true });
       return fresh.entry ?? entry;
     }
     return published.entry ?? next;
@@ -1235,6 +2044,46 @@ export function createOutboxStore({
     return false;
   }
 
+  async function archiveTombstoneAsync(outboxId, revision, envelope) {
+    const archiveTarget = entryPath(archiveDir, outboxId, revision);
+    let archived;
+    try {
+      archived = await publishCasFileAsync({
+        dir: archiveDir,
+        tmpPrefix: TMP_FILE_PREFIX,
+        ensureDir: !archiveDirEnsured,
+        targetPath: archiveTarget,
+        payload: envelope,
+        fsync: true,
+        onError: (error) =>
+          new OutboxStoreError(`Unable to archive outbox tombstone (${archiveTarget}).`, { cause: error }),
+      });
+      archiveDirEnsured = true;
+    } catch (error) {
+      if (archiveDirEnsured && error?.cause?.code === 'ENOENT') {
+        archiveDirEnsured = false;
+        archived = await publishCasFileAsync({
+          dir: archiveDir,
+          tmpPrefix: TMP_FILE_PREFIX,
+          ensureDir: true,
+          targetPath: archiveTarget,
+          payload: envelope,
+          fsync: true,
+          onError: (err) =>
+            new OutboxStoreError(`Unable to archive outbox tombstone (${archiveTarget}).`, { cause: err }),
+        });
+        archiveDirEnsured = true;
+      } else {
+        throw error;
+      }
+    }
+    if (archived.ok || archived.conflict) {
+      archiveIndexDirty = true;
+      return true;
+    }
+    return false;
+  }
+
   function compact(nowValue, opts = {}) {
     const retentionOpt =
       opts?.tombstoneRetentionMs !== undefined ? opts.tombstoneRetentionMs : tombstoneRetentionResolved;
@@ -1257,6 +2106,7 @@ export function createOutboxStore({
             unlinkBestEffort(path.join(storeDir, item.name));
           }
           deleteHotIndexRecord(outboxId);
+          hotMutationVersion += 1;
           hotIndexDirty = true;
           pruned += 1;
         } else if (archiveTombstone(outboxId, entry.revision, entry)) {
@@ -1265,6 +2115,7 @@ export function createOutboxStore({
             unlinkBestEffort(path.join(storeDir, item.name));
           }
           deleteHotIndexRecord(outboxId);
+          hotMutationVersion += 1;
           hotIndexDirty = true;
         }
         continue;
@@ -1294,6 +2145,7 @@ export function createOutboxStore({
         unlinkBestEffort(entryPath(storeDir, outboxId, tombstone.revision));
         deleteHotIndexRecord(outboxId);
       }
+      hotMutationVersion += 1;
       hotIndexDirty = true;
       compacted += 1;
     }
@@ -1312,6 +2164,135 @@ export function createOutboxStore({
       }
     }
     return { compacted, pruned };
+  }
+
+  /**
+   * Async yielding variant of `compact`. Uses `publishAsync` and
+   * `archiveTombstoneAsync` with bounded batches, yields via `setImmediate`
+   * between batches so the live event loop is never starved, and stops
+   * promptly when `opts.signal` is aborted.
+   * @param {any} nowValue
+   * @param {{ tombstoneRetentionMs?: number | null, signal?: AbortSignal | null }} [opts]
+   * @returns {Promise<{ compacted: number, pruned: number, cancelled?: boolean }>}
+   */
+  async function compactAsync(nowValue, opts = {}) {
+    const retentionOpt =
+      opts?.tombstoneRetentionMs !== undefined ? opts.tombstoneRetentionMs : tombstoneRetentionResolved;
+    if (retentionOpt !== null && (!Number.isFinite(retentionOpt) || retentionOpt < 0)) {
+      throw new TypeError('tombstoneRetentionMs must be a non-negative number.');
+    }
+    const signal = opts?.signal ?? null;
+    if (!storeDir || readOnly) return { compacted: 0, pruned: 0 };
+    if (signal?.aborted) return { compacted: 0, pruned: 0, cancelled: true };
+    const nowMs = isoMs(nowValue, Date.now());
+    let compacted = 0;
+    let pruned = 0;
+    let cancelled = false;
+    const hotNames = await readDirNamesAsync(storeDir);
+    let archiveTouched = hotNames.includes('archive');
+    const hotEntries = [...groupEntries(hotNames).entries()];
+    for (let offset = 0; offset < hotEntries.length; offset += COMPACT_ASYNC_BATCH_SIZE) {
+      if (signal?.aborted) {
+        cancelled = true;
+        break;
+      }
+      const batch = hotEntries.slice(offset, offset + COMPACT_ASYNC_BATCH_SIZE);
+      await Promise.all(
+        batch.map(async ([outboxId, items]) => {
+          if (signal?.aborted) {
+            cancelled = true;
+            return;
+          }
+          const entry = await readLatestEntryAsync(items);
+          if (!entry) return;
+          if (!TERMINAL_STATES.has(entry.state)) return;
+          if (entry.state === 'compacted') {
+            if (retentionOpt !== null && isoMs(entry.updated_at, NaN) <= nowMs - retentionOpt) {
+              await Promise.all(items.map((item) => unlinkBestEffortAsync(path.join(storeDir, item.name))));
+              deleteHotIndexRecord(outboxId);
+              hotMutationVersion += 1;
+              hotIndexDirty = true;
+              pruned += 1;
+            } else if (await archiveTombstoneAsync(outboxId, entry.revision, entry)) {
+              archiveTouched = true;
+              await Promise.all(items.map((item) => unlinkBestEffortAsync(path.join(storeDir, item.name))));
+              deleteHotIndexRecord(outboxId);
+              hotMutationVersion += 1;
+              hotIndexDirty = true;
+            }
+            return;
+          }
+          if (isoMs(entry.updated_at, NaN) > nowMs - OUTBOX_COMPACT_AFTER_MS) return;
+          if (signal?.aborted) {
+            cancelled = true;
+            return;
+          }
+          // Tombstone fence FIRST: a concurrent completion gets EEXIST and aborts.
+          const tombstone = buildEnvelope(outboxId, entry.kind, 'compacted', {
+            attempts: entry.attempts,
+            maxAttempts: entry.max_attempts,
+            deferCount: entryDeferCount(entry),
+            maxDefers: entryMaxDefers(entry),
+            webhookDeliveredAt: entryWebhookDeliveredAt(entry),
+            payload: {},
+            identity: entry.identity,
+            nowMs,
+            createdAt: entry.created_at,
+          });
+          tombstone.revision = entry.revision + 1;
+          const published = await publishAsync(tombstone.revision, tombstone);
+          if (!published.ok) return;
+          const archivedOk = await archiveTombstoneAsync(outboxId, tombstone.revision, published.entry ?? tombstone);
+          const unlinks = [];
+          for (let revision = 1; revision <= entry.revision; revision += 1) {
+            unlinks.push(unlinkBestEffortAsync(entryPath(storeDir, outboxId, revision)));
+          }
+          await Promise.all(unlinks);
+          if (archivedOk) {
+            archiveTouched = true;
+            await unlinkBestEffortAsync(entryPath(storeDir, outboxId, tombstone.revision));
+            deleteHotIndexRecord(outboxId);
+          }
+          hotMutationVersion += 1;
+          hotIndexDirty = true;
+          compacted += 1;
+        }),
+      );
+      if (offset + COMPACT_ASYNC_BATCH_SIZE < hotEntries.length) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    }
+    if (!cancelled && retentionOpt !== null && archiveTouched) {
+      const archiveNames = await readDirNamesAsync(archiveDir);
+      const archiveEntries = [...groupEntries(archiveNames).entries()];
+      for (let offset = 0; offset < archiveEntries.length; offset += COMPACT_ASYNC_BATCH_SIZE) {
+        if (signal?.aborted) {
+          cancelled = true;
+          break;
+        }
+        const batch = archiveEntries.slice(offset, offset + COMPACT_ASYNC_BATCH_SIZE);
+        await Promise.all(
+          batch.map(async ([outboxId, items]) => {
+            if (signal?.aborted) {
+              cancelled = true;
+              return;
+            }
+            const entry = await readLatestEntryInDirAsync(archiveDir, items);
+            if (entry?.state !== 'compacted') return;
+            if (isoMs(entry.updated_at, NaN) <= nowMs - retentionOpt) {
+              await Promise.all(items.map((item) => unlinkBestEffortAsync(path.join(archiveDir, item.name))));
+              archiveIndex.delete(outboxId);
+              archiveIndexDirty = true;
+              pruned += 1;
+            }
+          }),
+        );
+        if (offset + COMPACT_ASYNC_BATCH_SIZE < archiveEntries.length) {
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+      }
+    }
+    return cancelled ? { compacted, pruned, cancelled: true } : { compacted, pruned };
   }
 
   function status() {
@@ -1464,6 +2445,12 @@ export function createOutboxStore({
     return out.slice(0, limit);
   }
 
+  // Tag built-in synchronous methods so worker/scheduler can prefer async
+  // counterparts while still honoring monkey-patched sync overrides in tests.
+  for (const fn of [claimNext, markDelivered, markFailed, defer, compact]) {
+    Object.defineProperty(fn, DEFAULT_SYNC_METHOD_SYMBOL, { value: true });
+  }
+
   // Recovery runs on open (unless read-only): expired in_flight leases
   // return to pending (attempts intact) unless the bound is reached, in
   // which case the entry dead-letters directly (B-02 lock at both
@@ -1473,11 +2460,16 @@ export function createOutboxStore({
   return {
     enqueueUnique,
     claimNext,
+    claimNextAsync,
     markDelivered,
+    markDeliveredAsync,
     markFailed,
+    markFailedAsync,
     defer,
+    deferAsync,
     reclaimExpiredLease,
     compact,
+    compactAsync,
     recover,
     status,
     statusAsync,

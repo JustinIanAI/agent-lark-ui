@@ -138,11 +138,16 @@ test('S1-T2: crash mid-delivery: expired in_flight is claimed again after recove
   });
   store.enqueueUnique('webhook', { request_id: 'req_c', execution_id: null });
 
+  let deliverStartedResolve = null;
+  const deliverStarted = new Promise((resolve) => {
+    deliverStartedResolve = resolve;
+  });
   const worker = createOutboxWorker({
     store,
     now: () => NOW_ISO,
     leaseMs: 1000,
     deliver: async () => {
+      deliverStartedResolve?.();
       // Simulate crash: the deliver call is in-flight but we abandon it.
       // We just return a pending promise that we never await in this test.
       return new Promise(() => {});
@@ -150,6 +155,7 @@ test('S1-T2: crash mid-delivery: expired in_flight is claimed again after recove
   });
   // Fire and forget — don't await the hanging deliver.
   worker.drainOnce();
+  await deliverStarted;
   // Verify the entry is in_flight with attempts=1.
   const status = store.status();
   assert.equal(status.in_flight, 1);
@@ -325,6 +331,7 @@ test('worker isolates deliver() from STALE_LEASE on markDelivered and does not c
     store,
     now: () => new Date(clockMs).toISOString(),
     leaseMs: 1_000,
+    concurrency: 1,
     deliver: async (entry) => {
       calls += 1;
       if (entry.identity?.request_id === 'stale_deliver') {
@@ -912,6 +919,59 @@ test('drainAll with baseBackoffMs: 0 terminates cleanly on deferred entry withou
   assert.equal(summary.dead_lettered, 0);
   assert.equal(summary.deferred, 1);
   assert.equal(store.list({ state: 'pending' })[0].attempts, 0);
+});
+
+test('regression: drainAll executes zero fs.fsyncSync calls on standard createOutboxStore across delivered, failed, deferred, and dead_letter outcomes', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  const store = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now: () => NOW_ISO,
+    maxAttempts: 2,
+  });
+  store.enqueueUnique('webhook', { request_id: 'req_async_ok_1', execution_id: null });
+  store.enqueueUnique('webhook', { request_id: 'req_async_ok_2', execution_id: null });
+  store.enqueueUnique('webhook', { request_id: 'req_async_fail', execution_id: null });
+  store.enqueueUnique('webhook', { request_id: 'req_async_defer', execution_id: null });
+  store.enqueueUnique('webhook', { request_id: 'req_async_dead', execution_id: null, maxAttempts: 1 });
+
+  const worker = createOutboxWorker({
+    store,
+    now: () => NOW_ISO,
+    baseBackoffMs: 5_000,
+    maxBackoffMs: 5_000,
+    deliver: async (entry) => {
+      const reqId = entry.identity?.request_id;
+      if (reqId === 'req_async_fail') return { ok: false, error: 'transient' };
+      if (reqId === 'req_async_defer') return { ok: false, deferred: true, error: 'busy' };
+      if (reqId === 'req_async_dead') return { ok: false, error: 'permanent' };
+      return { ok: true };
+    },
+  });
+
+  let fsyncSyncCalls = 0;
+  const origFsyncSync = fs.fsyncSync;
+  /** @type {any} */ (fs).fsyncSync = (...args) => {
+    fsyncSyncCalls += 1;
+    return origFsyncSync.apply(fs, args);
+  };
+  let summary;
+  try {
+    summary = await worker.drainAll();
+  } finally {
+    /** @type {any} */ (fs).fsyncSync = origFsyncSync;
+  }
+
+  assert.equal(fsyncSyncCalls, 0, `expected 0 fs.fsyncSync calls during drainAll(), got ${fsyncSyncCalls}`);
+  assert.equal(summary.claimed, 5);
+  assert.equal(summary.delivered, 2);
+  assert.equal(summary.failed, 2);
+  assert.equal(summary.dead_lettered, 1);
+  assert.equal(summary.deferred, 1);
+  const finalStatus = store.status();
+  assert.equal(finalStatus.delivered, 2);
+  assert.equal(finalStatus.dead_letter, 1);
+  assert.equal(finalStatus.pending, 2);
 });
 
 test('5-cycle slow-webhook reproduction produces exactly 1 HTTP 200 POST and resolves + locks decision on retry', async (t) => {

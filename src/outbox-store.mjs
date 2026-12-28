@@ -40,7 +40,7 @@ import {
   writeFileAtomicAsync,
 } from './internal/cas-fs.mjs';
 import { DEFAULT_OUTBOX_TOMBSTONE_RETENTION_MS } from './internal/defaults.mjs';
-import { isValidSafeId } from './internal/identifiers.mjs';
+import { isValidOutboundMessageId, isValidSafeId } from './internal/identifiers.mjs';
 import { sha256Hex } from './internal/utils.mjs';
 import { defaultScrubber } from './secret-scrub.mjs';
 
@@ -135,14 +135,16 @@ function validateIdentity(kind, identity) {
   }
   if (kind === 'card_patch') {
     const requestId = String(identity.request_id ?? '');
-    const messageId = String(identity.message_id ?? '');
+    const messageId = identity.message_id;
     const targetState = String(identity.target_state ?? '');
     const cardRevision = String(identity.card_revision ?? '');
     if (!isValidSafeId(requestId)) {
       throw new OutboxStoreError('card_patch request_id must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric.');
     }
-    if (!/^om_[A-Za-z0-9_-]{1,}$/.test(messageId)) {
-      throw new OutboxStoreError('card_patch message_id must start with "om_".');
+    if (!isValidOutboundMessageId(messageId)) {
+      throw new OutboxStoreError(
+        'card_patch message_id must be a non-empty string of at most 256 characters without control characters.',
+      );
     }
     if (
       !['processing', 'retry', 'resolved', 'applied', 'failed', 'expired', 'invalidated', 'cancelled'].includes(

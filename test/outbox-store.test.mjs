@@ -11,6 +11,7 @@ import {
   OUTBOX_MAX_ENTRY_BYTES,
   OUTBOX_COMPACT_AFTER_MS,
   ORPHAN_TMP_MAX_AGE_MS,
+  OutboxStoreError,
 } from '../src/outbox-store.mjs';
 
 const NOW_ISO = '2026-12-18T00:00:00.000Z';
@@ -1904,4 +1905,52 @@ test('cold read-only status() and statusAsync() use stat-validated archive summa
   assert.equal(stSymSync.compacted, 11);
   assert.equal(stSymSync.corrupt, 2);
   assert.deepEqual(stSymAsync, stSymSync);
+});
+
+test('card_patch message_id accepts channel-agnostic safe IDs and rejects empty/whitespace/control-char/oversized/non-string IDs', (t) => {
+  const file = outboxFile(t);
+  const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+
+  const validMessageIds = ['om_feishu_1', 'slack-ts-1700000000.000100', 'wecom:msg/42', 'msg-1', 'x'.repeat(256)];
+  for (let i = 0; i < validMessageIds.length; i += 1) {
+    const messageId = validMessageIds[i];
+    const entry = store.enqueueUnique('card_patch', {
+      request_id: `req_valid_msg_${i}`,
+      message_id: messageId,
+      target_state: 'resolved',
+      card_revision: `rev_${i}`,
+    });
+    assert.equal(entry.identity.message_id, messageId);
+  }
+  assert.equal(store.status().pending, validMessageIds.length);
+
+  const invalidMessageIds = [
+    '',
+    '   ',
+    '\t\n',
+    'msg_newline\n',
+    'msg_cr\r',
+    'msg_nul\u0000',
+    'msg_del\u007f',
+    'msg_c1\u0080',
+    'x'.repeat(257),
+    null,
+    undefined,
+    123,
+    {},
+    ['msg_1'],
+  ];
+  for (let i = 0; i < invalidMessageIds.length; i += 1) {
+    assert.throws(
+      () =>
+        store.enqueueUnique('card_patch', {
+          request_id: `req_invalid_msg_${i}`,
+          message_id: /** @type {any} */ (invalidMessageIds[i]),
+          target_state: 'resolved',
+          card_revision: `rev_bad_${i}`,
+        }),
+      (/** @type {any} */ err) => err instanceof OutboxStoreError && /card_patch message_id/.test(err.message),
+      `expected rejection for message_id=${JSON.stringify(invalidMessageIds[i])}`,
+    );
+  }
 });

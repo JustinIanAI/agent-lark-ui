@@ -619,7 +619,8 @@ test('complexity: feed-dedup decide() executes constant readdirSync calls indepe
     at10.calls,
     `decide() readdirSync calls must be constant across N (N=10: ${at10.calls}, N=100: ${at100.calls})`,
   );
-  assert.ok(at100.calls <= 5, `expected constant <= 5 readdirSync calls, got ${at100.calls}`);
+  assert.equal(at10.calls, 1, `expected 1 readdirSync call on non-compacting probe, got ${at10.calls}`);
+  assert.equal(at100.calls, 1, `expected 1 readdirSync call on non-compacting probe, got ${at100.calls}`);
 });
 
 test('readDirSafeAsync returns emptyValue on ENOENT and invokes onError on other errors', async (t) => {

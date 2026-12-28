@@ -630,8 +630,8 @@ test('perf regression: decide() reads only latest target key and chat revisions 
     }
   };
 
-  // 1. Normal send reads only latest target revision (r000005), latest chat revision (r000010),
-  // and post-link verification of the newly published target revision (r000006).
+  // 1. Normal send reads only latest target revision (r000005) and latest chat revision (r000010),
+  // without a duplicate post-link directory scan or re-read of r000006.
   const sendRun = trackReads(() =>
     guard.decide({
       chatId,
@@ -644,11 +644,7 @@ test('perf regression: decide() reads only latest target key and chat revisions 
     }),
   );
   assert.equal(sendRun.result.action, 'send');
-  assert.deepEqual(sendRun.readFiles, [
-    `f-${targetHash}-r000005.json`,
-    `chat-${chatHash}-r000010.json`,
-    `f-${targetHash}-r000006.json`,
-  ]);
+  assert.deepEqual(sendRun.readFiles, [`f-${targetHash}-r000005.json`, `chat-${chatHash}-r000010.json`]);
 
   // 2. Burst-cap coalesce for a fresh key reads only latest chat revision (r000011),
   // never scans unrelated f-* files, and reports accurate suppressed_count.
@@ -761,6 +757,7 @@ test('perf regression: compact() compacts chat-* revisions into a single chat_sn
     cooldownMs: 1_000,
     burstWindowMs: 300_000,
     burstCapPerWindow: totalSends,
+    autoCompact: false,
   });
 
   // Send across distinct keys so only the chat-* revision chain reaches >= FEED_COMPACT_AFTER_REVISIONS.
@@ -1056,6 +1053,7 @@ test('CAS resilience: compact() snapshots past corrupt highest key and chat revi
     cooldownMs: 1_000,
     burstWindowMs: 300_000,
     burstCapPerWindow: totalSends + 5,
+    autoCompact: false,
   });
 
   const chatId = 'oc_compact_corrupt_tail';
@@ -1105,4 +1103,165 @@ test('CAS resilience: compact() snapshots past corrupt highest key and chat revi
   assert.equal(chatSnap.type, 'chat_snapshot');
   assert.equal(chatSnap.revision, expectedRev);
   assert.equal(chatSnap.window.length, totalSends);
+});
+
+// ---------------------------------------------------------------------------
+// Auto-compaction & single-scan regressions
+// ---------------------------------------------------------------------------
+
+test('autoCompact option validates boolean values', () => {
+  for (const invalid of [null, 1, 0, 'true', {}]) {
+    assert.throws(
+      () => createFeedDedup({ filePath: null, autoCompact: /** @type {any} */ (invalid) }),
+      (error) => error instanceof TypeError,
+      `must reject autoCompact=${String(invalid)}`,
+    );
+  }
+});
+
+test('autoCompact bounds key and chat revision files across fresh per-request instances and preserves active windows', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'feed.json');
+  const storeDir = `${file}.d`;
+  const chatId = 'oc_auto_compact_chat';
+  const dedupKey = 'hot-key';
+  const baseMs = Date.parse(NOW);
+  const totalSends = FEED_COMPACT_AFTER_REVISIONS * 2 + 5;
+  let maxKeyFiles = 0;
+  let maxChatFiles = 0;
+
+  // Simulate MCP/CLI callers that construct a fresh createFeedDedup instance per request.
+  for (let i = 0; i < totalSends; i += 1) {
+    const at = new Date(baseMs + i * 2_000).toISOString();
+    const guard = createFeedDedup({
+      filePath: file,
+      now: () => at,
+      cooldownMs: 1_000,
+      burstWindowMs: 300_000,
+      burstCapPerWindow: totalSends,
+    });
+    const decision = guard.decide({
+      chatId,
+      dedupKey,
+      priority: 'normal',
+      urgency: 'normal',
+      subjectId: null,
+      eventType: 'run',
+      at,
+    });
+    assert.equal(decision.action, 'send', `send #${i + 1} must be allowed`);
+
+    const files = fs.readdirSync(storeDir);
+    const keyFiles = files.filter((name) => name.startsWith('f-'));
+    const chatFiles = files.filter((name) => name.startsWith('chat-'));
+    if (keyFiles.length > maxKeyFiles) maxKeyFiles = keyFiles.length;
+    if (chatFiles.length > maxChatFiles) maxChatFiles = chatFiles.length;
+  }
+
+  assert.ok(
+    maxKeyFiles < FEED_COMPACT_AFTER_REVISIONS,
+    `key revision files must stay bounded below ${FEED_COMPACT_AFTER_REVISIONS} after each decide() (max ${maxKeyFiles})`,
+  );
+  assert.ok(
+    maxChatFiles < FEED_COMPACT_AFTER_REVISIONS,
+    `chat revision files must stay bounded below ${FEED_COMPACT_AFTER_REVISIONS} after each decide() (max ${maxChatFiles})`,
+  );
+
+  // Active cooldown on the same key must survive auto-compaction.
+  const lastAtMs = baseMs + (totalSends - 1) * 2_000;
+  const withinCooldownAt = new Date(lastAtMs + 500).toISOString();
+  const cooldownGuard = createFeedDedup({
+    filePath: file,
+    now: () => withinCooldownAt,
+    cooldownMs: 1_000,
+    burstWindowMs: 300_000,
+    burstCapPerWindow: totalSends,
+  });
+  const suppressed = cooldownGuard.decide({
+    chatId,
+    dedupKey,
+    priority: 'normal',
+    urgency: 'normal',
+    subjectId: null,
+    eventType: 'run',
+    at: withinCooldownAt,
+  });
+  assert.equal(suppressed.action, 'suppress');
+  assert.equal(suppressed.reason, 'cooldown_active');
+
+  // Active burst window must still enforce the burst cap for another key in the same chat.
+  const pastCooldownAt = new Date(lastAtMs + 2_000).toISOString();
+  const burstGuard = createFeedDedup({
+    filePath: file,
+    now: () => pastCooldownAt,
+    cooldownMs: 1_000,
+    burstWindowMs: 300_000,
+    burstCapPerWindow: totalSends,
+  });
+  const coalesced = burstGuard.decide({
+    chatId,
+    dedupKey: 'distinct-post-compact-key',
+    priority: 'normal',
+    urgency: 'normal',
+    subjectId: null,
+    eventType: 'run',
+    at: pastCooldownAt,
+  });
+  assert.equal(coalesced.action, 'coalesce');
+  assert.equal(coalesced.reason, 'burst_cap_exceeded');
+  assert.equal(coalesced.suppressed_count, totalSends);
+});
+
+test('perf regression: non-compacting decide() executes exactly 1 readdirSync call', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'feed.json');
+  const guard = createFeedDedup({
+    filePath: file,
+    now: () => NOW,
+    cooldownMs: 1_000,
+    burstWindowMs: 300_000,
+    burstCapPerWindow: 20,
+  });
+
+  // Prime the directory with a few existing revisions below the compaction threshold.
+  for (let i = 0; i < 5; i += 1) {
+    const at = new Date(Date.parse(NOW) + i * 2_000).toISOString();
+    assert.equal(
+      guard.decide({
+        chatId: 'oc_single_scan',
+        dedupKey: 'k-scan',
+        priority: 'normal',
+        urgency: 'normal',
+        subjectId: null,
+        eventType: 'run',
+        at,
+      }).action,
+      'send',
+    );
+  }
+
+  let readdirCalls = 0;
+  const mutableFs = /** @type {any} */ (fs);
+  const origReaddir = mutableFs.readdirSync;
+  mutableFs.readdirSync = (...args) => {
+    readdirCalls += 1;
+    return origReaddir.apply(fs, args);
+  };
+  let decision;
+  try {
+    decision = guard.decide({
+      chatId: 'oc_single_scan',
+      dedupKey: 'k-scan',
+      priority: 'normal',
+      urgency: 'normal',
+      subjectId: null,
+      eventType: 'run',
+      at: new Date(Date.parse(NOW) + 20_000).toISOString(),
+    });
+  } finally {
+    mutableFs.readdirSync = origReaddir;
+  }
+
+  assert.equal(decision.action, 'send');
+  assert.equal(readdirCalls, 1, `non-compacting decide() must execute 1 readdirSync call, got ${readdirCalls}`);
 });

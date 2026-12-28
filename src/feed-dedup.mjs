@@ -94,6 +94,7 @@ export function createFeedDedup({
   burstWindowMs = DEFAULT_BURST_WINDOW_MS,
   burstCapPerWindow = DEFAULT_BURST_CAP_PER_WINDOW,
   maxCasAttempts = DEFAULT_MAX_CAS_ATTEMPTS,
+  autoCompact = true,
 } = {}) {
   if (!Number.isFinite(cooldownMs) || !Number.isInteger(cooldownMs) || cooldownMs < 0) {
     throw new TypeError('cooldownMs must be a non-negative integer.');
@@ -109,6 +110,9 @@ export function createFeedDedup({
   }
   if (!Number.isFinite(maxCasAttempts) || !Number.isInteger(maxCasAttempts) || maxCasAttempts < 1) {
     throw new TypeError('maxCasAttempts must be a positive integer.');
+  }
+  if (typeof autoCompact !== 'boolean') {
+    throw new TypeError('autoCompact must be a boolean.');
   }
 
   const resolvedPath = filePath ? path.resolve(filePath) : null;
@@ -208,8 +212,8 @@ export function createFeedDedup({
     if (!storeDir) {
       const memory = memoryChatWindows.get(chatHash);
       return memory
-        ? { revision: memory.revision, maxOnDiskRevision: memory.revision, entry: memory.entry }
-        : { revision: 0, maxOnDiskRevision: 0, entry: null };
+        ? { revision: memory.revision, maxOnDiskRevision: memory.revision, count: 1, entry: memory.entry }
+        : { revision: 0, maxOnDiskRevision: 0, count: 0, entry: null };
     }
     const names = dirNames ?? readDirNames();
     const items =
@@ -220,8 +224,8 @@ export function createFeedDedup({
     const maxOnDiskRevision = items.length > 0 ? items[0].revision : 0;
     const entry = parseFirstValidRevision(items, parseChatEnvelope);
     return entry
-      ? { revision: entry.revision, maxOnDiskRevision, entry }
-      : { revision: 0, maxOnDiskRevision, entry: null };
+      ? { revision: entry.revision, maxOnDiskRevision, count: items.length, entry }
+      : { revision: 0, maxOnDiskRevision, count: items.length, entry: null };
   }
 
   function buildChatEnvelope(chatHash, revision, { chatId, window, type = 'chat' }) {
@@ -271,7 +275,7 @@ export function createFeedDedup({
       });
       const published = publishChat(candidate);
       if (published.ok) {
-        return { allowed: true, revision: published.revision };
+        return { allowed: true, revision: published.revision, revisionCount: current.count + 1 };
       }
       // CAS conflict: refresh directory listing and reconcile against the winning revision.
       const freshNames = storeDir ? readDirNames() : null;
@@ -280,7 +284,7 @@ export function createFeedDedup({
       const liveWinner = winnerWindow.filter((item) => Date.parse(item.at) > atMs - burstWindowMs);
       for (const item of liveWinner) {
         if (item.key === canonicalKey) {
-          return { allowed: true, revision: winner.revision };
+          return { allowed: true, revision: winner.revision, revisionCount: winner.count };
         }
       }
       if (liveWinner.length >= burstCapPerWindow) {
@@ -340,12 +344,10 @@ export function createFeedDedup({
       onError: (error) => new FeedDedupError(`Unable to publish feed dedup revision (${target}).`, { cause: error }),
     });
     if (!published.ok) return { ok: false, conflict: true };
-    // Mandatory post-link highest-revision re-scan.
-    const current = highestRevision(envelope.canonical_key);
     return {
       ok: true,
       revision,
-      entry: current.entry && current.entry.revision === revision ? current.entry : null,
+      entry: envelope,
     };
   }
 
@@ -361,8 +363,8 @@ export function createFeedDedup({
     if (!storeDir) {
       const memory = memoryWindows.get(canonicalKey);
       return memory
-        ? { revision: memory.revision, maxOnDiskRevision: memory.revision, entry: memory.entry }
-        : { revision: 0, maxOnDiskRevision: 0, entry: null };
+        ? { revision: memory.revision, maxOnDiskRevision: memory.revision, count: 1, entry: memory.entry }
+        : { revision: 0, maxOnDiskRevision: 0, count: 0, entry: null };
     }
     const names = dirNames ?? readDirNames();
     const items =
@@ -373,8 +375,8 @@ export function createFeedDedup({
     const maxOnDiskRevision = items.length > 0 ? items[0].revision : 0;
     const entry = parseFirstValidRevision(items, parseEnvelope);
     return entry
-      ? { revision: entry.revision, maxOnDiskRevision, entry }
-      : { revision: 0, maxOnDiskRevision, entry: null };
+      ? { revision: entry.revision, maxOnDiskRevision, count: items.length, entry }
+      : { revision: 0, maxOnDiskRevision, count: items.length, entry: null };
   }
 
   function buildEnvelope(canonicalKey, revision, { chatId, lastSentAt, window, type = 'entry' }) {
@@ -468,12 +470,21 @@ export function createFeedDedup({
         }),
       );
       if (published.ok) {
-        if (storeDir && dirNames) {
-          sweepOrphanTemps(storeDir, dirNames, {
-            prefixes: [TMP_FILE_PREFIX, CHAT_TMP_PREFIX],
-            nowMs: atMs,
-            maxAgeMs: DEFAULT_ORPHAN_TMP_MAX_AGE_MS,
-          });
+        if (storeDir) {
+          const keyRevisionCount = current.count + 1;
+          const chatRevisionCount = reservation.revisionCount ?? 0;
+          if (
+            autoCompact &&
+            (keyRevisionCount >= FEED_COMPACT_AFTER_REVISIONS || chatRevisionCount >= FEED_COMPACT_AFTER_REVISIONS)
+          ) {
+            compact();
+          } else if (dirNames) {
+            sweepOrphanTemps(storeDir, dirNames, {
+              prefixes: [TMP_FILE_PREFIX, CHAT_TMP_PREFIX],
+              nowMs: atMs,
+              maxAgeMs: DEFAULT_ORPHAN_TMP_MAX_AGE_MS,
+            });
+          }
         }
         return {
           action: 'send',

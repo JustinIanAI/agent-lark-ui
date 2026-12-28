@@ -67,19 +67,20 @@ jobs:
       - name: Run test suite
         run: npm test
 
-      - name: Run offline release gate (static, c1-c7, c10, release-docs)
+      - name: Run offline release gate (c4-c7, c10, release-docs)
         run: >-
           npm run gate:release --
-          --stage static,c1,c2,c3,c4,c5,c6,c7,c10,release-docs
+          --stage c4,c5,c6,c7,c10,release-docs
           --report "${{ runner.temp }}/release-gate-report-node-${{ matrix.node-version }}.json"
 
       - name: Upload release gate report (Node.js ${{ matrix.node-version }})
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: release-gate-report-node-${{ matrix.node-version }}
+          name: release-gate-report-node-${{ matrix.node-version }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-gate-report-node-${{ matrix.node-version }}.json
           if-no-files-found: ignore
+          retention-days: 30
 
   release-gate:
     name: Offline release gate
@@ -103,14 +104,14 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run offline release gate
-        run: npm run gate:release -- --stage all-offline --codex-mode skip --report /tmp/release-gate-report.json
+      - name: Run offline release gate (c8-c10)
+        run: npm run gate:release -- --stage c8,c9,c10 --codex-mode skip --report "${{ runner.temp }}/release-gate-report.json"
 
       - name: Upload release gate report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: release-gate-report-${{ github.run_id }}-${{ github.run_attempt }}
-          path: /tmp/release-gate-report.json
+          path: ${{ runner.temp }}/release-gate-report.json
           if-no-files-found: warn
           retention-days: 30

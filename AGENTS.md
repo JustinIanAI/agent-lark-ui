@@ -28,17 +28,17 @@ npm run format
 
 # Test suite & offline release gate (CI job: test, Node.js 22, 24 & 26)
 npm test
-npm run gate:release -- --stage static,c1,c2,c3,c4,c5,c6,c7,c10,release-docs
+npm run gate:release -- --stage c4,c5,c6,c7,c10,release-docs
 ```
 
 #### What Each Command Runs
 
 - `npm run typecheck` — runs `tsc --noEmit` (TypeScript JSDoc type checking via `tsconfig.json` across `src/`, `bin/`, `scripts/`, and `test/`) and `npm run check:arch` (`scripts/check-arch.mjs`) to verify zero circular dependencies and one-way layering boundaries across `src/**/*.mjs`.
 - `npm run lint` — runs `biome check --error-on-warnings` (strict linting and formatting checks via `biome.json` across `src/`, `bin/`, `scripts/`, and `test/`), `npm run check:leaks`, `npm run check:docs-onboarding`, and `npm run check:links`.
-- `npm run format` — runs `biome format --write` to auto-format `.mjs` modules in `src/`, `bin/`, `scripts/`, and `test/`.
+- `npm run format` — runs `biome format --write` to auto-format `.mjs` modules in `src/`, `bin/`, `scripts/`, and `test/` as well as `.cjs` scripts under `scripts/`.
 - `npm run build` — runs `npm run check:version && npm run check:tarball` (`scripts/tarball-hygiene-guard.mjs`) to validate version consistency and npm tarball hygiene.
 - `npm test` — runs `node --test test/*.test.mjs`.
-- `npm run gate:release -- --stage static,c1,c2,c3,c4,c5,c6,c7,c10,release-docs` — runs the automated offline release-gate stages (clean tarball install, offline smoke, CLI onboarding, MCP stdio E2E, host-pollution guard self-test, and release-docs checks). Stages `c8` (Codex CLI) and `c9` (live Feishu tenant sign-off) remain outside CI because they require external credentials. Note: when `c10` runs alongside other stages, the git worktree must be clean; to test `c10` or `c4` individually on a dirty worktree, run `npm run gate:release -- --stage c10` or `npm run gate:release -- --stage c4`.
+- `npm run gate:release -- --stage c4,c5,c6,c7,c10,release-docs` — runs the runtime offline release-gate stages (clean tarball install, offline smoke, CLI onboarding, MCP stdio E2E, host-pollution guard self-test, and release-docs checks) without repeating the static guards already owned by `static-checks`. Stages `c8` (Codex CLI) and `c9` (live Feishu tenant sign-off) remain outside the `test` matrix and run in `release-gate` on `main` / `workflow_dispatch`. Note: when `c10` runs alongside other stages, the git worktree must be clean; to test `c10` or `c4` individually on a dirty worktree, run `npm run gate:release -- --stage c10` or `npm run gate:release -- --stage c4`.
 
 ### Tier 2 — Offline Release Gate (`main`, Tag Release & Manual Dispatch CI)
 
@@ -48,8 +48,8 @@ npm run gate:release -- --stage static,c1,c2,c3,c4,c5,c6,c7,c10,release-docs
 # Offline release gate + release-docs (release.yml job: release-gate, Node.js 22)
 npm run gate:release -- --stage all-offline,release-docs --codex-mode skip --report /tmp/release-gate-report.json
 
-# Offline release gate (ci.yml job: release-gate, Node.js 22)
-npm run gate:release -- --stage all-offline --codex-mode skip --report /tmp/release-gate-report.json
+# Offline release gate (ci.yml job: release-gate, Node.js 22; runs after static-checks and test)
+npm run gate:release -- --stage c8,c9,c10 --codex-mode skip --report /tmp/release-gate-report.json
 ```
 
 In `.github/workflows/release.yml`, the dedicated read-only `release-gate` job (`permissions: { contents: read }`, `fetch-depth: 0`) runs `npm run gate:release -- --stage all-offline,release-docs --codex-mode skip --report "${{ runner.temp }}/release-gate-report.json"` in parallel with `verify-and-pack` before `attest` and `publish-npm`, and uploads the JSON report artifact (`release-gate-report-<run_id>-<run_attempt>`) with `if: always()`.

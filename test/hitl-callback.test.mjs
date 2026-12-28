@@ -1203,6 +1203,64 @@ test('card action callback escapes injected remark, metadata, choice label, and 
   assert.ok(receiptContent.includes('\\<at id=all\\>'));
 });
 
+test('card action callback passes requestId to reclaimStaleProcessing and only reclaims the clicked record', async (t) => {
+  const { store, handler, forwarded } = setup(t, {
+    processingLeaseMs: 60_000,
+    now: () => '2026-12-15T14:35:00.000Z',
+  });
+
+  // Seed a second unrelated record that is also in a stale processing state.
+  const otherRequest = normalizeDecisionRequest({
+    request_id: 'req_choice_other_stale',
+    source_bot: 'reporter',
+    kind: 'single_choice',
+    title: '其他待恢复决策',
+    summary: '另一个过期租约记录。',
+    options: [
+      { id: 'plan_a', label: '方案 A', style: 'primary' },
+      { id: 'plan_b', label: '方案 B', style: 'default' },
+    ],
+  });
+  store.register(otherRequest, { message_id: 'om_card_2', chat_id: 'oc_chat_1' });
+
+  const staleStartedAt = '2026-12-15T14:31:00.000Z';
+  assert.equal(
+    store.beginProcessing(
+      'req_choice_1',
+      { operator_id: 'ou_owner', choice_id: 'plan_a', started_at: staleStartedAt },
+      staleStartedAt,
+    ).ok,
+    true,
+  );
+  assert.equal(
+    store.beginProcessing(
+      'req_choice_other_stale',
+      { operator_id: 'ou_owner', choice_id: 'plan_a', started_at: staleStartedAt },
+      staleStartedAt,
+    ).ok,
+    true,
+  );
+
+  const reclaimCalls = [];
+  const originalReclaim = store.reclaimStaleProcessing.bind(store);
+  /** @type {any} */ (store).reclaimStaleProcessing = (at, opts) => {
+    reclaimCalls.push({ at, opts });
+    return originalReclaim(at, opts);
+  };
+
+  const ack = await handler(cardActionEvent({ requestId: 'req_choice_1', choiceId: 'plan_b' }));
+  assertStrictFeishuResponse(ack);
+  assert.equal(ack.toast.type, 'info');
+  await handler.waitForIdle();
+
+  assert.equal(reclaimCalls.length, 1);
+  assert.deepEqual(reclaimCalls[0].opts, { leaseMs: 60_000, requestId: 'req_choice_1' });
+  assert.equal(forwarded.length, 1);
+  assert.equal(store.get('req_choice_1')?.status, 'resolved');
+  // Unrelated stale record must remain untouched by the targeted callback reclaim.
+  assert.equal(store.get('req_choice_other_stale')?.status, 'processing');
+});
+
 test('safePatch records expected_revision in card_patch outbox payload without changing identity', async (t) => {
   const { createOutboxStore } = await import('../src/outbox-store.mjs');
   const { store, request } = seedStore(t);

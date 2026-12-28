@@ -840,6 +840,7 @@ export function createCardActionHandler({
       if (hitlStore.isProcessingStale(record, checkNow, processingLeaseMs)) {
         hitlStore.reclaimStaleProcessing(checkNow, {
           leaseMs: processingLeaseMs,
+          requestId: recordId,
         });
         record = hitlStore.get(recordId) ?? record;
       }

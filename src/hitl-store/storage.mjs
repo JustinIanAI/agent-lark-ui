@@ -258,6 +258,27 @@ export function createHitlStorage(ctx) {
     };
   }
 
+  function readActiveCandidateState(requestId, rootNamesOverride = null, activeShardNames = null) {
+    if (!ctx.filePath) return readMemoryState(requestId);
+    const hash = sha256Hex(requestId);
+    if (ctx.knownCompactedHashes.has(hash)) {
+      return { found: true, compacted: true, revision: 0, record: null, revisionSet: [] };
+    }
+    const dir = ctx.storeDirPath;
+    const prefix = `r-${hash}.r`;
+    const shard = hash.slice(0, 2);
+    const hasActive =
+      activeShardNames !== null && !activeShardNames.has(shard)
+        ? false
+        : Boolean(readdirSafe(activeShardDir(dir, hash))?.some((name) => name.startsWith(prefix)));
+    const rootNames = rootNamesOverride ?? readdirSafe(dir);
+    const hasFlat = Boolean(rootNames?.some((name) => name.startsWith(prefix)));
+    if (!hasActive && !hasFlat) {
+      return { found: false, compacted: false, revision: 0, record: null, revisionSet: [] };
+    }
+    return readState(requestId, rootNames);
+  }
+
   function readState(requestId, rootNamesOverride = null) {
     if (!ctx.filePath) return readMemoryState(requestId);
     const { highest, revisionSet } = readRevisionEntriesForRequest(requestId, rootNamesOverride);
@@ -574,6 +595,7 @@ export function createHitlStorage(ctx) {
     attachMatchingTombstones,
     readAllRevisionGroups,
     readMemoryState,
+    readActiveCandidateState,
     readState,
     readAllActiveStates,
     mergedReadMap,

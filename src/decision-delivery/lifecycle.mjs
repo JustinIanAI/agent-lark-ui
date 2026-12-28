@@ -39,6 +39,7 @@ export async function updateDecisionLifecycle({
   dryRun = false,
   now = () => new Date().toISOString(),
   auditStore = null,
+  validateApproverId = undefined,
 }) {
   if (action !== 'invalidate' && action !== 'cancel') {
     throw new UsageError('action must be "invalidate" or "cancel".');
@@ -70,11 +71,18 @@ export async function updateDecisionLifecycle({
       message: `Decision request not found: ${requestId}`,
     };
   }
+  const resolvedValidateApproverId =
+    typeof validateApproverId === 'function'
+      ? validateApproverId
+      : typeof channel?.validateApproverId === 'function'
+        ? channel.validateApproverId
+        : undefined;
+  const cardRenderOptions = resolvedValidateApproverId ? { validateApproverId: resolvedValidateApproverId } : undefined;
   const targetStatus = action === 'cancel' ? 'cancelled' : 'invalidated';
   const renderLocked = (record, info = {}) =>
     action === 'cancel'
-      ? renderCancelledDecisionCard(record.request, info)
-      : renderInvalidatedDecisionCard(record.request, info);
+      ? renderCancelledDecisionCard(record.request, info, cardRenderOptions)
+      : renderInvalidatedDecisionCard(record.request, info, cardRenderOptions);
 
   if (dryRun) {
     if (current.status === 'resolved') {

@@ -1373,3 +1373,254 @@ test('concurrent click-vs-expiry race where markExpired refuses with processing 
   assert.match(JSON.stringify(response.card.data), /⏳ 已提交：方案 B/);
   assert.equal(store.get('req_choice_1').status, 'processing');
 });
+
+test('createCardActionHandler supports non-Feishu validateApproverId/channel while staying fail-closed', async (t) => {
+  const slackValidator = (id) => typeof id === 'string' && /^U[A-Z0-9]{8,12}$/.test(id);
+  const slackChannel = { validateApproverId: slackValidator };
+
+  const seedCustom = (requestOverrides = {}) => {
+    const store = new HitlRequestStore({
+      filePath: path.join(tmpDir(t), 'requests.json'),
+      now: () => new Date('2026-12-15T14:30:00.000Z'),
+    });
+    const request = normalizeDecisionRequest(
+      {
+        request_id: 'req_slack_cb_1',
+        source_bot: 'reporter',
+        kind: 'approval',
+        title: 'Slack deploy approval',
+        summary: 'Approve production deploy',
+        allowed_approvers: ['U0123456789'],
+        ...requestOverrides,
+      },
+      { validateApproverId: slackValidator },
+    );
+    store.register(request, { message_id: 'sl_card_1', chat_id: 'C0123456789' });
+    return { store, request };
+  };
+
+  // 1. Authorized non-Feishu actor succeeds via channel.validateApproverId (fast ACK + commit + locked patch + resolved re-click)
+  {
+    const { store } = seedCustom();
+    const forwarded = [];
+    const patched = [];
+    const handler = createCardActionHandler({
+      config: makeConfig({ allowedSenderOpenIds: ['U0123456789', 'U9999999999'] }),
+      hitlStore: store,
+      channel: slackChannel,
+      forwardToWebhook: async (payload) => {
+        forwarded.push(payload);
+        return { ok: true };
+      },
+      patchCard: async (args) => {
+        patched.push(args);
+      },
+      now: () => '2026-12-15T14:32:05.000Z',
+    });
+
+    // Unauthorized actor is rejected fail-closed before any store write or webhook
+    const unauth = await handler(
+      cardActionEvent({
+        requestId: 'req_slack_cb_1',
+        choiceId: 'approve',
+        eventId: 'evt_unauth_1',
+        operator: 'U9999999999',
+        messageId: 'sl_card_1',
+        chatId: 'C0123456789',
+      }),
+    );
+    await handler.waitForIdle();
+    assertStrictFeishuResponse(unauth);
+    assert.equal(unauth.toast.type, 'warning');
+    assert.equal(unauth.toast.content, '仅指定审批人可操作此决策');
+    assert.equal(forwarded.length, 0);
+    assert.equal(store.get('req_slack_cb_1').status, 'pending');
+
+    // Authorized actor succeeds
+    const ack = await handler(
+      cardActionEvent({
+        requestId: 'req_slack_cb_1',
+        choiceId: 'approve',
+        eventId: 'evt_auth_1',
+        operator: 'U0123456789',
+        messageId: 'sl_card_1',
+        chatId: 'C0123456789',
+      }),
+    );
+    await handler.waitForIdle();
+    assertStrictFeishuResponse(ack);
+    assert.equal(ack.toast.type, 'info');
+    assert.equal(hasInteractive(ack.card.data), false);
+    assert.equal(forwarded.length, 1);
+    assert.equal(patched.length, 1);
+    assert.equal(store.get('req_slack_cb_1').status, 'resolved');
+
+    // Re-click on resolved card returns locked resolved card without throwing
+    const reclick = await handler(
+      cardActionEvent({
+        requestId: 'req_slack_cb_1',
+        choiceId: 'approve',
+        eventId: 'evt_auth_2',
+        operator: 'U0123456789',
+        messageId: 'sl_card_1',
+        chatId: 'C0123456789',
+      }),
+    );
+    assertStrictFeishuResponse(reclick);
+    assert.equal(reclick.toast.content, '该决策已处理');
+    assert.equal(hasInteractive(reclick.card.data), false);
+
+    // After execution receipt (applied), re-click returns locked applied card
+    const applied = store.recordExecution('req_slack_cb_1', {
+      outcome: 'applied',
+      summary: 'Deployed',
+      execution_id: 'exec-1',
+      reported_by: 'bot',
+      now: '2026-12-15T14:33:00.000Z',
+    });
+    assert.equal(applied.ok, true);
+    const reclickApplied = await handler(
+      cardActionEvent({
+        requestId: 'req_slack_cb_1',
+        choiceId: 'approve',
+        eventId: 'evt_auth_3',
+        operator: 'U0123456789',
+        messageId: 'sl_card_1',
+        chatId: 'C0123456789',
+      }),
+    );
+    assertStrictFeishuResponse(reclickApplied);
+    assert.equal(reclickApplied.toast.content, '该决策已执行');
+    assert.equal(hasInteractive(reclickApplied.card.data), false);
+  }
+
+  // 2. Terminal states (cancelled, invalidated, failed, expired, revision mismatch) render locked cards with explicit validateApproverId
+  for (const mode of ['cancelled', 'invalidated', 'failed', 'expired', 'revision_mismatch']) {
+    const { store } = seedCustom(
+      mode === 'revision_mismatch'
+        ? { subject_id: 'pr:1', subject_revision: 'rev-2' }
+        : mode === 'expired'
+          ? { expires_at: '2026-12-15T14:31:00.000Z' }
+          : {},
+    );
+    if (mode === 'cancelled') {
+      store.cancel('req_slack_cb_1', { reason: 'withdrawn', now: '2026-12-15T14:31:00.000Z' });
+    } else if (mode === 'invalidated') {
+      store.invalidate('req_slack_cb_1', { reason: 'superseded', now: '2026-12-15T14:31:00.000Z' });
+    } else if (mode === 'failed') {
+      const begun = store.beginProcessing('req_slack_cb_1', {
+        operator_id: 'U0123456789',
+        choice_id: 'approve',
+        choice_label: 'Approve',
+        started_at: '2026-12-15T14:31:00.000Z',
+      });
+      store.commitResolved(
+        'req_slack_cb_1',
+        {
+          choice_id: 'approve',
+          choice_label: 'Approve',
+          operator_id: 'U0123456789',
+          resolved_at: '2026-12-15T14:31:01.000Z',
+        },
+        { lease_id: begun.record.processing.lease_id },
+      );
+      store.recordExecution('req_slack_cb_1', {
+        outcome: 'failed',
+        summary: 'Boom',
+        execution_id: 'exec-fail',
+        reported_by: 'bot',
+        now: '2026-12-15T14:31:02.000Z',
+      });
+    }
+
+    const handler = createCardActionHandler({
+      config: makeConfig({ allowedSenderOpenIds: ['U0123456789'] }),
+      hitlStore: store,
+      validateApproverId: slackValidator,
+      forwardToWebhook: async () => ({ ok: true }),
+      now: () => '2026-12-15T14:32:05.000Z',
+    });
+
+    const res = await handler(
+      cardActionEvent({
+        requestId: 'req_slack_cb_1',
+        choiceId: 'approve',
+        eventId: `evt_${mode}`,
+        operator: 'U0123456789',
+        valueOverrides: mode === 'revision_mismatch' ? { subject_revision: 'rev-1' } : {},
+      }),
+    );
+    await handler.waitForIdle();
+    assertStrictFeishuResponse(res);
+    assert.equal(res.toast.type, 'warning', `mode=${mode}`);
+    assert.equal(hasInteractive(res.card.data), false, `mode=${mode}`);
+  }
+
+  // 3. Default handler (no validateApproverId/channel) preserves Feishu ou_ validation and rejects non-Feishu allowed_approvers fail-closed
+  {
+    const { store } = seedCustom();
+    const defaultHandler = createCardActionHandler({
+      config: makeConfig({ allowedSenderOpenIds: ['U0123456789'] }),
+      hitlStore: store,
+      forwardToWebhook: async () => ({ ok: true }),
+      now: () => '2026-12-15T14:32:05.000Z',
+    });
+    const rejected = await defaultHandler(
+      cardActionEvent({
+        requestId: 'req_slack_cb_1',
+        choiceId: 'approve',
+        eventId: 'evt_default_reject',
+        operator: 'U0123456789',
+      }),
+    );
+    assertStrictFeishuResponse(rejected);
+    assert.equal(rejected.toast.content, '仅指定审批人可操作此决策');
+    assert.equal(store.get('req_slack_cb_1').status, 'pending');
+  }
+
+  // 4. Fail-closed behavior for malformed allowed_approvers (null, [], non-array, control-char, throwing validator)
+  for (const [label, badValue, customValidator] of [
+    ['null', null, slackValidator],
+    ['empty', [], slackValidator],
+    ['non-array', 'U0123456789', slackValidator],
+    ['control-char', ['U0123456789\n'], () => true],
+    [
+      'throwing-validator',
+      ['U0123456789'],
+      () => {
+        throw new Error('validator boom');
+      },
+    ],
+  ]) {
+    const store = new HitlRequestStore({
+      filePath: path.join(tmpDir(t), `malformed-${label}.json`),
+      now: () => new Date('2026-12-15T14:30:00.000Z'),
+    });
+    const base = normalizeDecisionRequest({
+      request_id: 'req_bad_approvers',
+      source_bot: 'reporter',
+      kind: 'approval',
+      title: 'Malformed test',
+      summary: 'Test',
+    });
+    store.register({ ...base, allowed_approvers: /** @type {any} */ (badValue) }, { message_id: 'm1', chat_id: 'c1' });
+    const handler = createCardActionHandler({
+      config: makeConfig({ allowedSenderOpenIds: ['U0123456789'] }),
+      hitlStore: store,
+      validateApproverId: /** @type {any} */ (customValidator),
+      forwardToWebhook: async () => ({ ok: true }),
+      now: () => '2026-12-15T14:32:05.000Z',
+    });
+    const res = await handler(
+      cardActionEvent({
+        requestId: 'req_bad_approvers',
+        choiceId: 'approve',
+        eventId: `evt_bad_${label}`,
+        operator: 'U0123456789',
+      }),
+    );
+    assertStrictFeishuResponse(res);
+    assert.equal(res.toast.content, '仅指定审批人可操作此决策', `label=${label}`);
+    assert.equal(store.get('req_bad_approvers').status, 'pending', `label=${label}`);
+  }
+});

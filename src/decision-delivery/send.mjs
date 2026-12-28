@@ -142,7 +142,15 @@ async function patchSupersededCards({
   return { supersededRequestIds, supersededPatchErrors };
 }
 
-async function patchSelfSupersededCard({ readbackRecord, outboundRequest, client, messageId, now }) {
+async function patchSelfSupersededCard({
+  readbackRecord,
+  outboundRequest,
+  channel,
+  client,
+  cardRenderOptions,
+  messageId,
+  now,
+}) {
   if (
     readbackRecord.status !== 'invalidated' ||
     typeof readbackRecord.superseded_by !== 'string' ||
@@ -151,12 +159,20 @@ async function patchSelfSupersededCard({ readbackRecord, outboundRequest, client
     return;
   }
   try {
-    const selfSupersededCard = renderInvalidatedDecisionCard(outboundRequest, {
-      reason: readbackRecord.invalidated_reason ?? '对象版本已更新',
-      superseded_by: readbackRecord.superseded_by,
-      at: readbackRecord.invalidated_at ?? now(),
-    });
-    await patchDecisionCard(client, messageId, selfSupersededCard);
+    const selfSupersededCard = renderInvalidatedDecisionCard(
+      outboundRequest,
+      {
+        reason: readbackRecord.invalidated_reason ?? '对象版本已更新',
+        superseded_by: readbackRecord.superseded_by,
+        at: readbackRecord.invalidated_at ?? now(),
+      },
+      cardRenderOptions,
+    );
+    if (channel) {
+      await patchDecisionCardViaChannel(channel, messageId, selfSupersededCard);
+    } else {
+      await patchDecisionCard(client, messageId, selfSupersededCard);
+    }
   } catch {
     // Best-effort patch for a concurrently superseded card; never fail delivery.
   }
@@ -576,7 +592,15 @@ export async function sendDecisionRequest({
     supersededRequestIds = patched.supersededRequestIds;
     supersededPatchErrors = patched.supersededPatchErrors;
   }
-  await patchSelfSupersededCard({ readbackRecord, outboundRequest, client, messageId, now });
+  await patchSelfSupersededCard({
+    readbackRecord,
+    outboundRequest,
+    channel,
+    client,
+    cardRenderOptions,
+    messageId,
+    now,
+  });
 
   const result = {
     ok: true,

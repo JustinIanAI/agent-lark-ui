@@ -101,15 +101,15 @@ function executionConflictResult({ code, action, requestId, status = null, messa
   };
 }
 
-function renderExecutionReceiptCard(record, execution) {
+function renderExecutionReceiptCard(record, execution, options = undefined) {
   const info = {
     ...execution,
     choice_label: record?.resolution?.choice_label ?? null,
     at: execution?.reported_at ?? null,
   };
   return record.status === 'failed'
-    ? renderFailedDecisionCard(record.request, info)
-    : renderAppliedDecisionCard(record.request, info);
+    ? renderFailedDecisionCard(record.request, info, options)
+    : renderAppliedDecisionCard(record.request, info, options);
 }
 
 /**
@@ -134,6 +134,7 @@ export async function updateDecisionExecution({
   secrets = [],
   patchUnavailableError = null,
   auditStore = null,
+  validateApproverId = undefined,
 } = {}) {
   if (action !== 'apply' && action !== 'fail') {
     throw new UsageError('action must be "apply" or "fail".');
@@ -153,6 +154,13 @@ export async function updateDecisionExecution({
   );
   if (!validated.ok) throw new UsageError(validated.error);
 
+  const resolvedValidateApproverId =
+    typeof validateApproverId === 'function'
+      ? validateApproverId
+      : typeof channel?.validateApproverId === 'function'
+        ? channel.validateApproverId
+        : undefined;
+  const cardRenderOptions = resolvedValidateApproverId ? { validateApproverId: resolvedValidateApproverId } : undefined;
   const outcome = action === 'apply' ? 'applied' : 'failed';
   const scrubber = (text) => scrubSecrets(text, secrets);
   const storeErrorResult = (error) =>
@@ -208,7 +216,11 @@ export async function updateDecisionExecution({
         request_id: requestId,
         status: outcome,
         message_id: current.message_id ?? null,
-        card: renderExecutionReceiptCard({ ...current, status: outcome, resolution: current.resolution }, execution),
+        card: renderExecutionReceiptCard(
+          { ...current, status: outcome, resolution: current.resolution },
+          execution,
+          cardRenderOptions,
+        ),
         execution,
       };
     }
@@ -243,7 +255,7 @@ export async function updateDecisionExecution({
         request_id: requestId,
         status: current.status,
         message_id: current.message_id ?? null,
-        card: execution ? renderExecutionReceiptCard(current, execution) : null,
+        card: execution ? renderExecutionReceiptCard(current, execution, cardRenderOptions) : null,
         execution,
       };
     }
@@ -303,10 +315,10 @@ export async function updateDecisionExecution({
   if (shouldPatch) {
     let patchResult;
     if (channel) {
-      const card = renderExecutionReceiptCard(record, record.execution);
+      const card = renderExecutionReceiptCard(record, record.execution, cardRenderOptions);
       patchResult = await patchDecisionCardViaChannel(channel, record.message_id, card);
     } else if (client) {
-      const card = renderExecutionReceiptCard(record, record.execution);
+      const card = renderExecutionReceiptCard(record, record.execution, cardRenderOptions);
       patchResult = await patchDecisionCard(client, record.message_id, card);
     } else {
       patchResult = {

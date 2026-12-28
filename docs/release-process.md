@@ -20,8 +20,9 @@ Run the release gate from a clean checkout of the approved commit:
 - `c3` — docs link guard and published-era onboarding guard.
 - `c4` — clean `/tmp` tarball pack and install, bins, runtime dependency,
   installed tree hygiene, and `npm ls --omit=dev` (runs with network blocking
-  active and local offline dependency resolution under `all-offline`, and uses
-  live npm registry installation under `--stage c4` or `--stage all`).
+  active and local offline dependency resolution under `all-offline` or when
+  `--offline` is passed, and uses live npm registry installation under
+  `--stage c4` or `--stage all`).
 - `c5` — network-blocked offline smoke over the installed tarball, including
   store readback through public APIs.
 - `c6` — CLI onboarding E2E (`doctor`, `init`, `setup`) in an isolated
@@ -45,6 +46,8 @@ Run the release gate from a clean checkout of the approved commit:
 Useful invocations:
 
 ```sh
+npm run gate:release -- --stage static,c1,c2,c3,c4,c5,c6,c7,c10,release-docs --offline
+npm run gate:release -- --stage c4 --offline --json
 npm run gate:release -- --stage all-offline,release-docs --codex-mode skip --report /tmp/release-gate-report.json
 npm run gate:release -- --stage all-offline --json
 node scripts/release-gate/run-gate.mjs --stage all-offline --json

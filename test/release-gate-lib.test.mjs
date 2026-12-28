@@ -1328,6 +1328,7 @@ test('run-gate --help, usage errors and c10 report contract', () => {
   assert.match(help.stdout, /check:arch/);
   assert.match(help.stdout, /unit-tests/);
   assert.match(help.stdout, /offline \+ network-blocked under all-offline/);
+  assert.match(help.stdout, /--offline\s+Force offline, network-blocked c4 install/);
   const missingStage = spawnSync(process.execPath, [RUN_GATE_PATH], { encoding: 'utf8' });
   assert.equal(missingStage.status, 2);
   const badStage = spawnSync(process.execPath, [RUN_GATE_PATH, '--stage', 'nope'], { encoding: 'utf8' });
@@ -1336,6 +1337,16 @@ test('run-gate --help, usage errors and c10 report contract', () => {
     encoding: 'utf8',
   });
   assert.equal(badMode.status, 2);
+  const badOfflineValue = spawnSync(process.execPath, [RUN_GATE_PATH, '--stage', 'c4', '--offline=true'], {
+    encoding: 'utf8',
+  });
+  assert.equal(badOfflineValue.status, 2);
+  assert.match(badOfflineValue.stderr, /--offline does not take a value/);
+  const conflictingOffline = spawnSync(process.execPath, [RUN_GATE_PATH, '--stage', 'all', '--offline'], {
+    encoding: 'utf8',
+  });
+  assert.equal(conflictingOffline.status, 2);
+  assert.match(conflictingOffline.stderr, /--offline cannot be combined with --stage all/);
   const reportPath = path.join(workDir, 'c10-report.json');
   const run = spawnSync(process.execPath, [RUN_GATE_PATH, '--stage', 'c10', '--json', '--report', reportPath], {
     encoding: 'utf8',
@@ -1611,6 +1622,37 @@ test('C4 offline mode installs tarball with network blocking active and fails cl
   assert.equal(offlineFail.status, 'FAIL');
   assert.equal(offlineFail.checks.find((check) => check.name === 'install')?.status, 'FAIL');
   assert.equal(fs.existsSync(offlineFail.sandboxRoot), false);
+});
+
+test('run-gate --stage c4 --offline executes c4 offline with network blocking active', () => {
+  const ephemeralHome = tempDir('c4-offline-cli-home');
+  const nodeBinDir = path.dirname(process.execPath);
+  /** @type {Record<string, string | undefined>} */
+  const cleanEnv = {
+    ...process.env,
+    HOME: ephemeralHome,
+    PATH: `${nodeBinDir}:/usr/bin:/bin:/usr/sbin:/sbin`,
+  };
+  delete cleanEnv.NODE_OPTIONS;
+  delete cleanEnv.GATE_PROTECTED_ROOTS;
+  delete cleanEnv.GATE_HOST_ACCESS_LOG;
+  delete cleanEnv.GATE_NETWORK_LOG;
+
+  const run = spawnSync(process.execPath, [RUN_GATE_PATH, '--stage', 'c4', '--offline', '--json'], {
+    encoding: 'utf8',
+    timeout: 120000,
+    env: cleanEnv,
+  });
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.report_version, 1);
+  assert.equal(report.ok, true);
+  assert.equal(report.stages.length, 1);
+  assert.equal(report.stages[0].id, 'c4');
+  assert.equal(report.stages[0].status, 'PASS');
+  const installCheck = report.stages[0].checks.find((check) => check.name === 'install');
+  assert.equal(installCheck?.status, 'PASS');
+  assert.equal(installCheck?.detail, 'installed offline into isolated sandbox project (network blocked)');
 });
 
 test('C10 harness skips absent optional fs APIs without synthetic GATE_HOST_ACCESS_BLOCKED errors', async () => {

@@ -560,6 +560,57 @@ export function sweepOrphanTemps(
 }
 
 /**
+ * Async variant of `sweepOrphanTemps`: bounded orphan temp file cleanup using
+ * `fs/promises` and `mapBoundedAsync` with optional PID-liveness protection
+ * against skewed logical clocks.
+ */
+export async function sweepOrphanTempsAsync(
+  dir,
+  names,
+  {
+    prefixes = [DEFAULT_TMP_PREFIX],
+    nowMs = undefined,
+    realNowMs = Date.now(),
+    maxAgeMs = DEFAULT_ORPHAN_TMP_MAX_AGE_MS,
+    checkOwnerAlive = true,
+    stat = fsPromises.stat,
+    unlink = fsPromises.unlink,
+    concurrency = DEFAULT_ASYNC_CONCURRENCY,
+  } = {},
+) {
+  if (!dir || !names) return 0;
+  const candidates = [];
+  for (const name of names) {
+    const matchedPrefix = prefixes.find((prefix) => name.startsWith(prefix));
+    if (!matchedPrefix) continue;
+    candidates.push({ name, matchedPrefix });
+  }
+  if (candidates.length === 0) return 0;
+  const counts = await mapBoundedAsync(
+    candidates,
+    async ({ name, matchedPrefix }) => {
+      const file = path.join(dir, name);
+      try {
+        const st = await stat(file);
+        if (nowMs - st.mtimeMs <= maxAgeMs) return 0;
+        if (checkOwnerAlive && tempOwnerAlive(name, matchedPrefix) && realNowMs - st.mtimeMs <= maxAgeMs) {
+          return 0;
+        }
+        await unlink(file);
+        return 1;
+      } catch {
+        // best-effort
+        return 0;
+      }
+    },
+    { concurrency },
+  );
+  let removed = 0;
+  for (const count of counts) removed += count;
+  return removed;
+}
+
+/**
  * Run an async worker over `items` with bounded concurrency (preventing EMFILE)
  * and optional `setImmediate` yields between batches so CPU work (JSON.parse,
  * hashing) does not stall the shared event loop.

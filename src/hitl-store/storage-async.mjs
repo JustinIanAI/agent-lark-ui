@@ -1,14 +1,20 @@
 /**
- * Asynchronous bounded-concurrency pure-read operations (`getAsync`,
- * `listAsync`, `getStatusAsync`) for `src/hitl-store/`.
+ * Asynchronous bounded-concurrency storage operations (`getAsync`,
+ * `listAsync`, `getStatusAsync`, plus async maintenance primitives) for
+ * `src/hitl-store/`.
  */
 
+import { randomUUID } from 'node:crypto';
+import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import {
   DEFAULT_ASYNC_CONCURRENCY,
+  ensurePrivateDirAsync,
   mapBoundedAsync,
+  publishCasFileAsync,
   readDirSafeAsync,
   readHardenedTextAsync,
+  unlinkBestEffortAsync,
 } from '../internal/cas-fs.mjs';
 import { sha256Hex } from '../internal/utils.mjs';
 import {
@@ -19,6 +25,7 @@ import {
   HitlStoreError,
   REVISION_FILE_RE,
   SHARD_DIR_RE,
+  STORE_VERSION,
   TMP_FILE_PREFIX,
   TOMBSTONES_SUBDIR,
   activeShardDir,
@@ -29,12 +36,14 @@ import {
   normalizeRecordInPlace,
   parseLegacyFileText,
   parseRevisionText,
+  revisionPath,
   shardPrefix,
+  tombstoneRevisionPath,
   tombstoneShardDir,
 } from './policy.mjs';
 
 export function createHitlAsyncStorage(ctx, storage) {
-  const { readMemoryState } = storage;
+  const { readMemoryState, rememberCompactedHash } = storage;
 
   function readdirSafeAsync(dir) {
     return readDirSafeAsync(dir, {
@@ -213,7 +222,7 @@ export function createHitlAsyncStorage(ctx, storage) {
         if (!highest) return null;
         const id = highest.record.request_id;
         const compacted = highest.record.status === COMPACTED_STATUS;
-        if (compacted) ctx.knownCompactedHashes.add(hash);
+        if (compacted) rememberCompactedHash(hash);
         const revSet = [...new Set(files.map((entry) => entry.revision))].sort((a, b) => a - b);
         return [
           id,
@@ -343,7 +352,115 @@ export function createHitlAsyncStorage(ctx, storage) {
     return formatStatus(requestId, record);
   }
 
+  async function ensureStoreDirAsync() {
+    await ensurePrivateDirAsync(ctx.storeDirPath);
+  }
+
+  async function ensureShardDirAsync(category, hash) {
+    await ensureStoreDirAsync();
+    const categoryDir = path.join(ctx.storeDirPath, category);
+    await ensurePrivateDirAsync(categoryDir);
+    const shardDir = path.join(categoryDir, shardPrefix(hash));
+    await ensurePrivateDirAsync(shardDir);
+    return shardDir;
+  }
+
+  async function moveTombstoneToShardAsync(hash, revision, sourcePath) {
+    await ensureShardDirAsync(TOMBSTONES_SUBDIR, hash);
+    const tombTarget = tombstoneRevisionPath(ctx.storeDirPath, hash, revision);
+    if (path.resolve(sourcePath) !== path.resolve(tombTarget)) {
+      try {
+        await fsPromises.link(sourcePath, tombTarget);
+      } catch (error) {
+        if (error?.code !== 'EEXIST') return sourcePath;
+      }
+      try {
+        await fsPromises.unlink(sourcePath);
+      } catch (error) {
+        if (error?.code !== 'ENOENT') {
+          // best-effort cleanup of old tombstone copy
+        }
+      }
+    }
+    return tombTarget;
+  }
+
+  async function publishRevisionAsync(requestId, nextRevision, nextRecord, stampMs = null) {
+    if (!ctx.filePath) {
+      ctx.memory.set(requestId, {
+        revision: nextRevision,
+        record: structuredClone(nextRecord),
+      });
+      return { ok: true, revision: nextRevision };
+    }
+    const hash = sha256Hex(requestId);
+    await ensureShardDirAsync(ACTIVE_SUBDIR, hash);
+    const target = revisionPath(ctx.storeDirPath, requestId, nextRevision);
+    const envelope = {
+      store_version: STORE_VERSION,
+      revision: nextRevision,
+      write_id: randomUUID(),
+      record: nextRecord,
+    };
+    const published = await publishCasFileAsync({
+      dir: ctx.storeDirPath,
+      tmpPrefix: TMP_FILE_PREFIX,
+      ensureDir: true,
+      targetPath: target,
+      payload: envelope,
+      fsync: true,
+      stampMs,
+      onWriteError: (error, { tempPath }) =>
+        new HitlStoreError(`Unable to write HITL store temp file (${tempPath}): ${error?.message ?? error}`, {
+          cause: error,
+        }),
+      onLinkError: (error) =>
+        new HitlStoreError(`Unable to publish HITL revision (${target}): ${error?.message ?? error}`, { cause: error }),
+    });
+    if (!published.ok) return { ok: false, conflict: true };
+    const state = await readStateAsync(requestId);
+    const publishingTombstone = nextRecord.status === COMPACTED_STATUS;
+    if (state.found && state.revision === nextRevision && state.compacted === publishingTombstone) {
+      return { ok: true, revision: nextRevision, path: target };
+    }
+    if (state.compacted && !publishingTombstone) {
+      if (state.revision === nextRevision) {
+        await unlinkBestEffortAsync(target);
+      }
+      return {
+        ok: false,
+        dominated: true,
+        revision: nextRevision,
+        maxRevision: state.revision,
+        reason: 'compacted',
+      };
+    }
+    if (state.revision > nextRevision) {
+      return {
+        ok: false,
+        dominated: true,
+        revision: nextRevision,
+        maxRevision: state.revision,
+        reason: state.compacted ? 'compacted' : 'revision_conflict',
+      };
+    }
+    return {
+      ok: false,
+      dominated: true,
+      revision: nextRevision,
+      reason: 'revision_conflict',
+    };
+  }
+
   return {
+    readdirSafeAsync,
+    readTextAsync,
+    collectActiveRevisionFilesAsync,
+    attachMatchingTombstonesAsync,
+    readAllRevisionGroupsAsync,
+    readStateAsync,
+    moveTombstoneToShardAsync,
+    publishRevisionAsync,
     getAsync,
     listAsync,
     getStatusAsync,

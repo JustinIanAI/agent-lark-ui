@@ -337,11 +337,15 @@ export async function startBridge({
       ? DEFAULT_HITL_MAINTAIN_MS
       : Number(config.hitlMaintainMs);
   if (hitlStore.filePath && Number.isFinite(hitlMaintainIntervalMs) && hitlMaintainIntervalMs > 0) {
-    hitlMaintainTimer = setInterval(() => {
+    hitlMaintainTimer = setInterval(async () => {
       if (hitlMaintainRunning) return;
       hitlMaintainRunning = true;
       try {
-        hitlStore.maintain();
+        if (typeof hitlStore.maintainAsync === 'function') {
+          await hitlStore.maintainAsync();
+        } else {
+          hitlStore.maintain();
+        }
       } catch (error) {
         logger.warn('hitl store maintenance failed', {
           error: sanitizeError(error, { secrets: configuredSecrets }),

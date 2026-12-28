@@ -40,7 +40,13 @@ export async function runVersionedCli(mainFn, options = {}) {
     });
   const readVersion = options.readVersion ?? readPackageVersion;
 
-  const code = isSoleVersionFlag(argv) ? (writeVersion(stdout, readVersion()), 0) : await mainFn(argv);
+  let code;
+  if (isSoleVersionFlag(argv)) {
+    writeVersion(stdout, readVersion());
+    code = 0;
+  } else {
+    code = await mainFn(argv);
+  }
   setExitCode(code);
   return code;
 }

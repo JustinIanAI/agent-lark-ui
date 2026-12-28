@@ -77,7 +77,7 @@ export function createHitlLeases(ctx, storage, generations, maintenance) {
     return runWrite(now, (opNow) => {
       const at = nowIso(opNow);
       const tryReclaim = (id, state) => {
-        if (!state || !state.found || state.compacted) return false;
+        if (!state?.found || state.compacted) return false;
         if (state.record.status !== 'processing') return false;
         const isStale =
           explicitLease === undefined
@@ -230,7 +230,7 @@ export function createHitlLeases(ctx, storage, generations, maintenance) {
         if (supersededByValue && id === supersededByValue) continue;
         let state = initialState;
         for (let attempt = 0; attempt < 3; attempt += 1) {
-          if (!state || !state.found || state.compacted) break;
+          if (!state?.found || state.compacted) break;
           const record = state.record;
           if (supersededByValue && record.request_id === supersededByValue) break;
           if (record.request?.subject_id !== subject) break;

@@ -237,7 +237,7 @@ export function createInboxBatching({ storage, clock, leaseMs, batchByRoot, appe
     chatId = undefined,
     records = undefined,
     excludeMessageIds = undefined,
-    at = undefined,
+    at: _at = undefined,
     allRecords = undefined,
   } = {}) {
     if (!appendMerge) return null;

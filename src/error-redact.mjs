@@ -211,7 +211,7 @@ function scrubText(text, secretList) {
   let value = scrubConfiguredSecrets(text, secretList);
   value = scrubAuthorizationHeaders(value);
   value = value.replace(BEARER_RE, 'Bearer [REDACTED]');
-  value = value.replace(SECRET_ASSIGN_RE, (match, prefix, doubleQuoted, singleQuoted) => {
+  value = value.replace(SECRET_ASSIGN_RE, (_match, prefix, doubleQuoted, singleQuoted) => {
     if (doubleQuoted !== undefined) return `${prefix}"[REDACTED]"`;
     if (singleQuoted !== undefined) return `${prefix}'[REDACTED]'`;
     return `${prefix}[REDACTED]`;

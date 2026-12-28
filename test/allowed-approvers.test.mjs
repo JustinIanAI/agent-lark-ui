@@ -430,7 +430,7 @@ test('BLOCK-2: persisted malformed allowed_approvers fails closed on click (zero
     },
     { message_id: 'om_malformed_1', chat_id: 'oc_auth_chat' },
   );
-  const { lines, logger } = captureLogger();
+  const { logger } = captureLogger();
   const forwarded = [];
   const patched = [];
   const dedupeKeys = new Set();
@@ -707,7 +707,7 @@ async function callTool(server, id, name, args) {
 test('BLOCK-5: CLI feedDedupKey uses subject_id/request_id/kind, not bare chatId', async (t) => {
   const dir = tmpDir(t);
   const feedPath = path.join(dir, 'feed.json');
-  const { file, request } = writeRequest(dir);
+  const { file } = writeRequest(dir);
   const created = [];
   const client = {
     im: {
@@ -740,7 +740,6 @@ test('BLOCK-5: CLI feedDedupKey uses subject_id/request_id/kind, not bare chatId
     },
   );
   assert.equal(code, 0, io.err);
-  const guard = createFeedDedup({ filePath: feedPath });
   // Two DIFFERENT requests in the same chat must NOT collide on the old
   // bare-chatId key: the first send succeeds, a second different request
   // (different subject_id) still sends because the key includes request
@@ -967,7 +966,12 @@ function seedAuthorizedStore(t, requestOverrides = {}) {
 
 function authSetup(
   t,
-  { requestOverrides = {}, auditRecorder = null, operator = 'ou_owner11', allowForeign = false } = {},
+  {
+    requestOverrides = {},
+    auditRecorder = null,
+    operator: _operator = 'ou_owner11',
+    allowForeign: _allowForeign = false,
+  } = {},
 ) {
   const { store, request } = seedAuthorizedStore(t, requestOverrides);
   const { lines, logger } = captureLogger();

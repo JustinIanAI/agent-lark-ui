@@ -225,7 +225,7 @@ test('directory loads matching regular files sorted and ignores non-matching ent
 test('directory empty or only non-matching entries fails TEMPLATE_DIR_EMPTY', () => {
   const empty = makeTempDir();
   let result = loadExternalTemplates({ dir: empty });
-  let entry = assertLoaderFailure(result, 'TEMPLATE_DIR_EMPTY', 'dir');
+  const entry = assertLoaderFailure(result, 'TEMPLATE_DIR_EMPTY', 'dir');
   assert.equal(entry.basename, null);
   fs.writeFileSync(path.join(empty, '.dot.json'), '{}');
   fs.writeFileSync(path.join(empty, 'readme.md'), 'x');
@@ -382,7 +382,7 @@ test('benign "." segments load while ".." traversal stays rejected', () => {
 test('nonexistent paths and directory/file mismatch map to structured errors', () => {
   const dir = makeTempDir();
   const missingFile = path.join(dir, 'missing.json');
-  let entry = assertLoaderFailure(loadExternalTemplates({ file: missingFile }), 'TEMPLATE_IO_ERROR', 'file');
+  const entry = assertLoaderFailure(loadExternalTemplates({ file: missingFile }), 'TEMPLATE_IO_ERROR', 'file');
   assert.equal(JSON.stringify(entry).includes(dir), false);
 
   const fileAsDir = writeTemplate(dir, 'not-a-dir.json');

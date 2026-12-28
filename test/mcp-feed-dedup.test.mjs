@@ -133,7 +133,7 @@ function makeServer(t, options = {}) {
   return { server, dir, mock };
 }
 
-function feedFiles(dir, filePath) {
+function feedFiles(_dir, filePath) {
   const stateDir = `${filePath}.d`;
   if (!fs.existsSync(stateDir)) return [];
   return fs

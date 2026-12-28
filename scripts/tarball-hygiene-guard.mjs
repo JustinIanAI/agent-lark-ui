@@ -85,7 +85,7 @@ const REQUIRED_SCRIPTS = {
   'check:links': 'node scripts/docs-link-guard.mjs',
   'gate:release': 'node scripts/release-gate/run-gate.mjs',
   typecheck: 'tsc --noEmit && npm run check:arch',
-  lint: 'biome check && npm run check:leaks && npm run check:docs-onboarding && npm run check:links',
+  lint: 'biome check --error-on-warnings && npm run check:leaks && npm run check:docs-onboarding && npm run check:links',
   format: 'biome format --write',
   build: 'npm run check:version && npm run check:tarball',
   prepare: 'node scripts/install-git-hooks.mjs',

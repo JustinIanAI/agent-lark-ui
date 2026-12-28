@@ -1701,7 +1701,7 @@ test('installTarball writes a private sandbox manifest and passes strict npm ls 
     assert.equal(fs.existsSync(manifestPath), true);
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     assert.equal(manifest.private, true);
-    assert.ok(manifest.dependencies && manifest.dependencies['gate-tarball-fixture']);
+    assert.ok(manifest.dependencies?.['gate-tarball-fixture']);
 
     const lsRes = await runCommand({
       command: 'npm',
@@ -1726,7 +1726,7 @@ test('installTarball writes a private sandbox manifest and passes strict npm ls 
     const existingManifest = JSON.parse(fs.readFileSync(path.join(existingProject, 'package.json'), 'utf8'));
     assert.equal(existingManifest.name, 'existing-host');
     assert.equal(existingManifest.description, 'preserve-me');
-    assert.ok(existingManifest.dependencies && existingManifest.dependencies['gate-tarball-fixture']);
+    assert.ok(existingManifest.dependencies?.['gate-tarball-fixture']);
   } finally {
     sandbox.cleanup();
   }

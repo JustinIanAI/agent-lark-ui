@@ -81,7 +81,7 @@ export function createInboxEnrichment({ storage, clock, leaseMs }) {
    * retry) vs terminal (>= max_retries → failed; the record still dispatches
    * with the raw text + failure note).
    */
-  function failEnrichment(messageId, { error = undefined, at = undefined } = {}) {
+  function failEnrichment(messageId, { error = undefined, at: _at = undefined } = {}) {
     const current = readRecord(messageId);
     if (isRecalledRecord(current)) return current;
     if (current.enrichment !== 'claimed') {

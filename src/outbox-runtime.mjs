@@ -142,7 +142,7 @@ function evaluateCardPatchMonotonicity({
     });
     return { ok: false, error: safeErr.message };
   }
-  if (!storeState || !storeState.found) return null;
+  if (!storeState?.found) return null;
 
   if (storeState.compacted) {
     logger?.info?.('Skipping stale outbox card_patch for compacted decision', {

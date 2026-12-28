@@ -107,7 +107,7 @@ async function enumerateMessageReactions(client, messageId, emojiType) {
     if (Array.isArray(pageItems)) items.push(...pageItems);
 
     const data = response?.data;
-    if (!data || !data.has_more) return { items, complete: true };
+    if (!data?.has_more) return { items, complete: true };
     const nextToken = typeof data.page_token === 'string' ? data.page_token : '';
     if (!nextToken) {
       return {

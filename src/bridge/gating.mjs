@@ -168,7 +168,7 @@ export function evaluateInboundGate({ data, config, logger, inboundDisabled = fa
     return { ok: false, result: { status: 'ignored_non_user' } };
   }
 
-  if (!message || !message.message_id) {
+  if (!message?.message_id) {
     logger?.warn?.('Ignoring Feishu event without a message_id');
     return { ok: false, result: { status: 'ignored_missing_message' } };
   }

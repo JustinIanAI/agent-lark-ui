@@ -89,10 +89,6 @@ function snapshotDir(dir) {
   return entries;
 }
 
-function base64Message(id) {
-  return id;
-}
-
 test('REQ-W3-022: createConfiguredInbox requires an inbound inbox dir and tolerates ensure:false', (t) => {
   const dir = path.join(tempDir(t), 'not-created');
   assert.throws(

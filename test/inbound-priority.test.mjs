@@ -59,7 +59,7 @@ function markReady(inbox, messageId) {
   inbox.completeEnrichment(messageId, { text: inbox.recordFor(messageId).text });
 }
 
-function enqueueReady(inbox, state, overrides = {}) {
+function enqueueReady(inbox, _state, overrides = {}) {
   inbox.enqueue(baseRecord(overrides));
   markReady(inbox, overrides.message_id ?? 'om_1');
 }

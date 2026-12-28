@@ -17,10 +17,7 @@ export function buildBatchPayload(records) {
     (a, b) => a.received_at - b.received_at || String(a.message_id).localeCompare(String(b.message_id)),
   );
   const first = ordered[0];
-  const earliest = ordered.reduce(
-    (min, record) => (record.received_at < min ? record.received_at : min),
-    first.received_at,
-  );
+  const earliest = ordered.reduce((min, record) => Math.min(record.received_at, min), first.received_at);
   const payload = {
     event_type: 'im.message.receive_v1',
     sender_open_id: first.sender_open_id ?? '',

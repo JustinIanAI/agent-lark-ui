@@ -388,7 +388,7 @@ test('S1-T2: ACK-timeout tick emits inbound_dead_letter reason ack_timeout with 
   assert.equal(lines.join('\n').includes(BODY_SECRET), false);
 });
 
-test('S1-T6: forwardWebhook keeps one Idempotency-Key across retries and logs sanitized errors only', async (t) => {
+test('S1-T6: forwardWebhook keeps one Idempotency-Key across retries and logs sanitized errors only', async () => {
   const { lines, logger } = captureLogger([]);
   const seen = [];
   const fetchImpl = async (url, options) => {

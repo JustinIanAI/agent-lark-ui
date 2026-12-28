@@ -106,7 +106,7 @@ export function createHitlSupersession(ctx, storage, generations, maintenance) {
       if (id === excludeRequestId) continue;
       let state = initialState;
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        if (!state || !state.found || state.compacted) break;
+        if (!state?.found || state.compacted) break;
         const record = state.record;
         if (id === excludeRequestId || record.request_id === excludeRequestId) break;
         const recordSubject = record.subject_id ?? record.request?.subject_id;

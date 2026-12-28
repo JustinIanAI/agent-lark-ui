@@ -551,7 +551,7 @@ export async function sendDecisionRequest({
     return orphanFailure('STORE_READBACK_FAILED', `Store readback failed: ${detail}`, 'read_error');
   }
   let readbackReason = null;
-  if (!readbackStatus || readbackStatus.found !== true || !readbackRecord) {
+  if (readbackStatus?.found !== true || !readbackRecord) {
     readbackReason = 'missing_record';
   } else if (
     !VALID_DECISION_LIFECYCLE_STATUSES.has(readbackStatus.status) ||

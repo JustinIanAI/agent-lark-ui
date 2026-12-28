@@ -1295,7 +1295,7 @@ test('createOutboxDeliverer skips stale retry/resolved card_patch entries during
 test('createOutboxDeliverer card_patch enforces compacted, message_id, terminal branch, expected_revision, and processing lease guards', async (t) => {
   const { HitlRequestStore } = await import('../src/hitl-store.mjs');
   const dir = tmpDir(t);
-  let clockMs = NOW_MS;
+  const clockMs = NOW_MS;
   const hitlStore = new HitlRequestStore({
     filePath: path.join(dir, 'hitl.json'),
     now: () => new Date(clockMs).toISOString(),

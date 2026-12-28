@@ -496,8 +496,8 @@ test('outbox worker forwards AbortSignal through deliverOutboxEntry to forwardWe
     });
     const oneArgWorker = createOutboxWorker({
       store: oneArgStore,
-      deliver: async function deliverOneArg(_entry) {
-        argCounts.push(arguments.length);
+      deliver: async function deliverOneArg(...args) {
+        argCounts.push(args.length);
         return { ok: true };
       },
     });

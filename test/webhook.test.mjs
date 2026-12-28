@@ -600,7 +600,7 @@ test('forwardWebhook scrubs secrets before truncating the 300-char error snippet
 test('forwardWebhook sends the same Idempotency-Key header on every retry attempt', async () => {
   const headerSnapshots = [];
   let attempts = 0;
-  const fetchImpl = async (url, options) => {
+  const fetchImpl = async (_url, options) => {
     attempts += 1;
     headerSnapshots.push({ ...options.headers });
     if (attempts < 3) return errorResponse(503, 'down');
@@ -770,7 +770,7 @@ test('forwardWebhook omits Idempotency-Key when no key is provided', async () =>
   await forwardWebhook({
     url: 'https://agent.example.com/hook/token',
     payload: {},
-    fetchImpl: async (url, options) => {
+    fetchImpl: async (_url, options) => {
       headersSeen.push(options.headers);
       return okResponse(200);
     },
@@ -785,7 +785,7 @@ test('S1-T8: forwardWebhook reads User-Agent version dynamically from packageRoo
   const pkgFile = path.join(dir, 'package.json');
   fs.writeFileSync(pkgFile, JSON.stringify({ version: '9.8.7' }));
   const agents = [];
-  const fetchImpl = async (url, options) => {
+  const fetchImpl = async (_url, options) => {
     agents.push(options.headers['user-agent']);
     return { ok: true, status: 202, text: async () => '' };
   };

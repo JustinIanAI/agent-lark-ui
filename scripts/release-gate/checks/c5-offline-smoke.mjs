@@ -407,7 +407,7 @@ export async function runC5({
         [
           "import assert from 'node:assert/strict';",
           `const pkg = ${JSON.stringify(effectivePackageDir)};`,
-          'const { normalizeDecisionRequest, HitlRequestStore } = await import(`file://${pkg}/src/index.mjs`);',
+          `const { normalizeDecisionRequest, HitlRequestStore } = await import(\`file://\${pkg}/src/index.mjs\`);`,
           `const store = new HitlRequestStore({ filePath: ${JSON.stringify(storePath)} });`,
           "const req = normalizeDecisionRequest({ request_id: 'req_gate_c5', source_bot: 'release-gate', kind: 'approval', title: 'Offline smoke', summary: 'Offline store readback' });",
           'store.register(req, {});',

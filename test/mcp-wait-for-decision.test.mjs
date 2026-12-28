@@ -147,7 +147,7 @@ test('waitForDecision returns immediate terminal payloads for every terminal sta
       'expires_at',
       'updated_at',
     ]) {
-      assert.ok(Object.prototype.hasOwnProperty.call(result, key), key);
+      assert.ok(Object.hasOwn(result, key), key);
     }
     if (terminal === 'resolved') {
       assert.equal(result.decision_resolved, true);

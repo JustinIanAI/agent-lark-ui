@@ -703,7 +703,7 @@ function seedReceipt(t, outcome) {
 
 test('S2-T3.1 clicking an applied record returns the locked receipt card with zero writes/webhooks/dedupe', async (t) => {
   const { store } = seedReceipt(t, 'applied');
-  const { lines, logger } = captureLogger();
+  const { logger } = captureLogger();
   const forwarded = [];
   const patched = [];
   const dedupeKeys = new Set();

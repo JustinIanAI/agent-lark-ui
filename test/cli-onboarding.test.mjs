@@ -775,7 +775,7 @@ test('init refuses existing target without --force (exit 1, ENV_FILE_EXISTS, zer
   const dir = tmpDir(t);
   const target = writeFile(dir, 'existing/.env', 'ORIGINAL=1\n', 0o640);
   const before = fs.statSync(target);
-  const { code, stdout, stderr, json } = await runInitJson(
+  const { code, stderr, json } = await runInitJson(
     ['--env-file', target, '--app-id', 'app', '--app-secret', 'secret-value', '--json'],
     { env: {}, cwd: dir },
   );

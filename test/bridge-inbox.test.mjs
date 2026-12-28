@@ -1023,7 +1023,7 @@ test('V11-T3 Early Flush: a legacy record missing context_hint.delivery_intent i
     inbox: legacyInbox,
     sleep: () => gate,
     nowMs: () => T3_T0,
-    fetchImpl: async (url, options) => {
+    fetchImpl: async (_url, options) => {
       calls.push(JSON.parse(options.body));
       return { ok: true, status: 202, text: async () => '' };
     },
@@ -1054,7 +1054,7 @@ test('V11-T3 Early Flush: inboundEarlyFlush:false makes steer coalesce like queu
     inbox,
     sleep: () => gate,
     nowMs: () => T3_T0,
-    fetchImpl: async (url, options) => {
+    fetchImpl: async (_url, options) => {
       calls.push(JSON.parse(options.body));
       return { ok: true, status: 202, text: async () => '' };
     },
@@ -1090,7 +1090,7 @@ test('V11-T3 Early Flush: steer arriving while a dispatch is in flight chains be
   const calls = [];
   let active = 0;
   let maxActive = 0;
-  const fetchImpl = async (url, options) => {
+  const fetchImpl = async (_url, options) => {
     const body = JSON.parse(options.body);
     calls.push(body);
     active += 1;
@@ -1169,7 +1169,7 @@ test('V11-T3 Early Flush: background enrichment is awaited before early-flush no
     inbox,
     sleep: () => sleepGate,
     nowMs: () => T3_T0,
-    fetchImpl: async (url, options) => {
+    fetchImpl: async (_url, options) => {
       calls.push(JSON.parse(options.body));
       return { ok: true, status: 202, text: async () => '' };
     },
@@ -1216,7 +1216,7 @@ test('V11-T3 Early Flush: batchByRoot=true leaves an open-window queue-only grou
     inbox,
     sleep: () => windowGate,
     nowMs: () => T3_T0,
-    fetchImpl: async (url, options) => {
+    fetchImpl: async (_url, options) => {
       calls.push(JSON.parse(options.body));
       return { ok: true, status: 202, text: async () => '' };
     },
@@ -1271,7 +1271,7 @@ test('V11-T3 Early Flush ride-along: batchByRoot=false shares the fresh chat-wid
     inbox,
     sleep: () => windowGate,
     nowMs: () => T3_T0,
-    fetchImpl: async (url, options) => {
+    fetchImpl: async (_url, options) => {
       calls.push(JSON.parse(options.body));
       return { ok: true, status: 202, text: async () => '' };
     },
@@ -1318,7 +1318,7 @@ test('V11-T3 Early Flush ride-along: batchByRoot=true shares the same trimmed no
     inbox,
     sleep: () => windowGate,
     nowMs: () => T3_T0,
-    fetchImpl: async (url, options) => {
+    fetchImpl: async (_url, options) => {
       calls.push(JSON.parse(options.body));
       return { ok: true, status: 202, text: async () => '' };
     },
@@ -1364,7 +1364,7 @@ test('V11-T3 Early Flush ride-along: batchByRoot=true shares the empty-root grou
     inbox,
     sleep: () => windowGate,
     nowMs: () => T3_T0,
-    fetchImpl: async (url, options) => {
+    fetchImpl: async (_url, options) => {
       calls.push(JSON.parse(options.body));
       return { ok: true, status: 202, text: async () => '' };
     },
@@ -1406,7 +1406,7 @@ test('V11-T3 append payload: batch payload emits top-level append_of and four-fi
     inbox,
     sleep: async () => {},
     nowMs: () => clock,
-    fetchImpl: async (url, options) => {
+    fetchImpl: async (_url, options) => {
       calls.push({ body: JSON.parse(options.body), options });
       return { ok: true, status: 202, text: async () => '' };
     },
@@ -1481,7 +1481,7 @@ test('V11-T3 append payload: orca-inbound webhook format forwards append_of and 
     inbox,
     sleep: async () => {},
     nowMs: () => clock,
-    fetchImpl: async (url, options) => {
+    fetchImpl: async (_url, options) => {
       calls.push(JSON.parse(options.body));
       return { ok: true, status: 202, text: async () => '' };
     },
@@ -1581,7 +1581,7 @@ test('V11-T3 append wiring: startBridge passes AGENT_LARK_INBOUND_APPEND_MERGE t
         Domain: { Feishu: 'feishu' },
         LoggerLevel: { debug: 0, info: 1, warn: 2, error: 3 },
       },
-      fetchImpl: async (url, options) => {
+      fetchImpl: async (_url, options) => {
         fetchBodies.push(JSON.parse(options.body));
         return { ok: true, status: 202, text: async () => '' };
       },
@@ -1647,7 +1647,7 @@ test('V11-T3 sweep: deleted list items are skipped without enqueue while the cur
     inbox,
     sleep: async () => {},
     nowMs: () => 1_700_000_100_000,
-    fetchImpl: async (url, options) => {
+    fetchImpl: async (_url, options) => {
       calls.push(JSON.parse(options.body));
       return { ok: true, status: 202, text: async () => '' };
     },

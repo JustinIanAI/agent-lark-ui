@@ -87,7 +87,7 @@ export function createMcpServer(options = {}) {
     env,
     secrets: activeSecrets(),
   });
-  if (!loadedExternal || loadedExternal.ok !== true) {
+  if (loadedExternal?.ok !== true) {
     throw new ExternalTemplateLoadError(loadedExternal, activeSecrets());
   }
   let currentCatalog;

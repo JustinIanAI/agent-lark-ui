@@ -590,7 +590,7 @@ test('inbound-ack: commitInboundAck remaps CAS races to the live terminal state 
   const racedToAcked = makeStub(
     { om_1: makeRecord({ state: 'dispatched' }) },
     {
-      ack(messageIds, options, records) {
+      ack(_messageIds, _options, records) {
         records.set('om_1', makeRecord({ state: 'acked', acked_at: 1500 }));
         const error = new Error('conflict');
         /** @type {any} */ (error).code = 'INBOX_CAS_CONFLICT';
@@ -607,7 +607,7 @@ test('inbound-ack: commitInboundAck remaps CAS races to the live terminal state 
   const racedToRecalled = makeStub(
     { om_1: makeRecord({ state: 'dispatched' }) },
     {
-      ack(messageIds, options, records) {
+      ack(_messageIds, _options, records) {
         records.set('om_1', makeRecord({ state: 'dispatched', recalled_at: 1500 }));
         const error = new Error('conflict');
         /** @type {any} */ (error).code = 'INBOX_CAS_CONFLICT';
@@ -624,7 +624,7 @@ test('inbound-ack: commitInboundAck remaps CAS races to the live terminal state 
   const racedToDeadLetter = makeStub(
     { om_1: makeRecord({ state: 'dispatched' }) },
     {
-      ack(messageIds, options, records) {
+      ack(_messageIds, _options, records) {
         records.set('om_1', makeRecord({ state: 'dead_letter' }));
         const error = new Error('conflict');
         /** @type {any} */ (error).code = 'INBOX_CAS_CONFLICT';
@@ -643,7 +643,7 @@ test('inbound-ack: commitInboundAck remaps CAS races to the live terminal state 
       om_1: makeRecord({ state: 'in_flight', lease_id: 'lease_a', lease_expires_at: 5000 }),
     },
     {
-      ackClaimed(messageId, options, records) {
+      ackClaimed(_messageId, _options, records) {
         records.set('om_1', makeRecord({ state: 'in_flight', recalled_at: 1600 }));
         const error = new Error('lease');
         /** @type {any} */ (error).code = 'INBOX_LEASE_MISMATCH';

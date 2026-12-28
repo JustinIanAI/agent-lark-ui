@@ -717,7 +717,7 @@ export function analyzeArchitecture({ rootDir = DEFAULT_ROOT, scanDirs = DEFAULT
     const fromLayer = layers.get(from) ?? 'unclassified';
     for (const pkg of pkgs) {
       const allowedFiles = BARE_PACKAGE_ALLOWLIST.get(pkg);
-      if (!allowedFiles || !allowedFiles.has(from)) {
+      if (!allowedFiles?.has(from)) {
         const alternative =
           pkg === '@larksuiteoapi/node-sdk'
             ? 'route IM transport through src/channels/ (or src/sdk.mjs for allowlisted entrypoints)'

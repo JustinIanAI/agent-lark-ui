@@ -61,7 +61,7 @@ function createMinimalGenericRoot(version, { priorChangelogVersions = [] } = {})
   write('src/mcp-server.mjs', `export const MCP_SERVER_VERSION = '${version}';\n`);
   write(
     'src/adapters/webhook.mjs',
-    'export function buildUserAgent({ packageRoot }) {\n  return `agent-lark-ui/${readPackageVersion({ packageRoot })}`;\n}\n',
+    `export function buildUserAgent({ packageRoot }) {\n  return \`agent-lark-ui/\${readPackageVersion({ packageRoot })}\`;\n}\n`,
   );
   const priorSections = priorChangelogVersions
     .map((prior) => `\n## [${prior}] - 2026-01-01\n\nWhy: prior release.\n\nWhat: prior release.\n`)
@@ -356,7 +356,7 @@ test('static checks emit every stable VERSION_* finding', () => {
   );
   withText(
     'src/adapters/webhook.mjs',
-    (text) => text.replace('agent-lark-ui/${readPackageVersion({ packageRoot })}', 'static-agent'),
+    (text) => text.replace(`agent-lark-ui/\${readPackageVersion({ packageRoot })}`, 'static-agent'),
     () => {
       assert.ok(codesFor(runGuard({ root: fixtureRoot, runRuntime: false })).includes('VERSION_UA_NOT_DYNAMIC'));
     },

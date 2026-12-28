@@ -1086,11 +1086,7 @@ test('S2-T5: SEND_DECISION_CARD_SCHEMA gains exactly one additive allowed_approv
   assert.equal(others.length, 13);
   for (const tool of others) {
     const properties = tool.inputSchema.properties ?? {};
-    assert.equal(
-      Object.prototype.hasOwnProperty.call(properties, 'allowed_approvers'),
-      false,
-      `${tool.name} must not gain allowed_approvers`,
-    );
+    assert.equal(Object.hasOwn(properties, 'allowed_approvers'), false, `${tool.name} must not gain allowed_approvers`);
   }
 });
 
@@ -1259,7 +1255,6 @@ test('S2-T6: get_decision_metrics reconcile backfills missing terminal events', 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-reconcile-'));
   const auditPath = path.join(dir, 'audit.jsonl');
   const storePath = path.join(dir, 'hitl-requests.json');
-  const audit = createAuditLog({ filePath: auditPath, salt: 'reconcile-salt-1' });
   const store = new HitlRequestStore({ filePath: storePath, now: () => '2026-12-18T00:00:00.000Z' });
   store.register(
     normalizeDecisionRequest({

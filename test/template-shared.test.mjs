@@ -192,16 +192,16 @@ test('sanitizeInputValue supports sanitizeKeys flag while preserving default raw
   };
 
   const defaultResult = sanitizeInputValue(input, secrets);
-  assert.ok(Object.prototype.hasOwnProperty.call(defaultResult, 'key_TOPSECRET'));
+  assert.ok(Object.hasOwn(defaultResult, 'key_TOPSECRET'));
   assert.equal(defaultResult['key_TOPSECRET'], 'val_[REDACTED]');
-  assert.ok(Object.prototype.hasOwnProperty.call(defaultResult.nested[0], 'inner_TOPSECRET'));
+  assert.ok(Object.hasOwn(defaultResult.nested[0], 'inner_TOPSECRET'));
   assert.equal(defaultResult.nested[0]['inner_TOPSECRET'], 'ok_[REDACTED]');
   assert.equal(defaultResult.num, 42);
 
   const sanitizedKeysResult = sanitizeInputValue(input, secrets, {
     sanitizeKeys: true,
   });
-  assert.equal(Object.prototype.hasOwnProperty.call(sanitizedKeysResult, 'key_TOPSECRET'), false);
+  assert.equal(Object.hasOwn(sanitizedKeysResult, 'key_TOPSECRET'), false);
   assert.equal(sanitizedKeysResult['key_[REDACTED]'], 'val_[REDACTED]');
   assert.equal(sanitizedKeysResult.nested[0]['inner_[REDACTED]'], 'ok_[REDACTED]');
 

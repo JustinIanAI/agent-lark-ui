@@ -256,7 +256,7 @@ test('S2-T3: runL4Pipeline builds a Card 2.0 with default config and propagates 
   assert.deepEqual(result.blocks, [{ type: 'summary', markdown: 'hello' }]);
   assert.equal(result.card.schema, '2.0');
   assert.deepEqual(result.card.config, { width_mode: 'fill', update_multi: true });
-  assert.equal(Object.prototype.hasOwnProperty.call(result.card, 'header'), false);
+  assert.equal(Object.hasOwn(result.card, 'header'), false);
   assert.deepEqual(result.card.body.elements, result.elements);
   assert.deepEqual(result.warnings, []);
 
@@ -370,7 +370,7 @@ test('S2-T3: all eight built-ins compile through the L4 pipeline with preserved 
     const result = compile(clone(example));
     assert.equal(result.ok, true, `${name}: ${JSON.stringify(result.errors ?? result)}`);
     for (const key of ['ok', 'template', 'schema_version', 'request', 'blocks', 'elements', 'card']) {
-      assert.equal(Object.prototype.hasOwnProperty.call(result, key), true, `${name} missing ${key}`);
+      assert.equal(Object.hasOwn(result, key), true, `${name} missing ${key}`);
     }
     assert.equal(result.card.schema, '2.0', name);
     assert.deepEqual(result.card.body.elements, result.elements, name);

@@ -155,7 +155,6 @@ test('Feishu API rejection exits 1 and does not register the request', async (t)
 // ---------------------------------------------------------------------------
 
 const RECEIPT_NOW = '2026-12-17T12:00:00.000Z';
-const REVISION_RE = /^r-[0-9a-f]{64}\.r\d{6}\.json$/;
 
 function sha256(value) {
   return createHash('sha256').update(String(value), 'utf8').digest('hex');
@@ -489,7 +488,7 @@ test('S2-T4.1 updateDecisionExecution dry-run previews without store writes or p
 });
 
 test('S2-T4.1 patch failure is non-fatal, scrubbed, and retry repatches', async (t) => {
-  const { dir, storePath, id } = seedReceiptStore(t);
+  const { storePath, id } = seedReceiptStore(t);
   const failing = makePatchClient({
     failWith: new Error('patch failed secret SVC_SECRET_123\n    at stack (/tmp/x.mjs:1:1)'),
   });

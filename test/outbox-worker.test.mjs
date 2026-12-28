@@ -353,7 +353,7 @@ test('worker isolates deliver() from STALE_LEASE on markDelivered and does not c
   assert.equal(store.status().in_flight, 1);
 });
 
-test('worker treats CAS_CONFLICT and ALREADY_TERMINAL on markDelivered/markFailed as non-fatal fenced outcomes', async (t) => {
+test('worker treats CAS_CONFLICT and ALREADY_TERMINAL on markDelivered/markFailed as non-fatal fenced outcomes', async () => {
   const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
 
   for (const code of ['STALE_LEASE', 'CAS_CONFLICT', 'ALREADY_TERMINAL']) {

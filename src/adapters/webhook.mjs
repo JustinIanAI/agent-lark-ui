@@ -297,7 +297,7 @@ function redactionSecrets(url) {
       addSeed(segment);
     }
     const rawPathMatch = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#]*(\/[^?#]*)?/.exec(rawUrl);
-    if (rawPathMatch && rawPathMatch[1]) {
+    if (rawPathMatch?.[1]) {
       for (const segment of rawPathMatch[1].split('/')) {
         addSeed(segment);
       }

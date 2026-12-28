@@ -11,7 +11,7 @@ import { getTemplate, listTemplates } from '../src/templates/index.mjs';
 import { AGENT_LARK_TEMPLATES_ENV } from '../src/templates/external-loader.mjs';
 import { HitlRequestStore } from '../src/hitl-store.mjs';
 
-const { MCP_TOOLS, MCP_SERVER_NAME, createMcpServer, runMcpStdio } = mcpModule;
+const { MCP_TOOLS, createMcpServer, runMcpStdio } = mcpModule;
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MCP_BIN = path.join(ROOT, 'bin', 'agent-lark-mcp.mjs');
 
@@ -334,7 +334,7 @@ test('MCP external schema, dry-run, unknown-template availability and compile fa
   }
 });
 
-test('MCP external templates redact active env secrets in descriptors, schema, dry-run, live send and errors', async (t) => {
+test('MCP external templates redact active env secrets in descriptors, schema, dry-run, live send and errors', async () => {
   const dir = makeTempDir();
   const secret = 'mcp-external-secret-value-123';
   const env = { LARK_APP_ID: 'app_test', LARK_APP_SECRET: secret };

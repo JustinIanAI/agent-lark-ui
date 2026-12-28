@@ -455,7 +455,7 @@ export function createCardActionHandler({
         delivery = { ok: false, error: error?.message ?? String(error) };
       }
 
-      if (!delivery || delivery.ok !== true) {
+      if (delivery?.ok !== true) {
         const deliveryError = sanitizeCallbackError(delivery?.error ?? 'unknown delivery failure');
         let rolled;
         try {

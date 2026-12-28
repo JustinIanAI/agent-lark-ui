@@ -196,11 +196,7 @@ test('docs/protocol.md section 3 forwarded webhook payload matches live createCa
 
   const orcaPayload = formatOrcaInboundPayload(livePayload, forwardedContexts[0]);
   for (const key of Object.keys(livePayload)) {
-    assert.equal(
-      Object.prototype.hasOwnProperty.call(orcaPayload, key),
-      true,
-      `orca-inbound adapter dropped webhook key "${key}"`,
-    );
+    assert.equal(Object.hasOwn(orcaPayload, key), true, `orca-inbound adapter dropped webhook key "${key}"`);
   }
 });
 

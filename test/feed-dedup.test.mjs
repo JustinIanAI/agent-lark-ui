@@ -17,7 +17,6 @@ import { sha256Hex } from '../src/internal/utils.mjs';
 import { sendDecisionRequest } from '../src/decision-send.mjs';
 
 const NOW = '2026-12-18T00:00:00.000Z';
-const HOUR = 3_600_000;
 
 function tmpDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-feed-'));

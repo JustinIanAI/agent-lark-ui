@@ -234,7 +234,7 @@ test('topic-batch: dispatchChat drains all claimable groups on success', async (
     config: makeConfig(),
     logger: captureLogger(),
     inbox,
-    fetchImpl: async (url, options) => {
+    fetchImpl: async (_url, options) => {
       calls.push({ body: JSON.parse(options.body), key: options.headers['Idempotency-Key'] });
       return { ok: true, status: 202, text: async () => '' };
     },
@@ -290,7 +290,7 @@ test('topic-batch: dispatchChat retains default single-group behavior and failur
     config: makeConfig({ inboundMaxRetries: 2 }),
     logger: captureLogger(),
     inbox,
-    fetchImpl: async (url, options) => {
+    fetchImpl: async (_url, options) => {
       calls.push(JSON.parse(options.body));
       return { ok: false, status: 500, text: async () => 'down' };
     },

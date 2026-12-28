@@ -479,7 +479,7 @@ export function createInboxLifecycle({ storage, clock, maxRetries, batchByRoot, 
    * The ONE explicit ACK-timeout retry transition (P1-1): dispatched →
    * received. Recalled records are skipped (never resurrected).
    */
-  function requeueUnacked(messageIds, { at = undefined } = {}) {
+  function requeueUnacked(messageIds, { at: _at = undefined } = {}) {
     const currents = [];
     for (const messageId of messageIds) {
       const record = readRecord(messageId);

@@ -462,7 +462,7 @@ function spawnGuard(args, options = {}) {
   return { result, json };
 }
 
-function expectExactRules(t, root, expectedRules) {
+function expectExactRules(_t, root, expectedRules) {
   const expected = sortedUnique(expectedRules);
   const direct = runGuard({ root });
   assert.equal(direct.ok, expected.length === 0);
@@ -477,7 +477,7 @@ function expectExactRules(t, root, expectedRules) {
   return { direct, json };
 }
 
-function expectRulesInclude(t, root, requiredRules) {
+function expectRulesInclude(_t, root, requiredRules) {
   const required = sortedUnique(requiredRules);
   const direct = runGuard({ root });
   assert.equal(direct.ok, false);

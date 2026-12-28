@@ -383,7 +383,7 @@ test('incoming handler sends the same Idempotency-Key based on message_id on eve
   const { logger } = captureLogger();
   const headers = [];
   let attempts = 0;
-  const fetchImpl = async (url, options) => {
+  const fetchImpl = async (_url, options) => {
     attempts += 1;
     headers.push({ ...options.headers });
     if (attempts === 1) {
@@ -1208,7 +1208,7 @@ test('S1-T5: per-chat single-flight chains; a slow chat does not block another c
   const slow = new Promise((resolve) => {
     releaseSlow = resolve;
   });
-  const fetchImpl = async (url, options) => {
+  const fetchImpl = async (_url, options) => {
     const body = JSON.parse(options.body);
     order.push(`start:${body.chat_id}`);
     if (body.chat_id === 'oc_slow') await slow;
@@ -1345,7 +1345,7 @@ test('S1-T3: background enrichment retries transient failures and fails graceful
   const failHandler = createIncomingHandler({
     config: makeConfig({ inboundCoalesceMs: 0, inboundMaxRetries: 2 }),
     logger,
-    fetchImpl: async (url, options) => {
+    fetchImpl: async (_url, options) => {
       failCalls.push(JSON.parse(options.body));
       return { ok: true, status: 202, text: async () => '' };
     },

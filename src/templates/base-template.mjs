@@ -913,7 +913,7 @@ export class BaseDecisionTemplate {
     }
     const blocks = [...contentBlocks];
     const last = blocks[blocks.length - 1];
-    if (!last || last.type !== 'actions') {
+    if (last?.type !== 'actions') {
       blocks.push({ type: 'actions', request: prepared.request });
     }
     return blocks;
@@ -1047,8 +1047,7 @@ export class BaseDecisionTemplate {
     }
     const headerContent = sanitized.card?.header?.title?.content;
     if (
-      !sanitized.card ||
-      sanitized.card.schema !== '2.0' ||
+      sanitized.card?.schema !== '2.0' ||
       typeof headerContent !== 'string' ||
       headerContent.length === 0 ||
       headerContent.length > 200

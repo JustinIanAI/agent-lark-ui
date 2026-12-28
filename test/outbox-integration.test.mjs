@@ -25,7 +25,7 @@ function makeConfig() {
   };
 }
 
-function makeStore(t, dir) {
+function makeStore(_t, dir) {
   return new HitlRequestStore({
     filePath: path.join(dir, 'hitl.json'),
     now: () => NOW_ISO,
@@ -267,7 +267,7 @@ test('S1-T5: CLI --metrics prints computeDecisionMetrics JSON, exit 0', async (t
   assert.equal(metrics.closed_loop_rate, 0);
 });
 
-test('S1-T5: CLI flag exclusions — --outbox-status with --request throws UsageError', async (t) => {
+test('S1-T5: CLI flag exclusions — --outbox-status with --request throws UsageError', async () => {
   const { parseDecisionSendArgs, UsageError } = await import('../src/decision-send-cli.mjs');
   assert.throws(
     () => parseDecisionSendArgs(['--outbox-status', '--request', '/tmp/decision.json']),
@@ -439,7 +439,6 @@ test('B5: retry-card patch failure alongside webhook failure enqueues card_patch
 test('B5: outbox_enqueued / outbox_delivered / outbox_dead_letter audit events', async (t) => {
   const dir = tmpDir(t);
   const outboxPath = path.join(dir, 'outbox.json');
-  const outboxStore = createOutboxStore({ filePath: outboxPath, now: () => NOW_ISO });
   const auditPath = path.join(dir, 'audit.jsonl');
   const auditLog = createAuditLog({ filePath: auditPath, now: () => NOW_ISO });
 
@@ -584,10 +583,7 @@ test('B6: --outbox-drain with a real local mock HTTP server genuinely delivers',
   let hits = 0;
   const server = http.createServer((req, res) => {
     hits += 1;
-    let body = '';
-    req.on('data', (chunk) => {
-      body += chunk;
-    });
+    req.resume();
     req.on('end', () => {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ok: true }));

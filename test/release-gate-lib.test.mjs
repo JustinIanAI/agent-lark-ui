@@ -1054,7 +1054,7 @@ test('release-docs fails closed on sanitization, changelog, pending-marker and p
           '2453be2e38435d1611daec7ff0c84590404a71ae',
         ];
   for (const token of provenanceTokens) {
-    const restoreProvenance = editFile(notesRel, (text) => text.split(token).join('0'.repeat(token.length)));
+    const restoreProvenance = editFile(notesRel, (text) => text.split(token).join('z'.repeat(token.length)));
     try {
       const result = await runReleaseDocs({ repoRoot: fixtureRoot });
       assert.equal(result.status, 'FAIL');

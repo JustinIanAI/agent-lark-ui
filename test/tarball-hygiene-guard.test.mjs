@@ -684,7 +684,7 @@ test('CLI supports --json, --help and exit codes 0/1/2', () => {
   assert.equal(usage.status, 2);
 });
 
-test('guard allows additive scripts, valid dependency semver ranges, and dynamic 1.2.0 version exclusions', () => {
+test('guard allows additive scripts, valid dependency semver ranges, and dynamic 1.3.0 version exclusions', () => {
   withPackage(
     (pkg) => {
       pkg.scripts['ci:helper'] = 'node scripts/helper.mjs';
@@ -752,7 +752,7 @@ test('guard allows additive scripts, valid dependency semver ranges, and dynamic
     },
   );
 
-  const futureVersion = '1.2.0';
+  const futureVersion = '1.3.0';
   const makeFuturePack = () => {
     const pack = clonePack();
     pack[0].version = futureVersion;

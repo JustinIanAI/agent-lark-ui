@@ -233,6 +233,7 @@ test('package.json registers agent-lark-ui bin and bin file is executable with s
     '.env.example',
     '!docs/releases/v1.0.0.md',
     '!docs/releases/v1.1.0.md',
+    '!docs/releases/v1.2.0.md',
   ]);
   const binPath = path.join(BIN_DIR, 'agent-lark-ui.mjs');
   const source = fs.readFileSync(binPath, 'utf8');

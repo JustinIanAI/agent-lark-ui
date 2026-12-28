@@ -6,6 +6,7 @@ import {
   checkString,
   deepFreeze,
   escapeRegExp,
+  escapeRejectedLabel,
   isHttpUrl,
   isPlainObject,
   isValidImageKey,
@@ -26,6 +27,7 @@ test('src/internal/utils.mjs helpers are private and not re-exported from src/in
     'sha256Hex',
     'sleep',
     'escapeRegExp',
+    'escapeRejectedLabel',
     'safeSlice',
   ]) {
     assert.equal(Object.hasOwn(publicApi, name), false, `${name} must not be exported from src/index.mjs`);
@@ -286,4 +288,18 @@ test('safeSlice preserves UTF-16 surrogate pairs and handles boundary lengths sa
   // Non-string values are returned as-is
   assert.equal(safeSlice(/** @type {any} */ (null), 5), null);
   assert.equal(safeSlice(/** @type {any} */ (undefined), 5), undefined);
+});
+
+test('escapeRejectedLabel strips markdown emphasis/backticks, escapes HTML angle brackets, and coerces non-strings', () => {
+  assert.equal(escapeRejectedLabel('plain label'), 'plain label');
+  assert.equal(escapeRejectedLabel('**bold** *italic* _under_ ~~strike~~ `code`'), 'bold italic under strike code');
+  assert.equal(
+    escapeRejectedLabel('<b>tag</b> <script>x</script>'),
+    '&lt;b&gt;tag&lt;/b&gt; &lt;script&gt;x&lt;/script&gt;',
+  );
+  assert.equal(escapeRejectedLabel('foo__bar'), 'foo__bar');
+  assert.equal(escapeRejectedLabel('``nested`ticks``'), 'nestedticks');
+  assert.equal(escapeRejectedLabel(null), '');
+  assert.equal(escapeRejectedLabel(undefined), '');
+  assert.equal(escapeRejectedLabel(42), '42');
 });

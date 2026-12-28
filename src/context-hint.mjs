@@ -114,30 +114,44 @@ export function deriveContextHint({ message = undefined, text = undefined, store
   if (parentId !== '' && !candidates.includes(parentId)) candidates.push(parentId);
 
   let related_request_id = null;
-  if (candidates.length > 0 && store && typeof store.list === 'function') {
-    try {
-      const records = store.list();
-      if (Array.isArray(records)) {
+  if (candidates.length > 0 && store) {
+    if (typeof store.findRequestIdByMessageId === 'function') {
+      try {
         for (const candidate of candidates) {
-          const matches = [];
-          for (const record of records) {
-            if (!record || typeof record !== 'object') continue;
-            if (typeof record.message_id !== 'string') continue;
-            if (typeof record.request_id !== 'string' || record.request_id.length === 0) {
-              continue;
-            }
-            if (record.message_id.trim() !== candidate) continue;
-            matches.push(record.request_id);
-          }
-          if (matches.length > 0) {
-            matches.sort();
-            related_request_id = matches[0];
+          const found = store.findRequestIdByMessageId(candidate);
+          if (typeof found === 'string' && found.length > 0) {
+            related_request_id = found;
             break;
           }
         }
+      } catch {
+        related_request_id = null;
       }
-    } catch {
-      related_request_id = null;
+    } else if (typeof store.list === 'function') {
+      try {
+        const records = store.list();
+        if (Array.isArray(records)) {
+          for (const candidate of candidates) {
+            const matches = [];
+            for (const record of records) {
+              if (!record || typeof record !== 'object') continue;
+              if (typeof record.message_id !== 'string') continue;
+              if (typeof record.request_id !== 'string' || record.request_id.length === 0) {
+                continue;
+              }
+              if (record.message_id.trim() !== candidate) continue;
+              matches.push(record.request_id);
+            }
+            if (matches.length > 0) {
+              matches.sort();
+              related_request_id = matches[0];
+              break;
+            }
+          }
+        }
+      } catch {
+        related_request_id = null;
+      }
     }
   }
 

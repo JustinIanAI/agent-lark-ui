@@ -63,6 +63,7 @@ export class HitlRequestStore {
       processingLeaseMs: validLeaseMs,
       scrubber,
       memory: new Map(),
+      memoryByMessageId: new Map(),
       memoryGeneration: new Map(),
       memoryAllocations: new Map(),
       knownCompactedHashes: new Set(),
@@ -110,6 +111,18 @@ export class HitlRequestStore {
 
   get(requestId) {
     return this.#storage.get(requestId);
+  }
+
+  /**
+   * Look up the lexically smallest active `request_id` associated with
+   * `messageId` using the sharded `messages/` secondary index (pure read,
+   * zero disk writes).
+   *
+   * @param {string} messageId
+   * @returns {string|null}
+   */
+  findRequestIdByMessageId(messageId) {
+    return this.#storage.findRequestIdByMessageId(messageId);
   }
 
   /**

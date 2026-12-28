@@ -19,7 +19,9 @@ import {
   TERMINAL_STATUSES,
   TMP_FILE_PREFIX,
   activeShardDir,
+  messageIndexPath,
   normalizeLegacyRecord,
+  normalizeMessageId,
 } from './policy.mjs';
 
 export function createHitlMaintenance(ctx, storage, generations) {
@@ -33,7 +35,11 @@ export function createHitlMaintenance(ctx, storage, generations) {
     collectActiveRevisionFiles,
     attachMatchingTombstones,
     readAllRevisionGroups,
+    readAllActiveStates,
     readState,
+    hasMessagesIndexMarker,
+    publishMessageIndex,
+    writeMessagesIndexMarker,
     moveTombstoneToShard,
     publishRevision,
   } = storage;
@@ -63,22 +69,28 @@ export function createHitlMaintenance(ctx, storage, generations) {
       if (parsed.record.status !== COMPACTED_STATUS) continue;
       const tombstoneRequestId = parsed.record.request_id;
       const toUnlink = [];
+      const messageIdsToUnlink = new Set();
       for (const item of files) {
         if (item.file === highest.file) continue;
         if (item.revision > highest.revision) continue;
         const lowerText = readText(item.file);
         if (lowerText === null) continue;
-        parseRevisionText(lowerText, item.file, {
+        const lowerParsed = parseRevisionText(lowerText, item.file, {
           expectedRevision: item.revision,
           expectedHash: groupHash,
           requestedId: tombstoneRequestId,
         });
+        const lowerMsgId = normalizeMessageId(lowerParsed.record?.message_id);
+        if (lowerMsgId) messageIdsToUnlink.add(lowerMsgId);
         toUnlink.push(item.file);
       }
       if (!highest.isTombstoneDir) {
         moveTombstoneToShard(groupHash, highest.revision, highest.file);
       }
       rememberCompactedHash(groupHash);
+      for (const msgId of messageIdsToUnlink) {
+        unlinkBestEffort(messageIndexPath(ctx.storeDirPath, msgId, tombstoneRequestId));
+      }
       for (const lower of toUnlink) {
         if (unlinkBestEffort(lower)) cleaned += 1;
       }
@@ -148,6 +160,10 @@ export function createHitlMaintenance(ctx, storage, generations) {
       moveTombstoneToShard(hash, current.revision + 1, pub.path);
       rememberCompactedHash(hash);
       compacted += 1;
+      const compactedMsgId = normalizeMessageId(current.record?.message_id);
+      if (compactedMsgId) {
+        unlinkBestEffort(messageIndexPath(ctx.storeDirPath, compactedMsgId, candidate.id));
+      }
       const actDir = activeShardDir(ctx.storeDirPath, hash);
       for (let rev = 1; rev <= current.revision; rev += 1) {
         const padded = String(rev).padStart(6, '0');
@@ -158,6 +174,21 @@ export function createHitlMaintenance(ctx, storage, generations) {
     }
     const prunedGenerations = pruneAllSubjectGenerations(names);
     return { compacted, prunedGenerations };
+  }
+
+  function backfillMessagesIndex(opNow, rootNames = null) {
+    if (!ctx.filePath || hasMessagesIndexMarker()) return 0;
+    const stampMs = isoMs(opNow, Date.now());
+    const activeStates = readAllActiveStates(rootNames);
+    let indexed = 0;
+    for (const state of activeStates.values()) {
+      const msgId = normalizeMessageId(state.record?.message_id);
+      if (!msgId) continue;
+      const res = publishMessageIndex(msgId, state.record.request_id, stampMs);
+      if (res.ok && !res.existed) indexed += 1;
+    }
+    writeMessagesIndexMarker(opNow);
+    return indexed;
   }
 
   /**
@@ -187,6 +218,9 @@ export function createHitlMaintenance(ctx, storage, generations) {
     });
     const cleanedLeftovers = cleanupCompactedLeftovers(names);
     const { compacted, prunedGenerations } = compactEligibleRecords(nowMs, opNow, names);
+    if (!hasMessagesIndexMarker()) {
+      backfillMessagesIndex(opNow, names);
+    }
     return {
       ok: true,
       compacted,
@@ -252,7 +286,7 @@ export function createHitlMaintenance(ctx, storage, generations) {
       }
       const record = normalizeLegacyRecord(raw, requestId);
       record.request_id = requestId;
-      const pub = publishRevision(requestId, 1, record, isoMs(opNow, Date.now()));
+      const pub = publishRevision(requestId, 1, record, isoMs(opNow, Date.now()), { markIndexReady: false });
       if (pub.ok) {
         imported += 1;
         existingHashes.add(hash);
@@ -278,6 +312,9 @@ export function createHitlMaintenance(ctx, storage, generations) {
     if (imported > 0 || !fs.existsSync(markerPath)) {
       writeMigrationMarker(legacy, imported, opNow);
     }
+    if (!hasMessagesIndexMarker()) {
+      backfillMessagesIndex(opNow);
+    }
     return { ok: true, imported, skipped, legacy_found: true };
   }
 
@@ -285,7 +322,12 @@ export function createHitlMaintenance(ctx, storage, generations) {
     if (!ctx.filePath) {
       return { ok: true, imported: 0, skipped: 0, legacy_found: false };
     }
-    return migrateWritePath(ctx.now(), { forceLegacyCheck: true });
+    const opNow = ctx.now();
+    const res = migrateWritePath(opNow, { forceLegacyCheck: true });
+    if (res.ok && fs.existsSync(ctx.storeDirPath) && !hasMessagesIndexMarker()) {
+      backfillMessagesIndex(opNow);
+    }
+    return res;
   }
 
   function runWrite(nowValue, fn) {

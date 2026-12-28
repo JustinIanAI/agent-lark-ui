@@ -22,6 +22,8 @@ const STORE_MODULE_URL = new URL('../src/hitl-store.mjs', import.meta.url).href;
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const REVISION_RE = /^r-[0-9a-f]{64}\.r\d{6}\.json$/;
 const SUBJECT_GEN_RE = /^s-[0-9a-f]{64}\.g\d{6}\.json$/;
+const MESSAGE_INDEX_RE = /^m-[0-9a-f]{64}\.[0-9a-f]{64}\.json$/;
+const MESSAGE_INDEX_MARKER = '.messages-index-v1.json';
 const NOW_ISO = '2026-12-17T12:00:00.000Z';
 const NOW_MS = Date.parse(NOW_ISO);
 
@@ -349,12 +351,16 @@ test('S1-T1.1 STORE_VERSION=2 and immutable per-request revision files', (t) => 
   assert.equal(b.created, true);
 
   const names = listAllStoreFiles(file);
-  assert.equal(names.length, 2);
-  for (const name of names) assert.match(name, REVISION_RE);
+  const revisionNames = names.filter((name) => REVISION_RE.test(name));
+  const messageIndexNames = names.filter((name) => MESSAGE_INDEX_RE.test(name));
+  assert.equal(revisionNames.length, 2);
+  assert.equal(messageIndexNames.length, 2);
+  assert.equal(names.length, 5);
+  assert.ok(names.includes(MESSAGE_INDEX_MARKER));
   const aName = `r-${sha256('req_a')}.r000001.json`;
   const bName = `r-${sha256('req_b')}.r000001.json`;
-  assert.ok(names.includes(aName));
-  assert.ok(names.includes(bName));
+  assert.ok(revisionNames.includes(aName));
+  assert.ok(revisionNames.includes(bName));
   const aEnv = readEnvelope(revPath(file, 'req_a', 1));
   const bEnv = readEnvelope(revPath(file, 'req_b', 1));
   assert.equal(aEnv.store_version, 2);
@@ -448,7 +454,15 @@ test('S1-T1.3 no lock/reclaim/claim artifacts and static source invariants', (t)
   assertNoLockArtifacts(path.dirname(file));
 
   const files = listAllStoreFiles(file);
-  assert.ok(files.every((name) => REVISION_RE.test(name) || SUBJECT_GEN_RE.test(name)));
+  assert.ok(
+    files.every(
+      (name) =>
+        REVISION_RE.test(name) ||
+        SUBJECT_GEN_RE.test(name) ||
+        MESSAGE_INDEX_RE.test(name) ||
+        name === MESSAGE_INDEX_MARKER,
+    ),
+  );
   assert.equal(
     files.some((name) => /(lock|reclaim|claim)/i.test(name)),
     false,
@@ -2634,4 +2648,163 @@ test('getRevisionState exposes revision and distinguishes compacted tombstones f
   assert.equal(memState.compacted, false);
   assert.equal(memState.revision, 1);
   assert.equal(memState.record.status, 'pending');
+});
+
+test('messages/ sharded index: lexical tie-breaking, cross-process visibility, pure-read, and in-memory parity', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'requests.json');
+  const writerA = new HitlRequestStore({ filePath: file, now: () => new Date(NOW_ISO) });
+  const writerB = new HitlRequestStore({ filePath: file, now: () => new Date(NOW_ISO) });
+  const reader = new HitlRequestStore({ filePath: file, now: () => new Date(NOW_ISO) });
+
+  // Empty store lookup is pure-read and returns null.
+  assert.equal(reader.findRequestIdByMessageId('om_missing'), null);
+  assert.equal(reader.findRequestIdByMessageId('   '), null);
+  assert.equal(reader.findRequestIdByMessageId(/** @type {any} */ (null)), null);
+  assert.equal(fs.existsSync(storeDir(file)), false);
+
+  // Writer A registers a record with duplicate message_id; Writer B registers a lexically smaller request_id.
+  writerA.register(normalized({ request_id: 'req_z_dup' }), { message_id: ' om_shared ', chat_id: 'oc_1' });
+  assert.equal(reader.findRequestIdByMessageId('om_shared'), 'req_z_dup');
+  assert.equal(fs.existsSync(path.join(storeDir(file), MESSAGE_INDEX_MARKER)), true);
+
+  writerB.registerAndSupersede(
+    normalized({ request_id: 'req_a_dup', subject_id: 'subj_1', subject_revision: 'rev_1' }),
+    { message_id: 'om_shared', chat_id: 'oc_1' },
+  );
+  // Reader sees Writer B's new record immediately without cache invalidation and breaks ties lexically.
+  const treeBefore = snapshotTree(storeDir(file));
+  assert.equal(reader.findRequestIdByMessageId('  om_shared  '), 'req_a_dup');
+  assert.equal(reader.findRequestIdByMessageId('om_nonexistent'), null);
+  assert.deepEqual(
+    snapshotTree(storeDir(file)),
+    treeBefore,
+    'findRequestIdByMessageId() must perform zero disk writes',
+  );
+
+  // Verify sharded messages/<msgHash[0..1]>/m-<msgHash>.<reqHash>.json layout.
+  const msgHash = sha256('om_shared');
+  const expectedFile = path.join(
+    storeDir(file),
+    'messages',
+    msgHash.slice(0, 2),
+    `m-${msgHash}.${sha256('req_a_dup')}.json`,
+  );
+  assert.equal(fs.existsSync(expectedFile), true);
+  assert.deepEqual(readEnvelope(expectedFile), {
+    store_version: 2,
+    message_id: 'om_shared',
+    request_id: 'req_a_dup',
+  });
+
+  // In-memory parity (including registerAndSupersede).
+  const mem = new HitlRequestStore({ now: () => new Date(NOW_ISO) });
+  assert.equal(mem.findRequestIdByMessageId('om_shared'), null);
+  mem.register(normalized({ request_id: 'req_mem_z' }), { message_id: ' om_shared ', chat_id: 'oc_1' });
+  mem.registerAndSupersede(normalized({ request_id: 'req_mem_a', subject_id: 'subj_mem', subject_revision: 'rev_1' }), {
+    message_id: 'om_shared',
+    chat_id: 'oc_1',
+  });
+  assert.equal(mem.findRequestIdByMessageId('om_shared'), 'req_mem_a');
+  assert.equal(mem.findRequestIdByMessageId('om_other'), null);
+});
+
+test('messages/ sharded index: compaction unlinks stale index files and excludes compacted records even if stale file remains', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'requests.json');
+  const oldMs = NOW_MS - RESOLVED_COMPACT_MIN_AGE_MS - 120_000;
+
+  // Seed COMPACT_AFTER_RECORDS + 2 eligible expired records with message_ids.
+  fs.mkdirSync(storeDir(file), { recursive: true, mode: 0o700 });
+  const seedCount = COMPACT_AFTER_RECORDS + 2;
+  for (let i = 0; i < seedCount; i += 1) {
+    const id = `req_comp_${String(i).padStart(4, '0')}`;
+    const msgId = `om_comp_${String(i).padStart(4, '0')}`;
+    writeRawRevision(
+      file,
+      id,
+      1,
+      rawRecord(id, 'expired', {
+        message_id: msgId,
+        updated_at: new Date(oldMs + i * 1000).toISOString(),
+      }),
+    );
+  }
+
+  // First backfill index via maintain() with a clock before compaction eligibility (or run maintain at oldMs).
+  const store = new HitlRequestStore({ filePath: file, now: () => new Date(oldMs + seedCount * 1000) });
+  store.migrate();
+  assert.equal(fs.existsSync(path.join(storeDir(file), MESSAGE_INDEX_MARKER)), true);
+  assert.equal(store.findRequestIdByMessageId('om_comp_0000'), 'req_comp_0000');
+  assert.equal(store.findRequestIdByMessageId('om_comp_0001'), 'req_comp_0001');
+
+  // Now run maintain() at NOW_MS so the 2 oldest expired records are compacted.
+  const res = store.maintain({ now: new Date(NOW_MS) });
+  assert.equal(res.compacted, 2);
+
+  // Stale message index files for the compacted records were unlinked.
+  const msg0Hash = sha256('om_comp_0000');
+  const msg0File = path.join(
+    storeDir(file),
+    'messages',
+    msg0Hash.slice(0, 2),
+    `m-${msg0Hash}.${sha256('req_comp_0000')}.json`,
+  );
+  assert.equal(fs.existsSync(msg0File), false);
+  assert.equal(store.findRequestIdByMessageId('om_comp_0000'), null);
+  assert.equal(store.findRequestIdByMessageId('om_comp_0001'), null);
+  assert.equal(store.findRequestIdByMessageId('om_comp_0002'), 'req_comp_0002');
+
+  // Simulate crash leaving stale message index file behind after compaction: reader still excludes compacted tombstone.
+  fs.writeFileSync(
+    msg0File,
+    JSON.stringify({ store_version: 2, message_id: 'om_comp_0000', request_id: 'req_comp_0000' }),
+    'utf8',
+  );
+  const freshReader = new HitlRequestStore({ filePath: file });
+  assert.equal(freshReader.findRequestIdByMessageId('om_comp_0000'), null);
+});
+
+test('messages/ sharded index: pre-upgrade store falls back safely until maintain() or migrate() backfills marker', (t) => {
+  const dir = tmpDir(t);
+  const file = path.join(dir, 'requests.json');
+
+  // Simulate pre-upgrade v2 store: active/ revision files exist, no messages/ dir and no .messages-index-v1.json.
+  writeRawRevision(file, 'req_pre_1', 1, rawRecord('req_pre_1', 'pending', { message_id: 'om_pre_1' }));
+  writeRawRevision(file, 'req_pre_2', 1, rawRecord('req_pre_2', 'pending', { message_id: 'om_pre_2' }));
+
+  const reader = new HitlRequestStore({ filePath: file, now: () => new Date(NOW_ISO) });
+  assert.equal(fs.existsSync(path.join(storeDir(file), MESSAGE_INDEX_MARKER)), false);
+
+  // Fallback read succeeds with zero disk writes.
+  const beforeFallback = snapshotStoreFiles(storeDir(file));
+  assert.equal(reader.findRequestIdByMessageId('om_pre_1'), 'req_pre_1');
+  assert.equal(reader.findRequestIdByMessageId('om_pre_2'), 'req_pre_2');
+  assert.equal(reader.findRequestIdByMessageId('om_missing'), null);
+  assert.deepEqual(snapshotStoreFiles(storeDir(file)), beforeFallback);
+
+  // New writes on a pre-upgrade store must NOT prematurely write the readiness marker.
+  reader.register(normalized({ request_id: 'req_new_1' }), { message_id: 'om_new_1', chat_id: 'oc_1' });
+  assert.equal(fs.existsSync(path.join(storeDir(file), MESSAGE_INDEX_MARKER)), false);
+  assert.equal(reader.findRequestIdByMessageId('om_pre_1'), 'req_pre_1');
+  assert.equal(reader.findRequestIdByMessageId('om_new_1'), 'req_new_1');
+
+  // maintain() backfills messages/ and writes .messages-index-v1.json.
+  reader.maintain();
+  assert.equal(fs.existsSync(path.join(storeDir(file), MESSAGE_INDEX_MARKER)), true);
+  assert.equal(reader.findRequestIdByMessageId('om_pre_1'), 'req_pre_1');
+  assert.equal(reader.findRequestIdByMessageId('om_pre_2'), 'req_pre_2');
+  assert.equal(reader.findRequestIdByMessageId('om_new_1'), 'req_new_1');
+
+  // Legacy single-file store works both before and after migrate().
+  const legacyFile = path.join(tmpDir(t), 'legacy.json');
+  writeLegacyFile(legacyFile, {
+    req_leg_1: rawRecord('req_leg_1', 'pending', { message_id: 'om_leg_1' }),
+  });
+  const legacyStore = new HitlRequestStore({ filePath: legacyFile, now: () => new Date(NOW_ISO) });
+  assert.equal(legacyStore.findRequestIdByMessageId('om_leg_1'), 'req_leg_1');
+  assert.equal(fs.existsSync(storeDir(legacyFile)), false);
+  legacyStore.migrate();
+  assert.equal(fs.existsSync(path.join(storeDir(legacyFile), MESSAGE_INDEX_MARKER)), true);
+  assert.equal(legacyStore.findRequestIdByMessageId('om_leg_1'), 'req_leg_1');
 });

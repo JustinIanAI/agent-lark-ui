@@ -234,9 +234,9 @@ test('P1-2 beginProcessing issues a unique lease_id and fences commitResolved/ro
     }
     return out;
   };
-  const jsonNames = walkJson(storeDir);
-  assert.ok(jsonNames.some((name) => /^r-[0-9a-f]{64}\.r000002\.json$/.test(name)));
-  assert.equal(jsonNames.length, 2);
+  const revNames = walkJson(storeDir).filter((name) => /^r-[0-9a-f]{64}\.r\d{6}\.json$/.test(name));
+  assert.ok(revNames.some((name) => /^r-[0-9a-f]{64}\.r000002\.json$/.test(name)));
+  assert.equal(revNames.length, 2);
 
   const goodRollback = store.rollbackPending('req_r1', {
     reason: 'transient',

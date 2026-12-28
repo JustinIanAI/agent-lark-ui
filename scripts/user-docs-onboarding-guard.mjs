@@ -2,13 +2,12 @@
 /**
  * Documentation onboarding guard for agent-lark-ui (rules R1-R7).
  *
- * Zero dependencies: imports only node:fs, node:path, node:url and node:process.
+ * Zero dependencies: imports only node:fs, node:path and node:process.
  * Never writes files and never reads outside the selected root directory.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { isPlainObject } from '../src/internal/utils.mjs';
 import { runGuardCli } from './lib/guard-cli.mjs';
@@ -21,8 +20,8 @@ import {
   isPlaceholderSecretValue,
 } from './lib/secret-patterns.mjs';
 
-const SCRIPT_PATH = fileURLToPath(import.meta.url);
-const DEFAULT_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '..');
+const SCRIPT_PATH = import.meta.filename;
+const DEFAULT_ROOT = path.resolve(import.meta.dirname, '..');
 
 export const RULES = Object.freeze([
   'R1_FILE_MISSING',

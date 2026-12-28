@@ -6,13 +6,12 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { runGuardCli } from './lib/guard-cli.mjs';
 import { filterLinesOutsideCodeFences } from './lib/guard-utils.mjs';
 
-const SCRIPT_PATH = fileURLToPath(import.meta.url);
-const DEFAULT_ROOT = path.resolve(path.dirname(SCRIPT_PATH), '..');
+const SCRIPT_PATH = import.meta.filename;
+const DEFAULT_ROOT = path.resolve(import.meta.dirname, '..');
 
 export const RULES = Object.freeze([
   'DOCS_LINK_BROKEN',

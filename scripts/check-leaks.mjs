@@ -2,12 +2,11 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
 
 import { isEntrypoint } from './lib/guard-cli.mjs';
 import { CHECK_LEAKS_RULES, isAllowlistedLeakMatch } from './lib/secret-patterns.mjs';
 
-const SCRIPT_PATH = fileURLToPath(import.meta.url);
+const SCRIPT_PATH = import.meta.filename;
 const MAX_GIT_BUFFER = 64 * 1024 * 1024;
 
 export const BINARY_EXTENSIONS = Object.freeze(

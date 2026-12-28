@@ -16,9 +16,9 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 
-const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DEFAULT_ROOT = path.resolve(import.meta.dirname, '..');
 const DEFAULT_SCAN_DIRS = Object.freeze(['src', 'bin', 'scripts']);
 
 /**

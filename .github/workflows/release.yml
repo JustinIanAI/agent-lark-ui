@@ -245,11 +245,37 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
-          registry-url: 'https://registry.npmjs.org'
+          node-version: '24'
+
+      - name: Verify npm supports OIDC trusted publishing (>= 11.5.1)
+        run: |
+          set -euo pipefail
+          NPM_VERSION="$(npm --version)"
+          node -e '
+            const raw = process.argv[1].trim();
+            const match = /^(\d+)\.(\d+)\.(\d+)/.exec(raw);
+            if (!match) {
+              console.error(`::error::Unable to parse npm version: "${raw}".`);
+              process.exit(1);
+            }
+            const actual = match.slice(1, 4).map(Number);
+            const required = [11, 5, 1];
+            const ok =
+              actual[0] > required[0] ||
+              (actual[0] === required[0] &&
+                (actual[1] > required[1] ||
+                  (actual[1] === required[1] && actual[2] >= required[2])));
+            if (!ok) {
+              console.error(
+                `::error::npm ${raw} is below 11.5.1, which is required for OIDC trusted publishing.`,
+              );
+              process.exit(1);
+            }
+            console.log(`Verified npm ${raw} (>= 11.5.1) for OIDC trusted publishing.`);
+          ' "${NPM_VERSION}"
 
       - name: Download release artifacts
         uses: actions/download-artifact@v4
@@ -265,7 +291,6 @@ jobs:
 
       - name: Publish tarball to npm with provenance
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           TARBALL: ${{ needs.verify-and-pack.outputs.tarball }}
         run: |
           set -euo pipefail

@@ -153,6 +153,11 @@ export function printReport(report, { json = false, stdout = process.stdout } = 
     }
     for (const failure of stage.failures) {
       lines.push(`  ! ${failure.code}: ${failure.message}`);
+      if (typeof failure.detail === 'string' && failure.detail.trim().length > 0) {
+        for (const detailLine of failure.detail.split(/\r?\n/)) {
+          lines.push(`    ${detailLine}`);
+        }
+      }
     }
   }
   lines.push(

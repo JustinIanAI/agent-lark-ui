@@ -531,6 +531,206 @@ async function runStaticStage({ repoRoot, protectedRoots: roots, keep }) {
   };
 }
 
+const UNIT_TEST_DETAIL_MAX_LINES = 40;
+const UNIT_TEST_DETAIL_MAX_CHARS = 4000;
+const TEST_FOOTER_RE = /^(?:#|ℹ)\s*(?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b/;
+const TEST_COUNTER_RE = /^(?:#|ℹ)\s*(tests|pass|fail)\s+(\d+)\s*$/;
+const TAP_NOT_OK_RE = /^(\s*)not ok\s+\d+(?:\s*-\s*(.*))?$/;
+const TAP_PLAN_RE = /^\s*(?:TAP version \d+|\d+\.\.\d+)\s*$/;
+const SPEC_FAILING_HEADER_RE = /^\s*✖\s+failing tests:\s*$/;
+const SPEC_FAIL_TEST_RE = /^\s*✖\s+(?!failing tests:\s*$)(.+?)(?:\s+\([0-9.]+m?s\))?\s*$/;
+
+function stripLeadingIndent(line, indentLen) {
+  let offset = 0;
+  while (offset < indentLen && offset < line.length && (line[offset] === ' ' || line[offset] === '\t')) {
+    offset += 1;
+  }
+  return line.slice(offset).trimEnd();
+}
+
+function boundDetailLines(
+  lines,
+  { maxLines = UNIT_TEST_DETAIL_MAX_LINES, maxChars = UNIT_TEST_DETAIL_MAX_CHARS } = {},
+) {
+  if (!Array.isArray(lines) || lines.length === 0) return undefined;
+  const marker = '… (truncated)';
+  let truncated = false;
+  let bounded = lines.map((line) => String(line ?? '').trimEnd());
+  if (bounded.length > maxLines) {
+    bounded = bounded.slice(0, Math.max(1, maxLines - 1));
+    truncated = true;
+  }
+  let text = bounded.join('\n');
+  const suffix = `\n${marker}`;
+  if (truncated) {
+    if (text.length + suffix.length > maxChars) {
+      text = text.slice(0, Math.max(0, maxChars - suffix.length)).trimEnd();
+    }
+    return text.length > 0 ? `${text}${suffix}` : marker;
+  }
+  if (text.length > maxChars) {
+    const sliced = text.slice(0, Math.max(0, maxChars - suffix.length)).trimEnd();
+    const slicedLines = sliced.split('\n');
+    const capped = slicedLines.length >= maxLines ? slicedLines.slice(0, Math.max(1, maxLines - 1)) : slicedLines;
+    const prefix = capped.join('\n').trimEnd();
+    return prefix.length > 0 ? `${prefix}${suffix}` : marker;
+  }
+  return text.length > 0 ? text : undefined;
+}
+
+function extractUnitTestFailureDiagnostics(stdout, stderr, exitCode) {
+  const stdoutLines = String(stdout ?? '').split(/\r?\n/);
+  const stderrLines = String(stderr ?? '')
+    .split(/\r?\n/)
+    .map((line) => line.trimEnd())
+    .filter((line) => line.trim().length > 0);
+
+  /** @type {{ tests: string | null, pass: string | null, fail: string | null }} */
+  const counters = { tests: null, pass: null, fail: null };
+  /** @type {string[]} */
+  const tapFailingNames = [];
+  /** @type {string[]} */
+  const tapBlocks = [];
+  /** @type {string[]} */
+  const specTreeFailingNames = [];
+  /** @type {string[]} */
+  const specTreeLines = [];
+  let specFailingHeaderIndex = -1;
+
+  for (let index = 0; index < stdoutLines.length; index += 1) {
+    const rawLine = stdoutLines[index];
+    const trimmed = rawLine.trim();
+    const counterMatch = trimmed.match(TEST_COUNTER_RE);
+    if (counterMatch) {
+      const key = counterMatch[1];
+      if (key === 'tests' || key === 'pass' || key === 'fail') {
+        counters[key] = counterMatch[2];
+      }
+      continue;
+    }
+
+    if (SPEC_FAILING_HEADER_RE.test(rawLine)) {
+      specFailingHeaderIndex = index;
+      continue;
+    }
+
+    const notOkMatch = rawLine.match(TAP_NOT_OK_RE);
+    if (notOkMatch) {
+      const baseIndent = notOkMatch[1].length;
+      const testName = (notOkMatch[2] ?? '').trim();
+      if (testName && !tapFailingNames.includes(testName)) {
+        tapFailingNames.push(testName);
+      }
+      tapBlocks.push(stripLeadingIndent(rawLine, baseIndent));
+
+      if (index + 1 < stdoutLines.length && /^\s*---\s*$/.test(stdoutLines[index + 1])) {
+        index += 1;
+        tapBlocks.push(stripLeadingIndent(stdoutLines[index], baseIndent));
+        while (index + 1 < stdoutLines.length) {
+          index += 1;
+          const yamlLine = stdoutLines[index];
+          tapBlocks.push(stripLeadingIndent(yamlLine, baseIndent));
+          if (/^\s*\.\.\.\s*$/.test(yamlLine)) break;
+        }
+      }
+      continue;
+    }
+
+    if (specFailingHeaderIndex === -1) {
+      const specTreeMatch = rawLine.match(SPEC_FAIL_TEST_RE);
+      if (specTreeMatch) {
+        const testName = specTreeMatch[1].trim();
+        if (testName && !specTreeFailingNames.includes(testName)) {
+          specTreeFailingNames.push(testName);
+        }
+        specTreeLines.push(rawLine.trimEnd());
+      }
+    }
+  }
+
+  /** @type {string[]} */
+  const specFailingNames = [];
+  /** @type {string[]} */
+  const specBlocks = [];
+  if (specFailingHeaderIndex !== -1) {
+    let start = specFailingHeaderIndex + 1;
+    let end = stdoutLines.length - 1;
+    while (start <= end && stdoutLines[start].trim().length === 0) start += 1;
+    while (end >= start && stdoutLines[end].trim().length === 0) end -= 1;
+    for (let index = start; index <= end; index += 1) {
+      const line = stdoutLines[index].trimEnd();
+      specBlocks.push(line);
+      const specMatch = line.match(SPEC_FAIL_TEST_RE);
+      if (specMatch) {
+        const testName = specMatch[1].trim();
+        if (testName && !specFailingNames.includes(testName)) {
+          specFailingNames.push(testName);
+        }
+      }
+    }
+  }
+
+  const counterParts = [];
+  if (counters.tests !== null) counterParts.push(`# tests ${counters.tests}`);
+  if (counters.pass !== null) counterParts.push(`# pass ${counters.pass}`);
+  if (counters.fail !== null) counterParts.push(`# fail ${counters.fail}`);
+
+  const hasTapFailure = tapBlocks.length > 0;
+  const hasSpecFailure = specBlocks.length > 0 || specTreeLines.length > 0;
+  const hasStructuredFailure = hasTapFailure || hasSpecFailure || (counters.fail !== null && Number(counters.fail) > 0);
+  const failingNames = hasTapFailure
+    ? tapFailingNames
+    : specFailingNames.length > 0
+      ? specFailingNames
+      : specTreeFailingNames;
+  const failureBlocks = hasTapFailure ? tapBlocks : specBlocks.length > 0 ? specBlocks : specTreeLines;
+
+  const nonFooterStdoutLines = stdoutLines
+    .map((line) => line.trimEnd())
+    .filter((line) => {
+      const trimmed = line.trim();
+      return trimmed.length > 0 && !TEST_FOOTER_RE.test(trimmed) && !TAP_PLAN_RE.test(trimmed);
+    });
+
+  let summaryText = '';
+  if (hasStructuredFailure) {
+    const failPrefix = counters.fail !== null ? `# fail ${counters.fail}` : hasTapFailure ? 'not ok' : 'failing tests';
+    summaryText = failingNames.length > 0 ? `${failPrefix}: ${failingNames.join(', ')}` : failPrefix;
+  } else if (stderrLines.length > 0) {
+    summaryText = stderrLines
+      .map((line) => line.trim())
+      .slice(-4)
+      .join(' | ');
+  } else if (nonFooterStdoutLines.length > 0) {
+    summaryText = nonFooterStdoutLines
+      .map((line) => line.trim())
+      .slice(-4)
+      .join(' | ');
+  } else {
+    summaryText = `exit ${exitCode}`;
+  }
+
+  /** @type {string[]} */
+  const detailLines = [];
+  if (hasStructuredFailure) {
+    if (counterParts.length > 0) detailLines.push(counterParts.join(' | '));
+    detailLines.push(...failureBlocks);
+    if (stderrLines.length > 0) {
+      detailLines.push('stderr:');
+      detailLines.push(...stderrLines);
+    }
+  } else if (stderrLines.length > 0) {
+    detailLines.push(...stderrLines);
+  } else if (nonFooterStdoutLines.length > 0) {
+    detailLines.push(...nonFooterStdoutLines);
+  }
+
+  return {
+    summary: collapse(summaryText),
+    detail: boundDetailLines(detailLines),
+  };
+}
+
 async function runUnitTestsStage({ repoRoot, keep }) {
   const sandbox = createSandbox({ prefix: `${GATE_PREFIX}unit-tests-`, keep });
   const checks = [];
@@ -573,7 +773,7 @@ async function runUnitTestsStage({ repoRoot, keep }) {
       const summaryLines = String(res.stdout ?? '')
         .split(/\r?\n/)
         .map((line) => line.trim())
-        .filter((line) => /^#\s*(?:tests|pass|fail)\b/.test(line));
+        .filter((line) => /^(?:#|ℹ)\s*(?:tests|pass|fail)\b/.test(line));
       const detail = collapse(
         summaryLines.length > 0
           ? summaryLines.join(' ')
@@ -585,18 +785,15 @@ async function runUnitTestsStage({ repoRoot, keep }) {
       );
       checks.push({ name: 'npm_test', status: 'PASS', detail });
     } else {
-      const combined = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;
       const code = 'UNIT_TESTS_FAILED';
-      const excerpt = collapse(
-        combined
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter(Boolean)
-          .slice(-4)
-          .join(' | ') || `exit ${res.code}`,
-      );
-      failures.push({ code, stage: 'unit-tests', message: `npm test: ${excerpt}` });
-      checks.push({ name: 'npm_test', status: 'FAIL', detail: collapse(`${code}: ${excerpt}`) });
+      const diagnostics = extractUnitTestFailureDiagnostics(res.stdout, res.stderr, res.code);
+      failures.push({
+        code,
+        stage: 'unit-tests',
+        message: `npm test: ${diagnostics.summary}`,
+        ...(diagnostics.detail !== undefined ? { detail: diagnostics.detail } : {}),
+      });
+      checks.push({ name: 'npm_test', status: 'FAIL', detail: collapse(`${code}: ${diagnostics.summary}`) });
     }
   } catch (error) {
     const code = error?.code === 'GATE_ENV_LEAK' ? 'C10_ENV_LEAK' : 'UNIT_TESTS_FAILED';

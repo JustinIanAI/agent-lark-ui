@@ -855,7 +855,14 @@ test('report helpers sanitize secrets, home paths, ordering and status semantics
         status: 'FAIL',
         code: 'C4_INSTALL_FAILED',
         checks: [{ name: 'install', status: 'FAIL', detail: `failed at ${os.homedir()}/x secret-sentinel` }],
-        failures: [{ code: 'C4_INSTALL_FAILED', stage: 'c4', message: 'boom secret-sentinel' }],
+        failures: [
+          {
+            code: 'C4_INSTALL_FAILED',
+            stage: 'c4',
+            message: 'boom secret-sentinel',
+            detail: `line1 ${os.homedir()}/x\nline2 secret-sentinel`,
+          },
+        ],
       }),
     ],
     hostPollution,
@@ -868,6 +875,35 @@ test('report helpers sanitize secrets, home paths, ordering and status semantics
   assert.equal(text.includes(`${os.homedir()}/x`), false);
   assert.ok(text.includes('<redacted>'));
   assert.ok(text.includes('~/x'));
+  assert.equal(failing.stages[0].failures[0].detail, 'line1 ~/x\nline2 <redacted>');
+  assert.equal(failing.failures[0].detail, 'line1 ~/x\nline2 <redacted>');
+
+  const failingJsonChunks = [];
+  printReport(failing, {
+    json: true,
+    stdout: /** @type {any} */ ({
+      write(chunk) {
+        failingJsonChunks.push(chunk);
+        return true;
+      },
+    }),
+  });
+  assert.equal(failingJsonChunks.length, 1);
+  assert.equal(failingJsonChunks[0].trim().split('\n').length, 1);
+  assert.equal(JSON.parse(failingJsonChunks[0]).failures[0].detail, 'line1 ~/x\nline2 <redacted>');
+
+  const failingHumanChunks = [];
+  printReport(failing, {
+    json: false,
+    stdout: /** @type {any} */ ({
+      write(chunk) {
+        failingHumanChunks.push(chunk);
+        return true;
+      },
+    }),
+  });
+  const failingHuman = failingHumanChunks.join('');
+  assert.match(failingHuman, / {2}! C4_INSTALL_FAILED: boom <redacted>\n {4}line1 ~\/x\n {4}line2 <redacted>/);
 
   const invalidated = finalizeReport(report, {
     stages: [
@@ -1557,6 +1593,173 @@ test('unit-tests stage executes npm test and reports PASS and FAIL accurately', 
   assert.equal(passReport.stages[0].checks[0].name, 'npm_test');
   assert.equal(passReport.stages[0].checks[0].status, 'PASS');
 
+  fs.mkdirSync(path.join(repo, 'test'), { recursive: true });
+  const sentinelToken = 'sentinel-unit-test-token-value';
+  const tapEnv = {
+    ...cleanEnv,
+    GATE_TEST_TOKEN: sentinelToken,
+  };
+  fs.writeFileSync(
+    path.join(repo, 'test', 'tap-failure.test.mjs'),
+    [
+      "import assert from 'node:assert/strict';",
+      "import test from 'node:test';",
+      "test('outer suite', async (t) => {",
+      "  await t.test('nested assertion failure', () => {",
+      `    assert.equal('actual-val', 'expected-val', 'mismatch at ${ephemeralHome}/workspace/demo.mjs (${sentinelToken})');`,
+      '  });',
+      '});',
+      "test('passing baseline', () => {",
+      '  assert.equal(1, 1);',
+      '});',
+      '',
+    ].join('\n'),
+  );
+  fs.writeFileSync(
+    path.join(repo, 'package.json'),
+    JSON.stringify({
+      name: 'agent-lark-ui',
+      version: VERSION,
+      scripts: {
+        test: 'node --test --test-reporter=tap test/tap-failure.test.mjs',
+      },
+    }),
+  );
+  commitAll('realistic TAP failing unit test fixture');
+
+  const tapFailJsonRun = spawnSync(
+    process.execPath,
+    [RUN_GATE_PATH, '--root', repo, '--stage', 'unit-tests', '--json'],
+    {
+      encoding: 'utf8',
+      timeout: 60000,
+      env: tapEnv,
+    },
+  );
+  assert.equal(tapFailJsonRun.status, 1, tapFailJsonRun.stderr || tapFailJsonRun.stdout);
+  assert.equal(tapFailJsonRun.stdout.trim().split('\n').length, 1);
+  assert.equal(tapFailJsonRun.stdout.includes(sentinelToken), false);
+  assert.equal(tapFailJsonRun.stdout.includes(`${ephemeralHome}/workspace/demo.mjs`), false);
+  const tapFailReport = JSON.parse(tapFailJsonRun.stdout);
+  assert.equal(tapFailReport.report_version, 1);
+  assert.equal(tapFailReport.ok, false);
+  assert.equal(tapFailReport.stages[0].id, 'unit-tests');
+  assert.equal(tapFailReport.stages[0].status, 'FAIL');
+  assert.equal(tapFailReport.stages[0].code, 'UNIT_TESTS_FAILED');
+  const tapFailure = tapFailReport.stages[0].failures.find((failure) => failure.code === 'UNIT_TESTS_FAILED');
+  assert.ok(tapFailure);
+  assert.match(tapFailure.message, /# fail \d+/);
+  assert.match(tapFailure.message, /nested assertion failure/);
+  assert.doesNotMatch(tapFailure.message, /# cancelled 0 \| # skipped 0/);
+  assert.equal(typeof tapFailure.detail, 'string');
+  assert.match(tapFailure.detail, /not ok \d+ - nested assertion failure/);
+  assert.match(tapFailure.detail, /ERR_ASSERTION/);
+  assert.match(tapFailure.detail, /~\/workspace\/demo\.mjs/);
+  assert.match(tapFailure.detail, /<redacted>/);
+  assert.equal(tapFailReport.failures[0].detail, tapFailure.detail);
+
+  const tapFailHumanRun = spawnSync(process.execPath, [RUN_GATE_PATH, '--root', repo, '--stage', 'unit-tests'], {
+    encoding: 'utf8',
+    timeout: 60000,
+    env: tapEnv,
+  });
+  assert.equal(tapFailHumanRun.status, 1, tapFailHumanRun.stderr || tapFailHumanRun.stdout);
+  assert.equal(tapFailHumanRun.stdout.includes(sentinelToken), false);
+  assert.equal(tapFailHumanRun.stdout.includes(`${ephemeralHome}/workspace/demo.mjs`), false);
+  assert.match(tapFailHumanRun.stdout, / {2}! UNIT_TESTS_FAILED: npm test: # fail \d+: .*nested assertion failure/);
+  assert.match(tapFailHumanRun.stdout, /\n {4}not ok \d+ - nested assertion failure/);
+  assert.match(tapFailHumanRun.stdout, /\n {6}code: 'ERR_ASSERTION'/);
+
+  // Spec reporter (Node 24+ default non-TTY reporter)
+  fs.writeFileSync(
+    path.join(repo, 'package.json'),
+    JSON.stringify({
+      name: 'agent-lark-ui',
+      version: VERSION,
+      scripts: {
+        test: 'node --test --test-reporter=spec test/tap-failure.test.mjs',
+      },
+    }),
+  );
+  commitAll('realistic spec failing unit test fixture');
+
+  const specFailJsonRun = spawnSync(
+    process.execPath,
+    [RUN_GATE_PATH, '--root', repo, '--stage', 'unit-tests', '--json'],
+    {
+      encoding: 'utf8',
+      timeout: 60000,
+      env: tapEnv,
+    },
+  );
+  assert.equal(specFailJsonRun.status, 1, specFailJsonRun.stderr || specFailJsonRun.stdout);
+  assert.equal(specFailJsonRun.stdout.trim().split('\n').length, 1);
+  assert.equal(specFailJsonRun.stdout.includes(sentinelToken), false);
+  assert.equal(specFailJsonRun.stdout.includes(`${ephemeralHome}/workspace/demo.mjs`), false);
+  const specFailReport = JSON.parse(specFailJsonRun.stdout);
+  assert.equal(specFailReport.report_version, 1);
+  assert.equal(specFailReport.ok, false);
+  const specFailure = specFailReport.stages[0].failures.find((failure) => failure.code === 'UNIT_TESTS_FAILED');
+  assert.ok(specFailure);
+  assert.match(specFailure.message, /# fail \d+/);
+  assert.match(specFailure.message, /nested assertion failure/);
+  assert.equal(typeof specFailure.detail, 'string');
+  assert.match(specFailure.detail, /✖ nested assertion failure/);
+  assert.match(specFailure.detail, /ERR_ASSERTION/);
+  assert.match(specFailure.detail, /~\/workspace\/demo\.mjs/);
+  assert.match(specFailure.detail, /<redacted>/);
+  assert.equal(specFailReport.failures[0].detail, specFailure.detail);
+
+  const specFailHumanRun = spawnSync(process.execPath, [RUN_GATE_PATH, '--root', repo, '--stage', 'unit-tests'], {
+    encoding: 'utf8',
+    timeout: 60000,
+    env: tapEnv,
+  });
+  assert.equal(specFailHumanRun.status, 1, specFailHumanRun.stderr || specFailHumanRun.stdout);
+  assert.equal(specFailHumanRun.stdout.includes(sentinelToken), false);
+  assert.equal(specFailHumanRun.stdout.includes(`${ephemeralHome}/workspace/demo.mjs`), false);
+  assert.match(specFailHumanRun.stdout, / {2}! UNIT_TESTS_FAILED: npm test: # fail \d+: .*nested assertion failure/);
+  assert.match(specFailHumanRun.stdout, /\n {4}✖ nested assertion failure/);
+  assert.match(specFailHumanRun.stdout, /\n {6}AssertionError \[ERR_ASSERTION\]/);
+
+  // Default reporter failure combined with raw stderr lines (covers TAP on Node 22 and spec on Node 24+)
+  fs.writeFileSync(
+    path.join(repo, 'test', 'tap-with-stderr.test.mjs'),
+    [
+      "import assert from 'node:assert/strict';",
+      "import test from 'node:test';",
+      "test('single failure', () => {",
+      "  assert.equal(1, 2, 'one is not two');",
+      '});',
+      '',
+    ].join('\n'),
+  );
+  fs.writeFileSync(
+    path.join(repo, 'package.json'),
+    JSON.stringify({
+      name: 'agent-lark-ui',
+      version: VERSION,
+      scripts: {
+        test: `node -e "console.error('stderr diagnostic for ${sentinelToken}')" && node --test test/tap-with-stderr.test.mjs`,
+      },
+    }),
+  );
+  commitAll('default reporter failure with stderr fixture');
+
+  const tapStderrRun = spawnSync(process.execPath, [RUN_GATE_PATH, '--root', repo, '--stage', 'unit-tests', '--json'], {
+    encoding: 'utf8',
+    timeout: 60000,
+    env: tapEnv,
+  });
+  assert.equal(tapStderrRun.status, 1, tapStderrRun.stderr || tapStderrRun.stdout);
+  assert.equal(tapStderrRun.stdout.includes(sentinelToken), false);
+  const tapStderrReport = JSON.parse(tapStderrRun.stdout);
+  const tapStderrFailure = tapStderrReport.stages[0].failures.find((failure) => failure.code === 'UNIT_TESTS_FAILED');
+  assert.ok(tapStderrFailure);
+  assert.match(tapStderrFailure.detail, /(?:not ok 1 - |✖ )single failure/);
+  assert.match(tapStderrFailure.detail, /stderr:\nstderr diagnostic for <redacted>/);
+
+  // Non-TAP stderr crash fallback
   fs.writeFileSync(
     path.join(repo, 'package.json'),
     JSON.stringify({
@@ -1567,7 +1770,7 @@ test('unit-tests stage executes npm test and reports PASS and FAIL accurately', 
       },
     }),
   );
-  commitAll('failing unit test fixture');
+  commitAll('failing unit test stderr fallback fixture');
 
   const failRun = spawnSync(process.execPath, [RUN_GATE_PATH, '--root', repo, '--stage', 'unit-tests', '--json'], {
     encoding: 'utf8',
@@ -1580,7 +1783,53 @@ test('unit-tests stage executes npm test and reports PASS and FAIL accurately', 
   assert.equal(failReport.stages[0].id, 'unit-tests');
   assert.equal(failReport.stages[0].status, 'FAIL');
   assert.equal(failReport.stages[0].code, 'UNIT_TESTS_FAILED');
-  assert.ok(failReport.stages[0].failures.some((failure) => failure.code === 'UNIT_TESTS_FAILED'));
+  const stderrFailure = failReport.stages[0].failures.find((failure) => failure.code === 'UNIT_TESTS_FAILED');
+  assert.ok(stderrFailure);
+  assert.match(stderrFailure.message, /expected failure/);
+  assert.equal(stderrFailure.detail, 'expected failure');
+
+  // Bounded detail truncation when many tests fail
+  fs.writeFileSync(
+    path.join(repo, 'test', 'many-failures.test.mjs'),
+    [
+      "import assert from 'node:assert/strict';",
+      "import test from 'node:test';",
+      'for (let i = 1; i <= 15; i += 1) {',
+      "  test('bulk fail ' + i, () => {",
+      "    assert.equal(i, -1, 'failure payload ' + i + ' ' + 'x'.repeat(120));",
+      '  });',
+      '}',
+      '',
+    ].join('\n'),
+  );
+  fs.writeFileSync(
+    path.join(repo, 'package.json'),
+    JSON.stringify({
+      name: 'agent-lark-ui',
+      version: VERSION,
+      scripts: {
+        test: 'node --test test/many-failures.test.mjs',
+      },
+    }),
+  );
+  commitAll('many failing tests bounding fixture');
+
+  const boundedRun = spawnSync(process.execPath, [RUN_GATE_PATH, '--root', repo, '--stage', 'unit-tests', '--json'], {
+    encoding: 'utf8',
+    timeout: 60000,
+    env: cleanEnv,
+  });
+  assert.equal(boundedRun.status, 1, boundedRun.stderr || boundedRun.stdout);
+  const boundedReport = JSON.parse(boundedRun.stdout);
+  const boundedFailure = boundedReport.stages[0].failures.find((failure) => failure.code === 'UNIT_TESTS_FAILED');
+  assert.ok(boundedFailure);
+  assert.equal(typeof boundedFailure.detail, 'string');
+  assert.ok(boundedFailure.detail.length <= 4000, `detail exceeded 4000 chars: ${boundedFailure.detail.length}`);
+  assert.ok(
+    boundedFailure.detail.split('\n').length <= 40,
+    `detail exceeded 40 lines: ${boundedFailure.detail.split('\n').length}`,
+  );
+  assert.match(boundedFailure.detail, /… \(truncated\)$/);
 });
 
 test('C4 offline mode installs tarball with network blocking active and fails closed without local deps', async () => {

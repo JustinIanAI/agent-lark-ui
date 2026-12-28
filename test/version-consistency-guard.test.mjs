@@ -413,8 +413,8 @@ test('static checks emit every stable VERSION_* finding', () => {
 test(`release notes current v${VERSION} provenance and sections fail closed`, () => {
   const notesRel = `docs/releases/v${VERSION}.md`;
   const tokens =
-    VERSION === '1.1.0'
-      ? ['ca42b10c2477cd6148187adc920639ce1b512915', 'v1.0.0', 'PR #54']
+    VERSION === '1.2.0'
+      ? ['9643178ef3a34f880dfdd9a3c751623f4c6c2014']
       : [
           '478f21394078b4e7cf856a59b7ea1777e9f811ef',
           'ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead',
@@ -447,7 +447,7 @@ test(`release notes current v${VERSION} provenance and sections fail closed`, ()
       );
     },
   );
-  const heading = VERSION === '1.1.0' ? '## Evidence matrix' : '## C1–C10 evidence matrix';
+  const heading = VERSION === '1.2.0' ? '## Evidence matrix' : '## C1–C10 evidence matrix';
   withText(
     notesRel,
     (text) => text.replace(heading, '## Replaced heading'),

@@ -121,7 +121,7 @@ test('README and docs internal vocabulary fail with file-specific codes', () => 
 test('release notes allow historical docs but reject current-version specs links', () => {
   withFixture(
     {
-      'package.json': JSON.stringify({ name: 'agent-lark-ui', version: '1.1.0' }),
+      'package.json': JSON.stringify({ name: 'agent-lark-ui', version: '1.2.0' }),
       'README.md': '# Readme\n',
       'docs/releases/v0.6.0.md': '# v0.6.0\n\n[Old](../specs/whatever.md)\n',
       'docs/releases/v1.0.0.md': '# v1.0.0\n\n[Historical](../specs/feature.md)\n',

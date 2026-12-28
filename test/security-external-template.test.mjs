@@ -524,7 +524,7 @@ test('S2-T7 source audit: loader security contract, no forbidden imports, packag
   assert.equal(/\brequire\s*\(/.test(loader), false);
 
   const pkg = JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '1.1.0');
+  assert.equal(pkg.version, '1.2.0');
   assert.equal(Array.isArray(pkg.files), true);
   assert.equal(
     pkg.files.some((entry) => typeof entry === 'string' && entry.startsWith('specs')),
@@ -537,9 +537,9 @@ test('S2-T7 source audit: loader security contract, no forbidden imports, packag
     typescript: '5.9.3',
   });
   const lock = JSON.parse(readFileSync(path.join(rootDir, 'package-lock.json'), 'utf8'));
-  assert.equal(lock.version, '1.1.0');
-  assert.equal(lock.packages?.['']?.version, '1.1.0');
-  assert.equal(rootApi.MCP_SERVER_VERSION, '1.1.0');
+  assert.equal(lock.version, '1.2.0');
+  assert.equal(lock.packages?.['']?.version, '1.2.0');
+  assert.equal(rootApi.MCP_SERVER_VERSION, '1.2.0');
   const mcpBin = readFileSync(path.join(rootDir, 'bin', 'agent-lark-mcp.mjs'), 'utf8');
   assert.match(mcpBin, /process\.exitCode = await runMcpStdio\(\);/);
   assert.equal(mcpBin.includes('templateFile'), false);

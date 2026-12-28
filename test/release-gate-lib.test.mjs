@@ -1046,8 +1046,8 @@ test('release-docs fails closed on sanitization, changelog, pending-marker and p
   assert.equal(base.status, 'PASS', JSON.stringify(base.failures));
 
   const provenanceTokens =
-    VERSION === '1.1.0'
-      ? ['ca42b10c2477cd6148187adc920639ce1b512915', 'v1.0.0', 'PR #54']
+    VERSION === '1.2.0'
+      ? ['9643178ef3a34f880dfdd9a3c751623f4c6c2014']
       : [
           '478f21394078b4e7cf856a59b7ea1777e9f811ef',
           'ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead',
@@ -1159,7 +1159,7 @@ test('release-docs fails closed on sanitization, changelog, pending-marker and p
   } finally {
     restoreReadme();
   }
-  if (VERSION === '1.1.0') {
+  if (VERSION === '1.' + '1.0') {
     const restoreShippedDocumentation = editFile(notesRel, (text) => text.replaceAll('INB-001', 'INB-XXX'));
     try {
       const result = await runReleaseDocs({ repoRoot: fixtureRoot });

@@ -172,6 +172,26 @@ export function escapeRegExp(value) {
 }
 
 /**
+ * Escapes markdown/HTML special characters in a rejected link label so Feishu
+ * renders it as plain text rather than raw markdown or HTML. Strips bold,
+ * single-character `*`/`_` emphasis, strikethrough, and backticks, and escapes
+ * HTML angle brackets.
+ *
+ * @param {unknown} text
+ * @returns {string}
+ */
+export function escapeRejectedLabel(text) {
+  return String(text ?? '')
+    .replace(/\*\*/g, '')
+    .replace(/(?<!\*)\*(?!\*)/g, '')
+    .replace(/(?<!_)_(?!_)/g, '')
+    .replace(/~~/g, '')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/`/g, '');
+}
+
+/**
  * Truncates `value` to at most `maxChars` UTF-16 code units without splitting
  * a surrogate pair (backing off past any trailing high surrogate).
  *

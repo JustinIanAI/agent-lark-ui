@@ -440,7 +440,7 @@ test('R2-P2-4: review_bug_matrix escapes rejected link labels fully', () => {
   const block = {
     type: 'review_bug_matrix',
     categories: [{ category: 'x', p0: 0, p1: 0, p2: 0 }],
-    review_links: [{ label: '**bad** <b>x</b>', url: 'javascript:alert(1)' }],
+    review_links: [{ label: '**bad** `code` <b>x</b>', url: 'javascript:alert(1)' }],
   };
   const warnings = [];
   const elements = renderBlocksToElements([block], {
@@ -450,6 +450,7 @@ test('R2-P2-4: review_bug_matrix escapes rejected link labels fully', () => {
   const content = JSON.stringify(elements);
   assert.equal(content.includes('javascript:'), false, 'unsafe URL dropped');
   assert.equal(content.includes('**bad**'), false, 'no raw bold');
+  assert.equal(content.includes('`'), false, 'no raw backticks');
   assert.equal(content.includes('<b>x</b>'), false, 'no raw HTML');
   assert.equal(
     warnings.some((w) => w.code === 'UNSAFE_REVIEW_LINK_REJECTED'),

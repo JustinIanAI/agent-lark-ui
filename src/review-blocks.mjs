@@ -8,7 +8,7 @@
 
 import { FEISHU_CARD_V2_PROFILE } from './im-capability.mjs';
 import { BlocksValidationError } from './internal/blocks-error.mjs';
-import { checkString, isHttpUrl, isPlainObject, issue } from './internal/utils.mjs';
+import { checkString, escapeRejectedLabel, isHttpUrl, isPlainObject, issue } from './internal/utils.mjs';
 import { renderTableElements, resolveTableLayoutMode } from './table-card.mjs';
 
 export const REVIEW_BUG_MATRIX_MAX_CATEGORIES = 12;
@@ -364,20 +364,6 @@ export function aggregateReviewRounds(rounds) {
     rows,
     summaryText,
   };
-}
-
-/**
- * R2 P2-4: fully escape a rejected link label so Feishu renders it as plain
- * text — bold/italic/underline markers and HTML angle brackets are neutralized.
- */
-function escapeRejectedLabel(text) {
-  return String(text ?? '')
-    .replace(/\*\*/g, '')
-    .replace(/(?<!\*)\*(?!\*)/g, '')
-    .replace(/(?<!_)_(?!_)/g, '')
-    .replace(/~~/g, '')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
 }
 
 /**

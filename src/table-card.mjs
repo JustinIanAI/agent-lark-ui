@@ -23,6 +23,7 @@
 
 import { buildImageElement, measureVisualWidth } from './card-primitives.mjs';
 import { FEISHU_CARD_V2_PROFILE, OFFICIAL_CARD_HEADER_COLORS, resolveTableProfile } from './im-capability.mjs';
+import { escapeRejectedLabel, isHttpUrl } from './internal/utils.mjs';
 import {
   CONTROL_CHAR_RE,
   DEFAULT_ROW_HEIGHT,
@@ -346,28 +347,6 @@ function parseMarkdownLinkAt(text, openIndex, labelIndex) {
   };
 }
 
-const UNSAFE_URL_RE = /[\s()[\]<>`\\]/;
-
-function isSafeHttpUrl(value) {
-  if (typeof value !== 'string') return false;
-  if (
-    value.trim() === '' ||
-    value.trim() !== value ||
-    value.length > 2000 ||
-    UNSAFE_URL_RE.test(value) ||
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
-    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(value)
-  ) {
-    return false;
-  }
-  try {
-    const url = new URL(value);
-    return url.protocol === 'http:' || url.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Recursively sanitize every `[label](destination)` link span in a string,
  * outer links first. CommonMark label escaping/nesting and destination
@@ -377,14 +356,14 @@ function isSafeHttpUrl(value) {
  */
 /**
  * Escape a rejected/unsupported link label, then sanitize any link or image
- * syntax newly exposed by `escapeMarkdownText` stripping code-span backticks
+ * syntax newly exposed by `escapeRejectedLabel` stripping code-span backticks
  * (e.g. `` [see `[x](javascript:bad)` more](javascript:outer) ``). Iterates to
  * a fixed point so layered code spans cannot leave active unsafe markdown.
  */
 function escapeRejectedLinkLabel(label, column, rowIndex, warnings, linksSupported) {
   let value = String(label ?? '');
   for (let pass = 0; pass < 8; pass += 1) {
-    const escaped = escapeMarkdownText(value);
+    const escaped = escapeRejectedLabel(value);
     const next = sanitizeMarkdownLinks(escaped, column, rowIndex, warnings, linksSupported);
     if (next === value) return next;
     value = next;
@@ -427,7 +406,7 @@ function sanitizeMarkdownLinks(text, column, rowIndex, warnings, linksSupported)
     const sanitizedLabel = sanitizeMarkdownLinks(match.label, column, rowIndex, warnings, linksSupported);
     if (!linksSupported) {
       result += escapeRejectedLinkLabel(sanitizedLabel, column, rowIndex, warnings, linksSupported);
-    } else if (!isSafeHttpUrl(match.destination)) {
+    } else if (!isHttpUrl(match.destination)) {
       if (Array.isArray(warnings)) {
         warnings.push({
           code: 'UNSAFE_CELL_LINK_REJECTED',
@@ -762,23 +741,6 @@ function buildKvRowElement(spec, row, index) {
     lines.push(`- **${column.display_name}**：${cellToPlainText(column, row[column.name])}`);
   }
   return { tag: 'markdown', content: lines.join('\n') };
-}
-
-/**
- * Escape markdown/HTML special chars in a rejected link label so Feishu
- * renders it as plain text, not raw markdown or HTML. R2 P2-4: also
- * neutralizes single `*`/`_` emphasis and `~~` so a rejected label can
- * never re-enter Feishu's emphasis parser.
- */
-function escapeMarkdownText(text) {
-  return String(text ?? '')
-    .replace(/\*\*/g, '')
-    .replace(/(?<!\*)\*(?!\*)/g, '')
-    .replace(/(?<!_)_(?!_)/g, '')
-    .replace(/~~/g, '')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/`/g, '');
 }
 
 function buildKvRowElements(spec) {

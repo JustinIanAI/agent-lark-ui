@@ -5,6 +5,32 @@ leads with **Why** the change exists and **What** changed for users.
 
 ## Unreleased
 
+## [1.2.0] - 2026-12-28
+
+**本次发版的主要目的（Why）。** `v1.1.0` 完成了 Wave 3.6 入站控制与单步闭环契约，但随着真实场景与规模增长，仓库积累了模块耦合、循环依赖、事件循环同步阻塞、无限增长的归档目录以及多处安全与一致性隐患；同时，在启动跨 IM 通道能力之前，需要先收敛核心运行时路径并确立自动化 CI/OIDC 发布基线。`v1.2.0`（「运行时稳定性与核心路径收敛」）聚合 `v1.1.0` 以来的全部 126 个提交（含收口 PR `#176`–`#183`），在保持公共 API 与 7 个 CLI / 14 个 MCP 工具向后兼容的前提下完成系统级治理。
+
+### 目的 → 基于该目的修改了什么（What）
+
+- **运行时稳定性与事件循环防阻塞（`#183`、`#180`、`#106`、`#132`、`#159`）**：
+  - `outbox-store` 引入默认 7 天归档墓碑保留期（`AGENT_OUTBOX_TOMBSTONE_RETENTION_MS` / `FEISHU_OUTBOX_TOMBSTONE_RETENTION_MS`）、stat 校验 `.archive-summary.json`、增量热索引与 `writeFileAtomicAsync`（`#183`）；
+  - `hitl-store` 新增异步 `maintainAsync()` 并接入 bridge 维护定时器（带重入保护与同步回退），消除近秒级同步阻塞（`#180`）；
+  - 移除 `Atomics.wait` 阻塞，引入合并 `fs.watch` 等待代理与桥接优雅停机 / `AbortSignal` 传播（`#106`、`#132`、`#159`）。
+- **核心路径可扩展性与局部状态收敛（`#182`、`#177`、`#89`、`#118`、`#137`、`#164`、`#167`、`#169`）**：
+  - `hitl-store` 新增分片 `messages/` 二级索引与纯读 `findRequestIdByMessageId`，消除 `context-hint` 的 256 分片全量扫描（`#182`）；
+  - `feed-dedup` 在 `decide()` 中支持默认开启的 `autoCompact` 自动压缩修订并消除重复 publish 扫描（`#177`）；
+  - 完成 `hitl-store` 分片、定向查询、`outbox` 归档墓碑分区/异步 CAS/并发排空池、`inbox` 活跃/终态分离与媒体异步 I/O 池。
+- **架构模块化与跨 IM 抽象底座（`#179`、`#181`、`#178`、`#171`、`#174`、`#131`、`#165`、`#170`、`#175`）**：
+  - 消除全部循环依赖并强制分层矩阵检查（`check:arch`）；拆分 `mcp`、`templates`/`BaseDecisionTemplate`、`cli`、`reply`/`bridge`、`hitl-store`/`inbound-inbox`、`decision-delivery`/`config` 子模块并保持稳定 Facade；
+  - 将 `decision-delivery` 反转至 `ChannelAdapter` 之上，新增 `CHANNEL_OPTIONAL_METHODS` 并透传 `validateApproverId`，为跨 IM 通道铺平契约底座（`#171`、`#174`）；
+  - 统一 `import.meta.dirname`/`import.meta.filename`（`#179`）、集中标识正则与谓词至 `src/internal/identifiers.mjs`（`#181`）、统一卡片 URL 与 `escapeRejectedLabel` 清理器并消除反引号漂移（`#178`）。
+- **正确性、并发与安全加固（`#90`、`#91`、`#93`、`#94`、`#114`、`#130`、`#148`、`#149`、`#154`、`#155`、`#158`、`#168`）**：
+  - 零依赖脱敏模块 `secret-scrub`、fail-closed `check-leaks`、MCP 运行时路径逃逸防护、Card 2.0 Markdown 转义、入站未授权事件先鉴权再进 DedupeCache、审计日志 `0o600` 与轮转 fencing；
+  - 修复 outbox 2xx 后 checkpoint 丢失与 `card_patch` 单调版本守卫、active lease 优先于 `expires_at`、`wait broker` LRU 回收、`feed-dedup` 与 `inbound-inbox` 有界 CAS 自愈。
+- **CI / 发布门禁 / OIDC 工具链治理（`#162`、`#176`、`#115`、`#117`、`#151`、`#153`、`#157`）**：
+  - 启用 Biome `--error-on-warnings`（已清零全部 176 条 warnings）与 TypeScript JSDoc 静态检查（`#117`、`#162`）；
+  - `release-gate` `unit-tests` 阶段新增有界 TAP/spec 失败诊断输出（`#176`）与 `--offline` 参数（`#151`）；
+  - 启用 Node 22–26 测试矩阵、pre-release tag 分流以及 Node 24 OIDC Trusted Publishing（`--provenance`）。
+
 ## [1.1.0] - 2026-12-23
 
 **本次发版的主要目的（Why）。** `v1.0.0` 已冻结了可靠的出站卡片与持久入站队列基线，但用户撤回消息后仍在途/待投递的记录无法被阻止，追问无法显式关联到既有批次，`steer` 类打断缺少加速且会与普通队列争抢，卡片送达、表情收尾与入站 ACK 仍需多次调用并存在 `in_flight` 竞态；同时，飞书扫码预填应用配置的能力边界需要如实收口。`v1.1.0` 以纯增量方式补齐 Wave 3.6（`INB-001`/`INB-002`/`INB-003`）、S2 优先级调度与 Layer ② 单步卡片闭环，保持冻结的 7 个 bin、14 个 MCP 工具、既有标志/退出码与单向记录兼容，不新增运行时依赖，也不发布未经验证的自动入驻命令。

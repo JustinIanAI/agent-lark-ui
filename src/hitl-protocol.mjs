@@ -12,8 +12,9 @@
  * Pure functions only: no I/O, no credentials.
  */
 
-import { normalizeTableSpec } from './table-spec.mjs';
+import { FEISHU_OPEN_ID_RE, SAFE_ID_RE } from './internal/identifiers.mjs';
 import { checkString, isPlainObject, isValidImageKey, issue } from './internal/utils.mjs';
+import { normalizeTableSpec } from './table-spec.mjs';
 
 export const PROTOCOL_VERSION = 'agent_hitl_v1';
 export const LEGACY_PROTOCOL_VERSION = 'orca_hitl_v1';
@@ -57,9 +58,8 @@ const MAX_APPROVAL_OPTIONS = 4;
 const MAX_IMAGES = 5;
 const MAX_TABLES = 3;
 const MAX_ALLOWED_APPROVERS = 32;
-const OPEN_ID_RE = /^ou_[A-Za-z0-9_-]{6,64}$/;
 
-export const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+export const REQUEST_ID_RE = SAFE_ID_RE;
 const ISO_8601_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
@@ -420,7 +420,7 @@ function normalizeAllowedApprovers(errors, value, validateApproverId = null) {
         errors.push(issue('INVALID_CONTENT', path, 'is not a valid approver id for the active channel'));
         continue;
       }
-    } else if (!OPEN_ID_RE.test(trimmed)) {
+    } else if (!FEISHU_OPEN_ID_RE.test(trimmed)) {
       errors.push(issue('INVALID_CONTENT', path, 'must be a Feishu open_id matching ^ou_[A-Za-z0-9_-]{6,64}$'));
       continue;
     }

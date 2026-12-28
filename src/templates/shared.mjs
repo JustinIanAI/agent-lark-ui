@@ -7,6 +7,7 @@
  */
 
 import { MAX_BLOCK_MARKDOWN } from '../blocks.mjs';
+import { SAFE_ID_RE } from '../internal/identifiers.mjs';
 import { deepFreeze, isHttpUrl, isPlainObject } from '../internal/utils.mjs';
 import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
 import { renderL4Blocks } from '../l4-pipeline.mjs';
@@ -23,7 +24,6 @@ const SINGLE_LINE_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_SOURCE_BOT = 64;
 const DEFAULT_BLOCK_MARKDOWN_CHUNK = MAX_BLOCK_MARKDOWN - 256;
-const DECISION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const DECISION_FIELDS = Object.freeze(['id', 'title', 'revision', 'url']);
 const DECISION_HINT = `Allowed decision fields: ${DECISION_FIELDS.join(', ')}.`;
 const MAX_DECISION_ID = 128;
@@ -675,7 +675,7 @@ export function validateDecision(decision, missing, errors, { templateName = 'te
 
   const id = requiredText(missing, decision.id, 'decision.id', {
     max: MAX_DECISION_ID,
-    pattern: DECISION_ID_RE,
+    pattern: SAFE_ID_RE,
     patternWhy: 'must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric',
     hint: `Provide decision.id as a stable decision identifier, e.g. "${exampleId}".`,
   });
@@ -688,7 +688,7 @@ export function validateDecision(decision, missing, errors, { templateName = 'te
   if (decision.revision !== undefined) {
     revision = optionalText(errors, decision.revision, 'decision.revision', {
       max: MAX_DECISION_REVISION,
-      pattern: DECISION_ID_RE,
+      pattern: SAFE_ID_RE,
       patternWhy: 'must be 1-128 chars of [A-Za-z0-9._:-] starting alphanumeric',
       hint: 'Provide decision.revision as a short revision identifier (max 128 chars).',
     });

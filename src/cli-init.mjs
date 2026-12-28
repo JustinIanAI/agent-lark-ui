@@ -13,6 +13,7 @@ import { createInterface } from 'node:readline';
 
 import { oneLine, parseStrictCliFlags } from './cli-helpers.mjs';
 import { writeFileAtomic } from './internal/cas-fs.mjs';
+import { isValidFeishuChatId } from './internal/identifiers.mjs';
 import { scrubConfiguredSecrets } from './security/redact.mjs';
 
 const USAGE = [
@@ -37,7 +38,6 @@ const USAGE = [
 ].join('\n');
 
 const ID_PATTERN = /^[A-Za-z0-9._-]{1,256}$/;
-const CHAT_ID_PATTERN = /^oc_[A-Za-z0-9_-]{3,}$/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
 const CONTROL_PATTERN = /[\u0000-\u001f\u007f]/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
@@ -142,7 +142,7 @@ function validateChatId(raw) {
     return 'must not contain control characters';
   }
   const value = raw.trim();
-  if (!CHAT_ID_PATTERN.test(value)) {
+  if (!isValidFeishuChatId(value)) {
     return 'must be a Feishu chat id starting with oc_ (letters, digits, underscore or hyphen)';
   }
   return null;

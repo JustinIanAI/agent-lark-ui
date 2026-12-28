@@ -136,7 +136,6 @@ Examples:
   node bin/agent-lark-send.mjs --template pr-review --request examples/pr-review-request.json --dry-run \\
     --layout-hint executive --capability-profile feishu_card_v2 --composer-timeout 500 --json`;
 
-const CHAT_ID_RE = /^oc_[A-Za-z0-9_-]{3,}$/;
 const CAPABILITY_PROFILES = ['feishu_card_v2'];
 
 export const SEND_NON_DEFAULT_FLAGS = new Set([
@@ -513,7 +512,7 @@ function validateSendOptions(options, parserOptions, usesLoaderFlags) {
       }
     }
     if (!options.chatId) throw new UsageError('--chat-id <oc_...> is required to send.');
-    if (!CHAT_ID_RE.test(options.chatId)) {
+    if (!isValidChatId(options.chatId)) {
       throw new UsageError('--chat-id must start with "oc_".');
     }
   }

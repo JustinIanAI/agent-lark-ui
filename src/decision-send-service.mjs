@@ -10,6 +10,7 @@
 
 import { sendDecisionRequest } from './decision-delivery.mjs';
 import { finalizeInboundAck } from './decision-pipeline.mjs';
+import { FEISHU_OPEN_ID_RE, isValidFeishuOpenId } from './internal/identifiers.mjs';
 import {
   CONTROL_CHAR_RE,
   MAX_LEASE_ID_LENGTH,
@@ -21,7 +22,7 @@ import { redactSensitiveText, scrubConfiguredSecrets } from './security/redact.m
 import { sanitizeTemplateDiagnostic, sanitizeTemplatePayload } from './templates/sanitize.mjs';
 
 export { CONTROL_CHAR_RE };
-export const ALLOWED_APPROVER_RE = /^ou_[A-Za-z0-9_-]{6,64}$/;
+export const ALLOWED_APPROVER_RE = FEISHU_OPEN_ID_RE;
 export const MAX_ALLOWED_APPROVERS = 32;
 export const ACK_MESSAGE_ID_MAX_CHARS = MAX_MESSAGE_ID_LENGTH;
 export const ACK_LEASE_ID_MAX_CHARS = MAX_LEASE_ID_LENGTH;
@@ -97,7 +98,7 @@ export function validateAllowedApproversList(
             entry: trimmed,
           };
         }
-      } else if (!ALLOWED_APPROVER_RE.test(trimmed)) {
+      } else if (!isValidFeishuOpenId(trimmed)) {
         return {
           ok: false,
           reason: 'invalid_entry',

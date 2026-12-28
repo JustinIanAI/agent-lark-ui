@@ -20,6 +20,7 @@
 import { MAX_BLOCKS, validateBlocks } from '../blocks.mjs';
 import { fitsCardBudget, measureCardBudget } from '../card-budget.mjs';
 import { FEISHU_CARD_V2_PROFILE } from '../im-capability.mjs';
+import { SAFE_ID_RE } from '../internal/identifiers.mjs';
 import { sanitizeL4Warnings } from '../l4-pipeline.mjs';
 import { validateDecisionRequest } from '../hitl-protocol.mjs';
 import { ComposerError, LAYOUT_HINTS, composeBlockSurface, composeBlockSurfaceSync } from '../ui-composer.mjs';
@@ -47,7 +48,7 @@ import {
   validateSourceBot,
 } from './shared.mjs';
 
-export const REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+export const REQUEST_ID_RE = SAFE_ID_RE;
 export const MAX_REQUEST_ID = 128;
 export const MAX_IMAGES = 5;
 export const MAX_TABLES = 3;

@@ -474,6 +474,48 @@ export function writeFileAtomic(targetPath, data, { mode = 0o600, encoding = und
 }
 
 /**
+ * Async variant of `writeFileAtomic`: exclusive temp file (`wx`, `0o600`),
+ * mode hardening (`fh.chmod` with `fsPromises.chmod` fallback), and atomic
+ * `fsPromises.rename`.
+ *
+ * @param {string} targetPath
+ * @param {string | Uint8Array} data
+ * @param {{ mode?: number, encoding?: BufferEncoding }} [options]
+ */
+export async function writeFileAtomicAsync(targetPath, data, { mode = 0o600, encoding = undefined } = {}) {
+  const dir = path.dirname(targetPath);
+  await fsPromises.mkdir(dir, { recursive: true, mode: 0o700 });
+  const tmp = path.join(dir, `.${path.basename(targetPath)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
+  let fh;
+  try {
+    fh = await fsPromises.open(tmp, 'wx', 0o600);
+    if (encoding !== undefined && typeof data === 'string') {
+      await fh.writeFile(data, encoding);
+    } else {
+      await fh.writeFile(data);
+    }
+    try {
+      await fh.chmod(mode);
+    } catch {
+      await fsPromises.chmod(tmp, mode);
+    }
+    await fh.close();
+    fh = undefined;
+    await fsPromises.rename(tmp, targetPath);
+  } catch (error) {
+    if (fh !== undefined) {
+      try {
+        await fh.close();
+      } catch {
+        // ignore close failure
+      }
+    }
+    await unlinkBestEffortAsync(tmp);
+    throw error;
+  }
+}
+
+/**
  * Single-pass grouping of revision filenames by logical key with ascending or
  * descending revision sort.
  */

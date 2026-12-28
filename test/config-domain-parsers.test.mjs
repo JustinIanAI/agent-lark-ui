@@ -11,6 +11,7 @@ import {
   DEFAULT_OUTBOX_COMPACT_MS,
   DEFAULT_OUTBOX_CONCURRENCY,
   DEFAULT_OUTBOX_DRAIN_MS,
+  DEFAULT_OUTBOX_TOMBSTONE_RETENTION_MS,
   parseAccessAndReactionConfig,
   parseCredentialsConfig,
   parseInboundInboxConfig,
@@ -120,6 +121,7 @@ test('config domain parsers: access, persistence, media, mergeForward, and inbou
   assert.equal(persistence.outboxDrainMs, DEFAULT_OUTBOX_DRAIN_MS);
   assert.equal(persistence.outboxCompactMs, DEFAULT_OUTBOX_COMPACT_MS);
   assert.equal(persistence.outboxConcurrency, DEFAULT_OUTBOX_CONCURRENCY);
+  assert.equal(persistence.outboxTombstoneRetentionMs, DEFAULT_OUTBOX_TOMBSTONE_RETENTION_MS);
 
   const media = parseMediaConfig({ ...makeLookup({}), packageRoot: '/tmp/pkg' });
   assert.equal(media.mediaEnabled, true);

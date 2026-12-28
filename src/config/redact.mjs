@@ -53,6 +53,7 @@ export function describeConfig(config) {
     outbox_drain_ms: config.outboxDrainMs ?? null,
     outbox_compact_ms: config.outboxCompactMs ?? null,
     outbox_concurrency: config.outboxConcurrency ?? null,
+    outbox_tombstone_retention_ms: config.outboxTombstoneRetentionMs ?? null,
     audit_log: config.auditPath ?? '(disabled)',
     feed_dedup: config.feedDedupPath ?? '(disabled)',
     merge_forward_depth: config.mergeForwardMaxDepth ?? null,

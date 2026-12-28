@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   createOutboxStore,
+  DEFAULT_OUTBOX_TOMBSTONE_RETENTION_MS,
   OUTBOX_MAX_ENTRY_BYTES,
   OUTBOX_COMPACT_AFTER_MS,
   ORPHAN_TMP_MAX_AGE_MS,
@@ -254,7 +255,7 @@ test('S1-T1: compact publishes a tombstone revision first, then unlinks enumerat
   const storeDir = `${file}.d`;
   const archiveDir = path.join(storeDir, 'archive');
   const hotNames = listStoreFiles(storeDir);
-  assert.deepEqual(hotNames, ['archive']);
+  assert.deepEqual(hotNames, ['.archive-summary.json', 'archive']);
   assert.ok(
     !hotNames.some(
       (name) =>
@@ -743,7 +744,7 @@ test('compact preserves tombstone-first fencing and prunes tombstones older than
   const res1 = store.compact(tCompactA);
   assert.equal(res1.compacted, 1);
   assert.equal(res1.pruned, 0);
-  assert.deepEqual(listStoreFiles(storeDir), ['archive']);
+  assert.deepEqual(listStoreFiles(storeDir), ['.archive-summary.json', 'archive']);
   assert.deepEqual(listStoreFiles(archiveDir), [`${entryA.outbox_id}-r000004.json`]);
   assert.equal(readEntry(archiveDir, entryA.outbox_id, 4).state, 'compacted');
 
@@ -769,7 +770,7 @@ test('compact preserves tombstone-first fencing and prunes tombstones older than
   const res2 = store.compact(tCompactB);
   assert.equal(res2.compacted, 1);
   assert.equal(res2.pruned, 1);
-  assert.deepEqual(listStoreFiles(storeDir), ['archive']);
+  assert.deepEqual(listStoreFiles(storeDir), ['.archive-summary.json', 'archive']);
   assert.deepEqual(listStoreFiles(archiveDir), [`${entryB.outbox_id}-r000004.json`]);
   assert.equal(store.status().compacted, 1);
 
@@ -796,7 +797,7 @@ test('archived tombstones preserve enqueueUnique idempotency across restarts and
 
   const compacted = store1.compact(NOW_MS + OUTBOX_COMPACT_AFTER_MS + 1);
   assert.equal(compacted.compacted, 1);
-  assert.deepEqual(listStoreFiles(storeDir), ['archive']);
+  assert.deepEqual(listStoreFiles(storeDir), ['.archive-summary.json', 'archive']);
   assert.deepEqual(listStoreFiles(archiveDir), [`${first.outbox_id}-r000004.json`]);
 
   // Same instance: enqueueUnique hits archive/ and returns already_enqueued: true without creating files in storeDir.
@@ -804,7 +805,7 @@ test('archived tombstones preserve enqueueUnique idempotency across restarts and
   assert.equal(dupSame.already_enqueued, true);
   assert.equal(dupSame.outbox_id, first.outbox_id);
   assert.equal(dupSame.state, 'compacted');
-  assert.deepEqual(listStoreFiles(storeDir), ['archive']);
+  assert.deepEqual(listStoreFiles(storeDir), ['.archive-summary.json', 'archive']);
 
   // Fresh store instance (simulates process restart): enqueueUnique still sees archived tombstone.
   const store2 = createOutboxStore({ filePath: file, now: () => NOW_ISO });
@@ -812,7 +813,7 @@ test('archived tombstones preserve enqueueUnique idempotency across restarts and
   assert.equal(dupRestart.already_enqueued, true);
   assert.equal(dupRestart.outbox_id, first.outbox_id);
   assert.equal(dupRestart.state, 'compacted');
-  assert.deepEqual(listStoreFiles(storeDir), ['archive']);
+  assert.deepEqual(listStoreFiles(storeDir), ['.archive-summary.json', 'archive']);
 
   // status() and list() aggregate archived compacted entries as pure reads.
   const st = store2.status();
@@ -868,7 +869,7 @@ test('backward compatibility with legacy flat storeDir without archive/ and dete
   assert.equal(res.compacted, 1);
   const archiveDir = path.join(storeDir, 'archive');
   assert.equal(listStoreFiles(archiveDir).length, 2);
-  assert.deepEqual(listStoreFiles(storeDir), ['archive']);
+  assert.deepEqual(listStoreFiles(storeDir), ['.archive-summary.json', 'archive']);
 
   // Inject a corrupt file in archive/ and verify status() is pure and deterministic.
   const corruptArchiveId = 'o-' + 'b'.repeat(64);
@@ -1673,4 +1674,234 @@ test('legacy v1 envelopes without defer_count, max_defers, or webhook_delivered_
   assert.equal(deferred.defer_count, 1);
   assert.equal(deferred.max_defers, 16);
   assert.equal(deferred.webhook_delivered_at, null);
+});
+
+test('createOutboxStore defaults tombstoneRetentionMs to 7 days, rejects invalid values, and preserves explicit null', (t) => {
+  assert.equal(DEFAULT_OUTBOX_TOMBSTONE_RETENTION_MS, 7 * 86_400_000);
+  const file = outboxFile(t);
+
+  for (const invalid of [-1, Number.NaN, Number.POSITIVE_INFINITY, -Infinity]) {
+    assert.throws(
+      () => createOutboxStore({ filePath: file, tombstoneRetentionMs: invalid }),
+      /tombstoneRetentionMs must be a non-negative number/,
+    );
+  }
+
+  // Omitted tombstoneRetentionMs uses the 7-day default.
+  const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+  const e1 = store.enqueueUnique('webhook', { request_id: 'default-ret-1', execution_id: null });
+  const c1 = store.claimNext(NOW_ISO);
+  store.markDelivered(e1.outbox_id, c1.lease_id);
+
+  const tCompact = NOW_MS + OUTBOX_COMPACT_AFTER_MS + 1_000;
+  const rCompact = store.compact(tCompact);
+  assert.equal(rCompact.compacted, 1);
+  assert.equal(rCompact.pruned, 0);
+
+  // Just before 7 days: preserved.
+  const rBefore = store.compact(tCompact + DEFAULT_OUTBOX_TOMBSTONE_RETENTION_MS - 1);
+  assert.equal(rBefore.pruned, 0);
+  assert.equal(store.status().compacted, 1);
+
+  // Explicit per-call null disables pruning even past 7 days.
+  const rNullOverride = store.compact(tCompact + DEFAULT_OUTBOX_TOMBSTONE_RETENTION_MS + 1_000, {
+    tombstoneRetentionMs: null,
+  });
+  assert.equal(rNullOverride.pruned, 0);
+  assert.equal(store.status().compacted, 1);
+
+  // Default retention prunes once 7 days elapse.
+  const rPruned = store.compact(tCompact + DEFAULT_OUTBOX_TOMBSTONE_RETENTION_MS);
+  assert.equal(rPruned.pruned, 1);
+  assert.equal(store.status().compacted, 0);
+
+  // Explicit store-level tombstoneRetentionMs: null disables pruning indefinitely.
+  const fileNull = outboxFile(t, 'outbox-null.json');
+  const nullStore = createOutboxStore({ filePath: fileNull, now: () => NOW_ISO, tombstoneRetentionMs: null });
+  const e2 = nullStore.enqueueUnique('webhook', { request_id: 'null-ret-1', execution_id: null });
+  const c2 = nullStore.claimNext(NOW_ISO);
+  nullStore.markDelivered(e2.outbox_id, c2.lease_id);
+  nullStore.compact(tCompact);
+  const rNullStore = nullStore.compact(tCompact + DEFAULT_OUTBOX_TOMBSTONE_RETENTION_MS * 10);
+  assert.equal(rNullStore.pruned, 0);
+  assert.equal(nullStore.status().compacted, 1);
+});
+
+test('post-compaction enqueueUnique performs zero readdirSync calls on archiveDir after archiving or pruning', async (t) => {
+  const file = outboxFile(t);
+  const storeDir = `${file}.d`;
+  const archiveDir = path.join(storeDir, 'archive');
+  const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+
+  const e1 = store.enqueueUnique('webhook', { request_id: 'inc-arch-1', execution_id: null });
+  const c1 = store.claimNext(NOW_ISO);
+  store.markDelivered(e1.outbox_id, c1.lease_id);
+
+  const tCompact = NOW_MS + OUTBOX_COMPACT_AFTER_MS + 1_000;
+  assert.equal(store.compact(tCompact).compacted, 1);
+
+  let archiveReaddirCalls = 0;
+  const origReaddirSync = fs.readdirSync;
+  /** @type {any} */ (fs).readdirSync = (target, ...args) => {
+    if (path.resolve(String(target)) === path.resolve(archiveDir)) {
+      archiveReaddirCalls += 1;
+    }
+    return origReaddirSync.call(fs, target, ...args);
+  };
+  t.after(() => {
+    /** @type {any} */ (fs).readdirSync = origReaddirSync;
+  });
+
+  // 1. Duplicate of archived entry: zero archiveDir readdirSync calls.
+  const dup = store.enqueueUnique('webhook', { request_id: 'inc-arch-1', execution_id: null });
+  assert.equal(dup.already_enqueued, true);
+  assert.equal(dup.state, 'compacted');
+  assert.equal(archiveReaddirCalls, 0);
+
+  // 2. Brand new entry after compaction: zero archiveDir readdirSync calls.
+  const e2 = store.enqueueUnique('webhook', { request_id: 'inc-arch-2', execution_id: null });
+  assert.equal(e2.already_enqueued, false);
+  assert.equal(archiveReaddirCalls, 0);
+
+  // 3. After pruning via compactAsync: next enqueueUnique still performs zero archiveDir readdirSync calls.
+  const c2 = store.claimNext(NOW_ISO);
+  store.markDelivered(e2.outbox_id, c2.lease_id);
+  const resAsync = await store.compactAsync(tCompact + DEFAULT_OUTBOX_TOMBSTONE_RETENTION_MS + 1_000);
+  assert.equal(resAsync.compacted, 1);
+  assert.equal(resAsync.pruned, 1);
+
+  archiveReaddirCalls = 0;
+  const e3 = store.enqueueUnique('webhook', { request_id: 'inc-arch-3', execution_id: null });
+  assert.equal(e3.already_enqueued, false);
+  assert.equal(archiveReaddirCalls, 0);
+});
+
+test('cold read-only status() and statusAsync() use stat-validated archive summary with zero archive file reads and fall back on corruption or overlap', async (t) => {
+  const fsPromises = await import('node:fs/promises');
+  const file = outboxFile(t);
+  const storeDir = `${file}.d`;
+  const archiveDir = path.join(storeDir, 'archive');
+  const summaryPath = path.join(storeDir, '.archive-summary.json');
+  const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+
+  const archivedEntries = [];
+  for (let i = 0; i < 12; i += 1) {
+    const e = store.enqueueUnique('webhook', { request_id: `sum-arch-${i}`, execution_id: null });
+    const c = store.claimNext(NOW_ISO);
+    store.markDelivered(e.outbox_id, c.lease_id);
+    archivedEntries.push(e);
+  }
+  const tCompact = NOW_MS + OUTBOX_COMPACT_AFTER_MS + 1_000;
+  assert.equal(store.compact(tCompact).compacted, 12);
+  assert.equal(fs.existsSync(summaryPath), true);
+
+  // Add one hot pending entry to verify O(hot) accounting alongside archive summary.
+  store.enqueueUnique('webhook', { request_id: 'sum-hot-pending', execution_id: null });
+
+  // Wait past STAT_RACY_WINDOW_MS (20ms) so archiveDir stat is outside the racy window.
+  await new Promise((resolve) => setTimeout(resolve, 35));
+
+  const beforeHot = listStoreFiles(storeDir);
+  const beforeArchive = listStoreFiles(archiveDir);
+
+  let syncArchiveOpens = 0;
+  let syncArchiveReaddirs = 0;
+  const origOpenSync = fs.openSync;
+  const origReaddirSync = fs.readdirSync;
+  /** @type {any} */ (fs).openSync = (target, ...args) => {
+    if (path.resolve(String(target)).startsWith(path.resolve(archiveDir) + path.sep)) {
+      syncArchiveOpens += 1;
+    }
+    return origOpenSync.call(fs, target, ...args);
+  };
+  /** @type {any} */ (fs).readdirSync = (target, ...args) => {
+    if (path.resolve(String(target)) === path.resolve(archiveDir)) {
+      syncArchiveReaddirs += 1;
+    }
+    return origReaddirSync.call(fs, target, ...args);
+  };
+
+  let asyncArchiveOpens = 0;
+  let asyncArchiveReaddirs = 0;
+  const origOpenAsync = fsPromises.default.open;
+  const origReaddirAsync = fsPromises.default.readdir;
+  /** @type {any} */ (fsPromises.default).open = async (target, ...args) => {
+    if (path.resolve(String(target)).startsWith(path.resolve(archiveDir) + path.sep)) {
+      asyncArchiveOpens += 1;
+    }
+    return origOpenAsync.call(fsPromises.default, target, ...args);
+  };
+  /** @type {any} */ (fsPromises.default).readdir = async (target, ...args) => {
+    if (path.resolve(String(target)) === path.resolve(archiveDir)) {
+      asyncArchiveReaddirs += 1;
+    }
+    return origReaddirAsync.call(fsPromises.default, target, ...args);
+  };
+  t.after(() => {
+    /** @type {any} */ (fs).openSync = origOpenSync;
+    /** @type {any} */ (fs).readdirSync = origReaddirSync;
+    /** @type {any} */ (fsPromises.default).open = origOpenAsync;
+    /** @type {any} */ (fsPromises.default).readdir = origReaddirAsync;
+  });
+
+  const ro1 = createOutboxStore({ filePath: file, readOnly: true });
+  const stSync = ro1.status();
+  const stAsync = await ro1.statusAsync();
+  assert.deepEqual(stSync, {
+    pending: 1,
+    in_flight: 0,
+    delivered: 0,
+    dead_letter: 0,
+    compacted: 12,
+    corrupt: 0,
+  });
+  assert.deepEqual(stAsync, stSync);
+  assert.equal(syncArchiveOpens, 0, 'status() must read zero individual archive files on summary hit');
+  assert.equal(syncArchiveReaddirs, 0, 'status() must not readdir archiveDir on summary hit');
+  assert.equal(asyncArchiveOpens, 0, 'statusAsync() must read zero individual archive files on summary hit');
+  assert.equal(asyncArchiveReaddirs, 0, 'statusAsync() must not readdir archiveDir on summary hit');
+  assert.deepEqual(listStoreFiles(storeDir), beforeHot, 'status must not write to storeDir');
+  assert.deepEqual(listStoreFiles(archiveDir), beforeArchive, 'status must not write to archiveDir');
+
+  // Simulate crash overlap: same outboxId exists in both storeDir and archiveDir.
+  const overlapId = archivedEntries[0].outbox_id;
+  const archivedName = `${overlapId}-r000004.json`;
+  fs.copyFileSync(path.join(archiveDir, archivedName), path.join(storeDir, archivedName));
+  syncArchiveReaddirs = 0;
+  asyncArchiveReaddirs = 0;
+  const stOverlapSync = ro1.status();
+  const stOverlapAsync = await ro1.statusAsync();
+  assert.equal(stOverlapSync.compacted, 12, 'overlap between hot and archive must not double-count');
+  assert.deepEqual(stOverlapAsync, stOverlapSync);
+  assert.equal(syncArchiveReaddirs, 0, 'overlap deduplication must not scan archiveDir');
+  assert.equal(asyncArchiveReaddirs, 0, 'async overlap deduplication must not scan archiveDir');
+  fs.unlinkSync(path.join(storeDir, archivedName));
+
+  // Corrupt summary manifest falls back to full scan without writing.
+  fs.writeFileSync(summaryPath, '{broken-summary', 'utf8');
+  const stCorruptManifestSync = ro1.status();
+  const stCorruptManifestAsync = await ro1.statusAsync();
+  assert.equal(stCorruptManifestSync.compacted, 12);
+  assert.equal(stCorruptManifestSync.corrupt, 0);
+  assert.deepEqual(stCorruptManifestAsync, stCorruptManifestSync);
+
+  // Restore valid summary via compact(), wait past racy window, then inject a corrupt file into archiveDir.
+  store.compact(tCompact);
+  await new Promise((resolve) => setTimeout(resolve, 35));
+  const badId = `o-${'9'.repeat(64)}`;
+  fs.writeFileSync(path.join(archiveDir, `${badId}-r000001.json`), '{bad', 'utf8');
+  const stInjectedSync = ro1.status();
+  const stInjectedAsync = await ro1.statusAsync();
+  assert.equal(stInjectedSync.compacted, 12);
+  assert.equal(stInjectedSync.corrupt, 1);
+  assert.deepEqual(stInjectedAsync, stInjectedSync);
+
+  // Also verify symlink injection into archiveDir invalidates stat and reports corrupt.
+  const symSrc = path.join(archiveDir, `${archivedEntries[1].outbox_id}-r000004.json`);
+  fs.symlinkSync(symSrc, `${symSrc}-link.json`, 'file');
+  const stSymSync = ro1.status();
+  const stSymAsync = await ro1.statusAsync();
+  assert.equal(stSymSync.compacted, 11);
+  assert.equal(stSymSync.corrupt, 2);
+  assert.deepEqual(stSymAsync, stSymSync);
 });

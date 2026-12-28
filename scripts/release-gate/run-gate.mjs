@@ -533,10 +533,12 @@ async function runStaticStage({ repoRoot, protectedRoots: roots, keep }) {
 
 const UNIT_TEST_DETAIL_MAX_LINES = 40;
 const UNIT_TEST_DETAIL_MAX_CHARS = 4000;
-const TAP_FOOTER_RE = /^#\s*(?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b/;
-const TAP_COUNTER_RE = /^#\s*(tests|pass|fail)\s+(\d+)\s*$/;
+const TEST_FOOTER_RE = /^(?:#|ℹ)\s*(?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b/;
+const TEST_COUNTER_RE = /^(?:#|ℹ)\s*(tests|pass|fail)\s+(\d+)\s*$/;
 const TAP_NOT_OK_RE = /^(\s*)not ok\s+\d+(?:\s*-\s*(.*))?$/;
 const TAP_PLAN_RE = /^\s*(?:TAP version \d+|\d+\.\.\d+)\s*$/;
+const SPEC_FAILING_HEADER_RE = /^\s*✖\s+failing tests:\s*$/;
+const SPEC_FAIL_TEST_RE = /^\s*✖\s+(?!failing tests:\s*$)(.+?)(?:\s+\([0-9.]+m?s\))?\s*$/;
 
 function stripLeadingIndent(line, indentLen) {
   let offset = 0;
@@ -586,14 +588,19 @@ function extractUnitTestFailureDiagnostics(stdout, stderr, exitCode) {
   /** @type {{ tests: string | null, pass: string | null, fail: string | null }} */
   const counters = { tests: null, pass: null, fail: null };
   /** @type {string[]} */
-  const failingNames = [];
+  const tapFailingNames = [];
   /** @type {string[]} */
   const tapBlocks = [];
+  /** @type {string[]} */
+  const specTreeFailingNames = [];
+  /** @type {string[]} */
+  const specTreeLines = [];
+  let specFailingHeaderIndex = -1;
 
   for (let index = 0; index < stdoutLines.length; index += 1) {
     const rawLine = stdoutLines[index];
     const trimmed = rawLine.trim();
-    const counterMatch = trimmed.match(TAP_COUNTER_RE);
+    const counterMatch = trimmed.match(TEST_COUNTER_RE);
     if (counterMatch) {
       const key = counterMatch[1];
       if (key === 'tests' || key === 'pass' || key === 'fail') {
@@ -602,24 +609,63 @@ function extractUnitTestFailureDiagnostics(stdout, stderr, exitCode) {
       continue;
     }
 
-    const notOkMatch = rawLine.match(TAP_NOT_OK_RE);
-    if (!notOkMatch) continue;
-
-    const baseIndent = notOkMatch[1].length;
-    const testName = (notOkMatch[2] ?? '').trim();
-    if (testName && !failingNames.includes(testName)) {
-      failingNames.push(testName);
+    if (SPEC_FAILING_HEADER_RE.test(rawLine)) {
+      specFailingHeaderIndex = index;
+      continue;
     }
-    tapBlocks.push(stripLeadingIndent(rawLine, baseIndent));
 
-    if (index + 1 < stdoutLines.length && /^\s*---\s*$/.test(stdoutLines[index + 1])) {
-      index += 1;
-      tapBlocks.push(stripLeadingIndent(stdoutLines[index], baseIndent));
-      while (index + 1 < stdoutLines.length) {
+    const notOkMatch = rawLine.match(TAP_NOT_OK_RE);
+    if (notOkMatch) {
+      const baseIndent = notOkMatch[1].length;
+      const testName = (notOkMatch[2] ?? '').trim();
+      if (testName && !tapFailingNames.includes(testName)) {
+        tapFailingNames.push(testName);
+      }
+      tapBlocks.push(stripLeadingIndent(rawLine, baseIndent));
+
+      if (index + 1 < stdoutLines.length && /^\s*---\s*$/.test(stdoutLines[index + 1])) {
         index += 1;
-        const yamlLine = stdoutLines[index];
-        tapBlocks.push(stripLeadingIndent(yamlLine, baseIndent));
-        if (/^\s*\.\.\.\s*$/.test(yamlLine)) break;
+        tapBlocks.push(stripLeadingIndent(stdoutLines[index], baseIndent));
+        while (index + 1 < stdoutLines.length) {
+          index += 1;
+          const yamlLine = stdoutLines[index];
+          tapBlocks.push(stripLeadingIndent(yamlLine, baseIndent));
+          if (/^\s*\.\.\.\s*$/.test(yamlLine)) break;
+        }
+      }
+      continue;
+    }
+
+    if (specFailingHeaderIndex === -1) {
+      const specTreeMatch = rawLine.match(SPEC_FAIL_TEST_RE);
+      if (specTreeMatch) {
+        const testName = specTreeMatch[1].trim();
+        if (testName && !specTreeFailingNames.includes(testName)) {
+          specTreeFailingNames.push(testName);
+        }
+        specTreeLines.push(rawLine.trimEnd());
+      }
+    }
+  }
+
+  /** @type {string[]} */
+  const specFailingNames = [];
+  /** @type {string[]} */
+  const specBlocks = [];
+  if (specFailingHeaderIndex !== -1) {
+    let start = specFailingHeaderIndex + 1;
+    let end = stdoutLines.length - 1;
+    while (start <= end && stdoutLines[start].trim().length === 0) start += 1;
+    while (end >= start && stdoutLines[end].trim().length === 0) end -= 1;
+    for (let index = start; index <= end; index += 1) {
+      const line = stdoutLines[index].trimEnd();
+      specBlocks.push(line);
+      const specMatch = line.match(SPEC_FAIL_TEST_RE);
+      if (specMatch) {
+        const testName = specMatch[1].trim();
+        if (testName && !specFailingNames.includes(testName)) {
+          specFailingNames.push(testName);
+        }
       }
     }
   }
@@ -629,17 +675,26 @@ function extractUnitTestFailureDiagnostics(stdout, stderr, exitCode) {
   if (counters.pass !== null) counterParts.push(`# pass ${counters.pass}`);
   if (counters.fail !== null) counterParts.push(`# fail ${counters.fail}`);
 
-  const hasTapFailure = tapBlocks.length > 0 || (counters.fail !== null && Number(counters.fail) > 0);
+  const hasTapFailure = tapBlocks.length > 0;
+  const hasSpecFailure = specBlocks.length > 0 || specTreeLines.length > 0;
+  const hasStructuredFailure = hasTapFailure || hasSpecFailure || (counters.fail !== null && Number(counters.fail) > 0);
+  const failingNames = hasTapFailure
+    ? tapFailingNames
+    : specFailingNames.length > 0
+      ? specFailingNames
+      : specTreeFailingNames;
+  const failureBlocks = hasTapFailure ? tapBlocks : specBlocks.length > 0 ? specBlocks : specTreeLines;
+
   const nonFooterStdoutLines = stdoutLines
     .map((line) => line.trimEnd())
     .filter((line) => {
       const trimmed = line.trim();
-      return trimmed.length > 0 && !TAP_FOOTER_RE.test(trimmed) && !TAP_PLAN_RE.test(trimmed);
+      return trimmed.length > 0 && !TEST_FOOTER_RE.test(trimmed) && !TAP_PLAN_RE.test(trimmed);
     });
 
   let summaryText = '';
-  if (hasTapFailure) {
-    const failPrefix = counters.fail !== null ? `# fail ${counters.fail}` : 'not ok';
+  if (hasStructuredFailure) {
+    const failPrefix = counters.fail !== null ? `# fail ${counters.fail}` : hasTapFailure ? 'not ok' : 'failing tests';
     summaryText = failingNames.length > 0 ? `${failPrefix}: ${failingNames.join(', ')}` : failPrefix;
   } else if (stderrLines.length > 0) {
     summaryText = stderrLines
@@ -657,9 +712,9 @@ function extractUnitTestFailureDiagnostics(stdout, stderr, exitCode) {
 
   /** @type {string[]} */
   const detailLines = [];
-  if (hasTapFailure) {
+  if (hasStructuredFailure) {
     if (counterParts.length > 0) detailLines.push(counterParts.join(' | '));
-    detailLines.push(...tapBlocks);
+    detailLines.push(...failureBlocks);
     if (stderrLines.length > 0) {
       detailLines.push('stderr:');
       detailLines.push(...stderrLines);
@@ -718,7 +773,7 @@ async function runUnitTestsStage({ repoRoot, keep }) {
       const summaryLines = String(res.stdout ?? '')
         .split(/\r?\n/)
         .map((line) => line.trim())
-        .filter((line) => /^#\s*(?:tests|pass|fail)\b/.test(line));
+        .filter((line) => /^(?:#|ℹ)\s*(?:tests|pass|fail)\b/.test(line));
       const detail = collapse(
         summaryLines.length > 0
           ? summaryLines.join(' ')

@@ -1621,7 +1621,7 @@ test('unit-tests stage executes npm test and reports PASS and FAIL accurately', 
       name: 'agent-lark-ui',
       version: VERSION,
       scripts: {
-        test: 'node --test test/tap-failure.test.mjs',
+        test: 'node --test --test-reporter=tap test/tap-failure.test.mjs',
       },
     }),
   );
@@ -1670,7 +1670,59 @@ test('unit-tests stage executes npm test and reports PASS and FAIL accurately', 
   assert.match(tapFailHumanRun.stdout, /\n {4}not ok \d+ - nested assertion failure/);
   assert.match(tapFailHumanRun.stdout, /\n {6}code: 'ERR_ASSERTION'/);
 
-  // TAP failure combined with raw stderr lines
+  // Spec reporter (Node 24+ default non-TTY reporter)
+  fs.writeFileSync(
+    path.join(repo, 'package.json'),
+    JSON.stringify({
+      name: 'agent-lark-ui',
+      version: VERSION,
+      scripts: {
+        test: 'node --test --test-reporter=spec test/tap-failure.test.mjs',
+      },
+    }),
+  );
+  commitAll('realistic spec failing unit test fixture');
+
+  const specFailJsonRun = spawnSync(
+    process.execPath,
+    [RUN_GATE_PATH, '--root', repo, '--stage', 'unit-tests', '--json'],
+    {
+      encoding: 'utf8',
+      timeout: 60000,
+      env: tapEnv,
+    },
+  );
+  assert.equal(specFailJsonRun.status, 1, specFailJsonRun.stderr || specFailJsonRun.stdout);
+  assert.equal(specFailJsonRun.stdout.trim().split('\n').length, 1);
+  assert.equal(specFailJsonRun.stdout.includes(sentinelToken), false);
+  assert.equal(specFailJsonRun.stdout.includes(`${ephemeralHome}/workspace/demo.mjs`), false);
+  const specFailReport = JSON.parse(specFailJsonRun.stdout);
+  assert.equal(specFailReport.report_version, 1);
+  assert.equal(specFailReport.ok, false);
+  const specFailure = specFailReport.stages[0].failures.find((failure) => failure.code === 'UNIT_TESTS_FAILED');
+  assert.ok(specFailure);
+  assert.match(specFailure.message, /# fail \d+/);
+  assert.match(specFailure.message, /nested assertion failure/);
+  assert.equal(typeof specFailure.detail, 'string');
+  assert.match(specFailure.detail, /✖ nested assertion failure/);
+  assert.match(specFailure.detail, /ERR_ASSERTION/);
+  assert.match(specFailure.detail, /~\/workspace\/demo\.mjs/);
+  assert.match(specFailure.detail, /<redacted>/);
+  assert.equal(specFailReport.failures[0].detail, specFailure.detail);
+
+  const specFailHumanRun = spawnSync(process.execPath, [RUN_GATE_PATH, '--root', repo, '--stage', 'unit-tests'], {
+    encoding: 'utf8',
+    timeout: 60000,
+    env: tapEnv,
+  });
+  assert.equal(specFailHumanRun.status, 1, specFailHumanRun.stderr || specFailHumanRun.stdout);
+  assert.equal(specFailHumanRun.stdout.includes(sentinelToken), false);
+  assert.equal(specFailHumanRun.stdout.includes(`${ephemeralHome}/workspace/demo.mjs`), false);
+  assert.match(specFailHumanRun.stdout, / {2}! UNIT_TESTS_FAILED: npm test: # fail \d+: .*nested assertion failure/);
+  assert.match(specFailHumanRun.stdout, /\n {4}✖ nested assertion failure/);
+  assert.match(specFailHumanRun.stdout, /\n {6}AssertionError \[ERR_ASSERTION\]/);
+
+  // Default reporter failure combined with raw stderr lines (covers TAP on Node 22 and spec on Node 24+)
   fs.writeFileSync(
     path.join(repo, 'test', 'tap-with-stderr.test.mjs'),
     [
@@ -1692,7 +1744,7 @@ test('unit-tests stage executes npm test and reports PASS and FAIL accurately', 
       },
     }),
   );
-  commitAll('TAP failure with stderr fixture');
+  commitAll('default reporter failure with stderr fixture');
 
   const tapStderrRun = spawnSync(process.execPath, [RUN_GATE_PATH, '--root', repo, '--stage', 'unit-tests', '--json'], {
     encoding: 'utf8',
@@ -1704,7 +1756,7 @@ test('unit-tests stage executes npm test and reports PASS and FAIL accurately', 
   const tapStderrReport = JSON.parse(tapStderrRun.stdout);
   const tapStderrFailure = tapStderrReport.stages[0].failures.find((failure) => failure.code === 'UNIT_TESTS_FAILED');
   assert.ok(tapStderrFailure);
-  assert.match(tapStderrFailure.detail, /not ok 1 - single failure/);
+  assert.match(tapStderrFailure.detail, /(?:not ok 1 - |✖ )single failure/);
   assert.match(tapStderrFailure.detail, /stderr:\nstderr diagnostic for <redacted>/);
 
   // Non-TAP stderr crash fallback

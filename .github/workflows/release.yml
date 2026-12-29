@@ -314,7 +314,7 @@ jobs:
           NPM_TAG: ${{ needs.verify-and-pack.outputs.npm_tag }}
         run: |
           set -euo pipefail
-          npm publish "dist-release/${TARBALL}" --tag "${NPM_TAG}" --provenance --access public
+          npm publish "./dist-release/${TARBALL}" --tag "${NPM_TAG}" --provenance --access public
 
   github-release:
     name: Publish GitHub Release

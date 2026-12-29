@@ -134,7 +134,7 @@ insufficient: protected roots under the real home (such as `~/.claude`,
      reviewers to preserve Human Gate 2 approval. After owner approval in
      GitHub Actions, it verifies `npm --version` is at least `11.5.1`, verifies
      `SHA256SUMS.txt`, and runs
-     `npm publish dist-release/agent-lark-ui-1.2.0.tgz --tag "${NPM_TAG}" --provenance --access public`
+     `npm publish ./dist-release/agent-lark-ui-1.2.0.tgz --tag "${NPM_TAG}" --provenance --access public`
      using native OIDC trusted publishing with zero stored `NPM_TOKEN` secrets
      (`publishConfig` in `package.json` enforces `access: "public"` and
      `provenance: true`), keeping `agent-lark-ui@latest` pinned to stable

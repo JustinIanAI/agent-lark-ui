@@ -1954,3 +1954,125 @@ test('card_patch message_id accepts channel-agnostic safe IDs and rejects empty/
     );
   }
 });
+
+test('enqueueUnique accepts webhookDeliveredAt and replacePending never clears an existing non-null webhook_delivered_at', (t) => {
+  const file = outboxFile(t);
+  const store = createOutboxStore({ filePath: file, now: () => NOW_ISO });
+  const cp1 = '2026-12-18T00:01:00.000Z';
+  const cp2 = '2026-12-18T00:02:00.000Z';
+
+  // New webhook entry with pre-delivered checkpoint
+  const created = store.enqueueUnique(
+    'webhook',
+    { request_id: 'req-pre-delivered-1', execution_id: null, payload: { step: 1 } },
+    { webhookDeliveredAt: cp1 },
+  );
+  assert.equal(created.already_enqueued, false);
+  assert.equal(created.webhook_delivered_at, cp1);
+
+  // replacePending without webhookDeliveredAt must preserve existing non-null checkpoint
+  const replacedWithoutCp = store.enqueueUnique(
+    'webhook',
+    { request_id: 'req-pre-delivered-1', execution_id: null, payload: { step: 2 } },
+    { replacePending: true },
+  );
+  assert.equal(replacedWithoutCp.replaced, true);
+  assert.equal(replacedWithoutCp.webhook_delivered_at, cp1);
+  assert.deepEqual(replacedWithoutCp.payload, { step: 2 });
+
+  // replacePending with null/blank webhookDeliveredAt must also preserve existing non-null checkpoint
+  const replacedWithNullCp = store.enqueueUnique(
+    'webhook',
+    { request_id: 'req-pre-delivered-1', execution_id: null, payload: { step: 3 } },
+    { replacePending: true, webhookDeliveredAt: null },
+  );
+  assert.equal(replacedWithNullCp.replaced, true);
+  assert.equal(replacedWithNullCp.webhook_delivered_at, cp1);
+
+  // replacePending with explicit valid webhookDeliveredAt updates it
+  const replacedWithNewCp = store.enqueueUnique(
+    'webhook',
+    { request_id: 'req-pre-delivered-1', execution_id: null, payload: { step: 4 } },
+    { replacePending: true, webhookDeliveredAt: cp2 },
+  );
+  assert.equal(replacedWithNewCp.replaced, true);
+  assert.equal(replacedWithNewCp.webhook_delivered_at, cp2);
+
+  // Existing pending entry with null checkpoint gets stamped when replacePending provides webhookDeliveredAt
+  const initiallyNull = store.enqueueUnique('webhook', {
+    request_id: 'req-null-to-cp-1',
+    execution_id: null,
+    payload: { v: 1 },
+  });
+  assert.equal(initiallyNull.webhook_delivered_at, null);
+  const stamped = store.enqueueUnique(
+    'webhook',
+    { request_id: 'req-null-to-cp-1', execution_id: null, payload: { v: 2 } },
+    { replacePending: true, webhookDeliveredAt: cp1 },
+  );
+  assert.equal(stamped.replaced, true);
+  assert.equal(stamped.webhook_delivered_at, cp1);
+});
+
+test('markFailed persists opts.webhookDeliveredAt monotonically and worker passes it when store omits defer', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const file = outboxFile(t);
+  const store = createOutboxStore({ filePath: file, now: () => NOW_ISO, maxAttempts: 3 });
+  const cp = '2026-12-18T00:05:00.000Z';
+
+  // Direct markFailed persists opts.webhookDeliveredAt and preserves it on subsequent failures without opts.webhookDeliveredAt
+  const entry = store.enqueueUnique('webhook', { request_id: 'req-markfailed-cp', execution_id: null });
+  const c1 = store.claimNext(NOW_ISO);
+  assert.ok(c1);
+  const f1 = store.markFailed(entry.outbox_id, c1.lease_id, 'transient error', {
+    generation: c1.generation,
+    now: NOW_ISO,
+    backoffMs: 0,
+    webhookDeliveredAt: cp,
+  });
+  assert.equal(f1.state, 'pending');
+  assert.equal(f1.webhook_delivered_at, cp);
+
+  const c2 = store.claimNext(NOW_ISO);
+  assert.ok(c2);
+  const f2 = store.markFailed(entry.outbox_id, c2.lease_id, 'second error', {
+    generation: c2.generation,
+    now: NOW_ISO,
+    backoffMs: 0,
+  });
+  assert.equal(f2.webhook_delivered_at, cp);
+
+  // Worker fallback when custom store omits defer/deferAsync forwards webhookDeliveredAt to markFailed
+  const observedOpts = [];
+  const customStore = {
+    claimNext: () => ({
+      outbox_id: 'o-custom-1',
+      lease_id: 'lease-1',
+      generation: 1,
+      attempts: 1,
+      state: 'in_flight',
+      kind: 'webhook',
+      identity: { request_id: 'req-custom-1' },
+      payload: {},
+    }),
+    markDelivered: () => ({ state: 'delivered' }),
+    markFailed: (_id, _leaseId, _err, opts) => {
+      observedOpts.push(opts);
+      return { state: 'pending', webhook_delivered_at: opts.webhookDeliveredAt ?? null };
+    },
+  };
+  const worker = createOutboxWorker({
+    store: customStore,
+    deliver: async () => ({
+      ok: false,
+      deferred: true,
+      webhookDeliveredAt: cp,
+      error: 'store reconciliation failed after webhook delivery',
+    }),
+    now: () => NOW_ISO,
+  });
+  const res = await worker.drainOnce();
+  assert.equal(res.deferred, 1);
+  assert.equal(observedOpts.length, 1);
+  assert.equal(observedOpts[0].webhookDeliveredAt, cp);
+});

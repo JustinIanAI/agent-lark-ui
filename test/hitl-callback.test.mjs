@@ -1682,3 +1682,178 @@ test('createCardActionHandler supports non-Feishu validateApproverId/channel whi
     assert.equal(store.get('req_bad_approvers').status, 'pending', `label=${label}`);
   }
 });
+
+test('regression: live callback commitResolved throw after HTTP 2xx releases lease, enqueues pre-delivered outbox entry, and converges on drain with webhookPosts === 1', async (t) => {
+  const { createOutboxStore } = await import('../src/outbox-store.mjs');
+  const { createOutboxDeliverer } = await import('../src/outbox-runtime.mjs');
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+
+  const dir = tmpDir(t);
+  let clockMs = Date.parse('2026-12-15T14:32:00.000Z');
+  const now = () => new Date(clockMs).toISOString();
+
+  const hitlStore = new HitlRequestStore({
+    filePath: path.join(dir, 'hitl.json'),
+    now,
+  });
+  const req = normalizeDecisionRequest({
+    request_id: 'req_live_commit_throw_1',
+    source_bot: 'assistant',
+    kind: 'approval',
+    title: 'Deploy prod',
+    summary: 'Confirm deploy',
+    options: [
+      { id: 'approve', label: 'Approve' },
+      { id: 'reject', label: 'Reject' },
+    ],
+  });
+  hitlStore.register(req, { message_id: 'om_live_throw_1', chat_id: 'oc_1', created_at: now() });
+
+  const outboxStore = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now,
+  });
+
+  const origCommitResolved = hitlStore.commitResolved.bind(hitlStore);
+  let commitCalls = 0;
+  hitlStore.commitResolved = (...args) => {
+    commitCalls += 1;
+    if (commitCalls === 1) {
+      throw new Error('transient commit failure');
+    }
+    return origCommitResolved(...args);
+  };
+
+  let webhookPosts = 0;
+  const patched = [];
+  const { logger } = captureLogger();
+  const handler = createCardActionHandler({
+    config: makeConfig({ webhookUrl: 'https://agent.example.com/hook' }),
+    hitlStore,
+    outboxStore,
+    logger,
+    forwardToWebhook: async () => {
+      webhookPosts += 1;
+      return { ok: true };
+    },
+    patchCard: async (args) => {
+      patched.push(args);
+    },
+    now,
+  });
+
+  const ack = await handler(
+    cardActionEvent({
+      requestId: 'req_live_commit_throw_1',
+      choiceId: 'approve',
+      eventId: 'evt_live_commit_throw_1',
+    }),
+  );
+  assertStrictFeishuResponse(ack);
+  await handler.waitForIdle();
+
+  assert.equal(webhookPosts, 1);
+  assert.equal(patched.length, 1, 'card should still be locked as resolved');
+  assert.equal(
+    hitlStore.get('req_live_commit_throw_1').status,
+    'pending',
+    'lease must be released on commitResolved throw',
+  );
+
+  const pending = outboxStore.list({ state: 'pending' });
+  assert.equal(pending.length, 1, 'pre-delivered reconciliation entry must be enqueued');
+  assert.equal(pending[0].kind, 'webhook');
+  assert.equal(pending[0].webhook_delivered_at, '2026-12-15T14:32:00.000Z');
+
+  // Drain outbox: skips forwardWebhook because webhook_delivered_at is set, commits resolved cleanly.
+  clockMs += 1_000;
+  const deliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => {
+      webhookPosts += 1;
+      return { ok: true, status: 200, text: async () => '{}' };
+    },
+    hitlStore,
+    outboxStore,
+    patchCard: async (args) => {
+      patched.push(args);
+    },
+  });
+  const worker = createOutboxWorker({ store: outboxStore, deliver, now });
+  const drainRes = await worker.drainAll();
+  assert.equal(drainRes.delivered, 1);
+  assert.equal(webhookPosts, 1, 'outbox drain must not re-POST already-delivered webhook');
+  assert.equal(hitlStore.get('req_live_commit_throw_1').status, 'resolved');
+});
+
+test('regression: live callback non-terminal commitResolved refusal after HTTP 2xx enqueues pre-delivered outbox entry while terminal refusal does not', async (t) => {
+  const { createOutboxStore } = await import('../src/outbox-store.mjs');
+  const dir = tmpDir(t);
+  const now = () => '2026-12-15T14:32:00.000Z';
+
+  // Case 1: non-terminal refusal (status still pending) -> enqueues pre-delivered outbox entry
+  const store1 = new HitlRequestStore({ filePath: path.join(dir, 'hitl-1.json'), now });
+  store1.register(
+    normalizeDecisionRequest({
+      request_id: 'req_live_refusal_nonterm',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Non-terminal refusal',
+      summary: 'Test',
+    }),
+    { message_id: 'om_ref_1', chat_id: 'oc_1', created_at: now() },
+  );
+  store1.commitResolved = () => ({
+    ok: false,
+    reason: 'lease_mismatch',
+    record: { status: 'pending', request: store1.get('req_live_refusal_nonterm').request },
+  });
+  const outbox1 = createOutboxStore({ filePath: path.join(dir, 'outbox-1.json'), now });
+  const handler1 = createCardActionHandler({
+    config: makeConfig({ webhookUrl: 'https://agent.example.com/hook' }),
+    hitlStore: store1,
+    outboxStore: outbox1,
+    forwardToWebhook: async () => ({ ok: true }),
+    patchCard: async () => {},
+    now,
+  });
+  await handler1(
+    cardActionEvent({ requestId: 'req_live_refusal_nonterm', choiceId: 'approve', eventId: 'evt_ref_nonterm' }),
+  );
+  await handler1.waitForIdle();
+  const pending1 = outbox1.list({ state: 'pending' });
+  assert.equal(pending1.length, 1);
+  assert.equal(pending1[0].webhook_delivered_at, '2026-12-15T14:32:00.000Z');
+
+  // Case 2: terminal refusal (already resolved) -> does NOT enqueue outbox entry
+  const store2 = new HitlRequestStore({ filePath: path.join(dir, 'hitl-2.json'), now });
+  const req2 = normalizeDecisionRequest({
+    request_id: 'req_live_refusal_term',
+    source_bot: 'assistant',
+    kind: 'approval',
+    title: 'Terminal refusal',
+    summary: 'Test',
+  });
+  store2.register(req2, { message_id: 'om_ref_2', chat_id: 'oc_1', created_at: now() });
+  store2.commitResolved = () => ({
+    ok: false,
+    reason: 'already_resolved',
+    record: {
+      status: 'resolved',
+      request: req2,
+      resolution: { choice_id: 'approve', choice_label: 'Approve', resolved_at: now() },
+    },
+  });
+  const outbox2 = createOutboxStore({ filePath: path.join(dir, 'outbox-2.json'), now });
+  const handler2 = createCardActionHandler({
+    config: makeConfig({ webhookUrl: 'https://agent.example.com/hook' }),
+    hitlStore: store2,
+    outboxStore: outbox2,
+    forwardToWebhook: async () => ({ ok: true }),
+    patchCard: async () => {},
+    now,
+  });
+  await handler2(cardActionEvent({ requestId: 'req_live_refusal_term', choiceId: 'approve', eventId: 'evt_ref_term' }));
+  await handler2.waitForIdle();
+  assert.equal(outbox2.list({ state: 'pending' }).length, 0);
+});

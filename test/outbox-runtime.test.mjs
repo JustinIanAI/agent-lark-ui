@@ -1675,3 +1675,169 @@ test('createOutboxDeliverer supports non-Feishu validateApproverId/channel, isol
   assert.equal(cardPatchEntries[0].identity.message_id, 'slack-ts-1700000004.000400');
   assert.equal(cardPatchEntries[0].state, 'delivered');
 });
+
+test('regression: outbox replay preserves webhook_delivered_at when commitResolved throws once after HTTP 2xx and converges with webhookPosts === 1', async (t) => {
+  const { HitlRequestStore } = await import('../src/hitl-store.mjs');
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  let clockMs = NOW_MS;
+  const now = () => new Date(clockMs).toISOString();
+
+  const hitlStore = new HitlRequestStore({
+    filePath: path.join(dir, 'hitl.json'),
+    now,
+  });
+  hitlStore.register(
+    {
+      request_id: 'req_commit_throw_replay_1',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Deploy v4',
+      summary: 'Confirm deploy',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_commit_throw_1', chat_id: 'oc_1', created_at: NOW_ISO },
+  );
+
+  const origCommitResolved = hitlStore.commitResolved.bind(hitlStore);
+  let commitAttempts = 0;
+  hitlStore.commitResolved = (...args) => {
+    commitAttempts += 1;
+    if (commitAttempts === 1) {
+      throw new Error('simulated transient EIO on commitResolved');
+    }
+    return origCommitResolved(...args);
+  };
+
+  const outboxStore = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now,
+  });
+  outboxStore.enqueueUnique('webhook', {
+    request_id: 'req_commit_throw_replay_1',
+    execution_id: null,
+    payload: {
+      event_type: 'card.action.trigger',
+      protocol: 'agent_hitl_v1',
+      request_id: 'req_commit_throw_replay_1',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      input_text: '',
+      operator_open_id: 'ou_tester',
+      event_id: 'evt_commit_throw_replay_1',
+      triggered_at: NOW_ISO,
+    },
+  });
+
+  let webhookPosts = 0;
+  const patches = [];
+  const deliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => {
+      webhookPosts += 1;
+      return { ok: true, status: 200, text: async () => '{}' };
+    },
+    hitlStore,
+    outboxStore,
+    patchCard: async ({ messageId, card }) => {
+      patches.push({ messageId, card });
+    },
+  });
+
+  const worker = createOutboxWorker({
+    store: outboxStore,
+    deliver,
+    now,
+    baseBackoffMs: 1_000,
+    maxBackoffMs: 5_000,
+  });
+
+  // Drain 1: webhook returns 200, commitResolved throws -> deferred with webhook_delivered_at persisted.
+  const firstDrain = await worker.drainOnce();
+  assert.equal(firstDrain.claimed, 1);
+  assert.equal(firstDrain.deferred, 1);
+  assert.equal(webhookPosts, 1);
+  assert.equal(hitlStore.get('req_commit_throw_replay_1').status, 'pending');
+  const pendingAfterFirst = outboxStore.list({ state: 'pending' });
+  assert.equal(pendingAfterFirst.length, 1);
+  assert.equal(typeof pendingAfterFirst[0].webhook_delivered_at, 'string');
+  assert.ok(pendingAfterFirst[0].webhook_delivered_at.length > 0);
+
+  // Advance clock past backoff; Drain 2 skips webhook POST, commits resolved, and locks card.
+  clockMs += 2_000;
+  const secondDrain = await worker.drainOnce();
+  assert.equal(secondDrain.claimed, 1);
+  assert.equal(secondDrain.delivered, 1);
+  assert.equal(webhookPosts, 1, 'retry after persisted webhook_delivered_at must not re-POST webhook');
+  assert.equal(hitlStore.get('req_commit_throw_replay_1').status, 'resolved');
+  assert.equal(patches.length, 1);
+  assert.equal(patches[0].messageId, 'om_commit_throw_1');
+});
+
+test('regression: createOutboxDeliverer preserves webhookDeliveredAt on unmapped non-terminal commitResolved refusal and missing lease_id after HTTP 2xx', async () => {
+  const entry = {
+    kind: 'webhook',
+    identity: { request_id: 'req_unmapped_refusal_1' },
+    payload: {
+      event_type: 'card.action.trigger',
+      protocol: 'agent_hitl_v1',
+      request_id: 'req_unmapped_refusal_1',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      operator_open_id: 'ou_tester',
+      event_id: 'evt_unmapped_1',
+      triggered_at: NOW_ISO,
+    },
+  };
+
+  // 1. Unmapped non-terminal refusal reason
+  const rollbacks = [];
+  const unmappedDeliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => ({ ok: true, status: 200, text: async () => '{}' }),
+    hitlStore: {
+      beginProcessing: () => ({
+        ok: true,
+        record: {
+          status: 'processing',
+          processing: { lease_id: 'lease-unmapped-1' },
+          message_id: 'om_unmapped_1',
+          request: { request_id: 'req_unmapped_refusal_1', options: [] },
+        },
+      }),
+      commitResolved: () => ({ ok: false, reason: 'custom_transient_lock' }),
+      rollbackPending: (_id, opts) => {
+        rollbacks.push(opts);
+        return { ok: true };
+      },
+    },
+  });
+  const unmappedRes = await unmappedDeliver(entry);
+  assert.equal(unmappedRes.ok, false);
+  assert.equal(unmappedRes.deferred, true);
+  assert.equal(typeof unmappedRes.webhookDeliveredAt, 'string');
+  assert.ok(unmappedRes.webhookDeliveredAt.length > 0);
+  assert.equal(unmappedRes.error, 'decision commit not applied (custom_transient_lock)');
+  assert.equal(rollbacks.length, 1);
+
+  // 2. Missing lease_id after acquired lease + HTTP 2xx
+  const missingLeaseDeliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => ({ ok: true, status: 200, text: async () => '{}' }),
+    hitlStore: {
+      beginProcessing: () => ({
+        ok: true,
+        record: { status: 'processing', processing: {} },
+      }),
+      commitResolved: () => ({ ok: true }),
+    },
+  });
+  const missingLeaseRes = await missingLeaseDeliver(entry);
+  assert.equal(missingLeaseRes.ok, false);
+  assert.equal(missingLeaseRes.deferred, true);
+  assert.equal(typeof missingLeaseRes.webhookDeliveredAt, 'string');
+  assert.equal(missingLeaseRes.error, 'processing lease missing lease_id');
+});

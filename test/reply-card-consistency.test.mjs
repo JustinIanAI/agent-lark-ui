@@ -214,9 +214,9 @@ test('explicit --title keeps the body when the heading is the only content', asy
   assert.deepEqual(card.body.elements, [{ tag: 'markdown', content: '# Demo' }]);
 });
 
-test('explicit --title keeps a different leading heading instead of stripping it', async () => {
+test('explicit --title keeps a different leading heading instead of stripping it and emits title contract warnings', async () => {
   const { client, calls } = mockClient();
-  await deliverReply({
+  const result = await deliverReply({
     client,
     target: { type: 'chat', id: 'oc_target' },
     text: '# Other\n\nbody',
@@ -227,6 +227,11 @@ test('explicit --title keeps a different leading heading instead of stripping it
   const card = JSON.parse(calls[0].params.data.content);
   assert.equal(card.header.title.content, 'Demo');
   assert.deepEqual(card.body.elements, [{ tag: 'markdown', content: '# Other\n\nbody' }]);
+  assert.equal(result.ok, true);
+  assert.deepEqual(
+    result.warnings.map((w) => w.code),
+    ['TITLE_HEADING_MISMATCH', 'MULTIPLE_H1_HEADINGS'],
+  );
 });
 
 test('multi-chunk card replies preserve the promoted header with (n/N) suffixes', async () => {
@@ -806,17 +811,28 @@ test('Strategy B: strict mode fails closed on unheaded prose', () => {
   );
 });
 
-test('Strategy B: explicit title and promoted headings emit zero warnings', async () => {
+test('Strategy B: aligned explicit title and promoted headings emit zero warnings', async () => {
   const explicit = mockClient();
   const explicitResult = await deliverReply({
     client: explicit.client,
     target: { type: 'chat', id: 'oc_target' },
-    text: '# Heading\n\nbody',
+    text: '## Section\n\nbody',
+    format: 'card',
+    title: 'Section',
+  });
+  assert.deepEqual(explicitResult.warnings, []);
+  assert.equal(JSON.parse(explicit.calls[0].params.data.content).header.title.content, 'Section');
+
+  const explicitPlain = mockClient();
+  const explicitPlainResult = await deliverReply({
+    client: explicitPlain.client,
+    target: { type: 'chat', id: 'oc_target' },
+    text: 'plain body',
     format: 'card',
     title: 'Other',
   });
-  assert.deepEqual(explicitResult.warnings, []);
-  assert.equal(JSON.parse(explicit.calls[0].params.data.content).header.title.content, 'Other');
+  assert.deepEqual(explicitPlainResult.warnings, []);
+  assert.equal(JSON.parse(explicitPlain.calls[0].params.data.content).header.title.content, 'Other');
 
   const promoted = mockClient();
   const promotedResult = await deliverReply({
@@ -1219,4 +1235,182 @@ test('R7: AGENT_ENV_FILE selecting the authoritative file omits the key -> no pa
   } finally {
     fs.rmSync(envDir, { recursive: true, force: true });
   }
+});
+
+// --- PR-3: Title contract warnings (TITLE_HEADING_MISMATCH & MULTIPLE_H1_HEADINGS)
+
+test('PR-3: explicit --title mismatching leading heading emits TITLE_HEADING_MISMATCH and keeps body untouched', async () => {
+  const { client, calls } = mockClient();
+  const result = await deliverReply({
+    client,
+    target: { type: 'chat', id: 'oc_target' },
+    text: '## Actual Heading\n\nbody paragraph',
+    format: 'card',
+    title: 'Different Title',
+  });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(
+    result.warnings.map((w) => w.code),
+    ['TITLE_HEADING_MISMATCH'],
+  );
+  assert.match(result.warnings[0].message, /Different Title/);
+  assert.match(result.warnings[0].message, /Actual Heading/);
+  assert.equal(typeof result.warnings[0].suggestion, 'string');
+
+  const card = JSON.parse(calls[0].params.data.content);
+  assert.equal(card.header.title.content, 'Different Title');
+  assert.deepEqual(card.body.elements, [{ tag: 'markdown', content: '## Actual Heading\n\nbody paragraph' }]);
+});
+
+test('PR-3: multiple outside-fence H1 headings and header + residual H1 emit MULTIPLE_H1_HEADINGS without mutating body', async () => {
+  const multiPromoted = buildReplyPayloads({
+    text: '# First Title\n\nintro\n\n# Second Title\n\ndetails',
+    format: 'card',
+  });
+  assert.deepEqual(
+    (multiPromoted.warnings ?? []).map((w) => w.code),
+    ['MULTIPLE_H1_HEADINGS'],
+  );
+  const promotedCard = JSON.parse(multiPromoted[0].content);
+  assert.equal(promotedCard.header.title.content, 'First Title');
+  assert.deepEqual(promotedCard.body.elements, [{ tag: 'markdown', content: 'intro\n\n# Second Title\n\ndetails' }]);
+
+  const multiNoHeader = buildReplyPayloads({
+    text: '# First\n\nbody\n\n# Second',
+    format: 'card',
+    noHeader: true,
+  });
+  assert.deepEqual(
+    (multiNoHeader.warnings ?? []).map((w) => w.code),
+    ['MULTIPLE_H1_HEADINGS'],
+  );
+  assert.deepEqual(JSON.parse(multiNoHeader[0].content).body.elements, [
+    { tag: 'markdown', content: '# First\n\nbody\n\n# Second' },
+  ]);
+
+  const residualWithExplicit = buildReplyPayloads({
+    text: 'intro paragraph\n\n# Residual Heading',
+    format: 'card',
+    title: 'Card Title',
+  });
+  assert.deepEqual(
+    (residualWithExplicit.warnings ?? []).map((w) => w.code),
+    ['MULTIPLE_H1_HEADINGS'],
+  );
+  const residualCard = JSON.parse(residualWithExplicit[0].content);
+  assert.equal(residualCard.header.title.content, 'Card Title');
+  assert.deepEqual(residualCard.body.elements, [{ tag: 'markdown', content: 'intro paragraph\n\n# Residual Heading' }]);
+});
+
+test('PR-3: # lines inside backtick and tilde fenced code blocks produce zero false positives', () => {
+  const fencedMd = [
+    '# Release Summary',
+    '',
+    '```bash',
+    '# comment inside backtick fence',
+    'echo ok',
+    '```',
+    '',
+    '~~~markdown',
+    '# heading inside tilde fence',
+    '~~~',
+    '',
+    '## Details',
+    'All green.',
+  ].join('\n');
+
+  const promoted = buildReplyPayloads({ text: fencedMd, format: 'card' });
+  assert.deepEqual(promoted.warnings ?? [], []);
+  assert.equal(JSON.parse(promoted[0].content).header.title.content, 'Release Summary');
+
+  const explicitOnFenced = buildReplyPayloads({
+    text: '```md\n# Fenced Heading\n```\n\n~~~\n# Another Fenced Heading\n~~~',
+    format: 'card',
+    title: 'Code Sample',
+  });
+  assert.deepEqual(explicitOnFenced.warnings ?? [], []);
+  assert.equal(JSON.parse(explicitOnFenced[0].content).header.title.content, 'Code Sample');
+});
+
+test('PR-3: single promoted H1 and heading-only inputs emit zero false positives', () => {
+  const singlePromoted = buildReplyPayloads({
+    text: '# Single Title\n\n## Section\n\nbody text',
+    format: 'card',
+  });
+  assert.deepEqual(singlePromoted.warnings ?? [], []);
+
+  const headingOnlyPromoted = buildReplyPayloads({
+    text: '# Only A Heading',
+    format: 'card',
+  });
+  assert.deepEqual(headingOnlyPromoted.warnings ?? [], []);
+
+  const headingOnlyMatchingExplicit = buildReplyPayloads({
+    text: '# Only A Heading',
+    format: 'card',
+    title: 'Only A Heading',
+  });
+  assert.deepEqual(headingOnlyMatchingExplicit.warnings ?? [], []);
+});
+
+test('PR-3: warnings propagate through dry-run, live JSON, and stderr without breaking ok, exit 0, or --strict', async () => {
+  const dryOut = capture();
+  const dryErr = capture();
+  const dryCode = await main(
+    [
+      '--chat-id',
+      'oc_x',
+      '--text',
+      '# Leading\n\nbody\n\n# Second',
+      '--title',
+      'Custom Title',
+      '--format',
+      'card',
+      '--strict',
+      '--dry-run',
+      '--json',
+    ],
+    { env: {}, stdout: dryOut.stream, stderr: dryErr.stream },
+  );
+  assert.equal(dryCode, 0);
+  const dryResult = JSON.parse(dryOut.read());
+  assert.equal(dryResult.ok, true);
+  assert.deepEqual(
+    dryResult.warnings.map((w) => w.code),
+    ['TITLE_HEADING_MISMATCH', 'MULTIPLE_H1_HEADINGS'],
+  );
+  assert.match(dryErr.read(), /\[warn\] TITLE_HEADING_MISMATCH:/);
+  assert.match(dryErr.read(), /\[warn\] MULTIPLE_H1_HEADINGS:/);
+
+  const { client, calls } = mockClient();
+  const liveOut = capture();
+  const liveErr = capture();
+  const liveCode = await main(
+    ['--message-id', 'om_target', '--text', '# First\n\nbody\n\n# Second', '--format', 'card', '--strict', '--json'],
+    {
+      env: { FEISHU_APP_ID: 'cli_x', FEISHU_APP_SECRET: 'secret' },
+      client,
+      stdout: liveOut.stream,
+      stderr: liveErr.stream,
+    },
+  );
+  assert.equal(liveCode, 0);
+  const liveResult = JSON.parse(liveOut.read());
+  assert.equal(liveResult.ok, true);
+  assert.deepEqual(
+    liveResult.warnings.map((w) => w.code),
+    ['MULTIPLE_H1_HEADINGS'],
+  );
+  assert.match(liveErr.read(), /\[warn\] MULTIPLE_H1_HEADINGS:/);
+  assert.equal(JSON.parse(calls[0].params.data.content).header.title.content, 'First');
+
+  // --strict still fails closed on unheaded prose (even if a later H1 exists).
+  const strictErr = capture();
+  const strictCode = await main(
+    ['--chat-id', 'oc_x', '--text', 'plain lead\n\n# Late H1', '--format', 'card', '--strict', '--dry-run'],
+    { env: {}, stdout: capture().stream, stderr: strictErr.stream },
+  );
+  assert.equal(strictCode, 2);
+  assert.match(strictErr.read(), /MISSING_CARD_TITLE/);
 });

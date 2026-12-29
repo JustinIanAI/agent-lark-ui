@@ -1608,6 +1608,35 @@ the full body intact — delivery succeeds and the result carries
 `--strict` (card format only; rejects `--format text` / `--no-header`) to
 restore the fail-closed `MISSING_CARD_TITLE` contract instead.
 
+#### Non-blocking format contract warnings (`v1.2.1`)
+
+All formatting diagnostics below are **warn-only and non-mutating**: delivery
+still returns `ok: true` with exit code `0`, malformed constructs stay
+untouched as Markdown (zero speculative delimiter insertion or backslash
+unescaping), and `--strict` keeps its existing `MISSING_CARD_TITLE` behavior.
+All warnings are written to `stderr` as `[warn] <code>: <message>` regardless
+of `--json` and included in `result.warnings[]` for JSON output.
+
+| Code | Reason | Trigger | Notes |
+| :--- | :--- | :--- | :--- |
+| `MALFORMED_TABLE` | `missing_delimiter_row` | Pipe-table candidate header followed by pipe row without delimiter | Outside fences only; header must start/end with unescaped `\|` or have ≥ 2 unescaped pipes |
+| `MALFORMED_TABLE` | `delimiter_column_mismatch` | Pipe-table header column count differs from delimiter row | Leaves table untouched as Markdown |
+| `MALFORMED_TABLE` | `missing_data_rows` | Header + valid delimiter row with zero data rows | Leaves table untouched as Markdown |
+| `TITLE_HEADING_MISMATCH` | — | Explicit `--title` differs from leading Markdown heading | Keeps body heading untouched |
+| `MULTIPLE_H1_HEADINGS` | — | ≥ 2 top-level `#` headings outside fences, or header present with residual `#` heading | Keeps body headings untouched |
+| `LITERAL_ESCAPED_NEWLINE` | — | Inline `--text` contains odd-backslash `\n` / `\r\n` | CLI-only (`opts.text !== undefined`); never triggers for `--text-file` or stdin `-` |
+| `LONG_UNSTRUCTURED_MARKDOWN` | — | Contiguous outside-fence prose block > `REPLY_UNSTRUCTURED_WARN_CHARS` (`1800`) chars | Readability hint only (distinct from 20000-char limit); skips code fences, headings, lists, tables, blockquotes, HRs, and folded placeholders |
+
+Fenced code blocks (` ``` ` and `~~~`, matching CommonMark length/character
+rules via `src/internal/markdown-fence.mjs`) are preserved verbatim across
+`normalizeBacktickedUrls`, `normalizeExternalImages`, `normalizeGfm`,
+`normalizeTables`, `foldLongReplyBlocks`, `containsFoldedPlaceholder`,
+`resolveCardHeader`, and `warnUnstructuredLongBlocks`.
+
+> Coverage note: the structured template rendering path (`renderBlockMarkdown`)
+> discards normalizer `warnings[]` by design; warnings surface on reply CLI,
+> `buildReplyPayloads`, and `normalizeMarkdownForCard`.
+
 ### Sending images (`agent-lark-image`)
 
 Requires the `im:resource` scope (plus the bot capability). Standalone image

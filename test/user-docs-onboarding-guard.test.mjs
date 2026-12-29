@@ -12,7 +12,7 @@ const GUARD = fileURLToPath(new URL('../scripts/user-docs-onboarding-guard.mjs',
 const GUARD_SOURCE = fileURLToPath(import.meta.url);
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 const TARBALL = `https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v${VERSION}.tar.gz`;
 const STALE_VERSION = ['0', '9', '1'].join('.');
 const STALE_VERSION_2 = ['0', '9', '2'].join('.');

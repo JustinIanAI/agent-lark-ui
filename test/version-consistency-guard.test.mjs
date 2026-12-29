@@ -191,7 +191,7 @@ test('guard is generic over a different semantic version and derives stale liter
     fs.rmSync(genericRoot, { recursive: true, force: true });
   }
 
-  const futureVersion = '1.2.0';
+  const futureVersion = '1.3.0';
   const priorVersion = ['1', '1', '0'].join('.');
   const futureRoot = createMinimalGenericRoot(futureVersion, { priorChangelogVersions: [priorVersion, STALE_LITERAL] });
   try {
@@ -226,7 +226,7 @@ test('guard is generic over a different semantic version and derives stale liter
     // Stale pre-release token in a stable version user doc is rejected.
     const readmePath = path.join(futureRoot, 'README.md');
     const originalReadme = fs.readFileSync(readmePath, 'utf8');
-    fs.writeFileSync(readmePath, `${originalReadme}\nSee also v1.2.0-rc.1.\n`);
+    fs.writeFileSync(readmePath, `${originalReadme}\nSee also v1.3.0-rc.1.\n`);
     const stalePrereleaseInStable = runGuard({ root: futureRoot, runRuntime: false });
     assert.ok(codesFor(stalePrereleaseInStable).includes('VERSION_DOC_STALE'));
     fs.writeFileSync(readmePath, originalReadme);
@@ -236,7 +236,7 @@ test('guard is generic over a different semantic version and derives stale liter
 });
 
 test('guard accepts valid pre-release version tokens and rejects stale tokens', () => {
-  const prereleaseVersion = '1.2.0-rc.1';
+  const prereleaseVersion = '1.3.0-rc.1';
   const prereleaseRoot = createMinimalGenericRoot(prereleaseVersion, {
     priorChangelogVersions: [['1', '1', '0'].join('.')],
   });
@@ -256,7 +256,7 @@ test('guard accepts valid pre-release version tokens and rejects stale tokens', 
     assert.equal(pass.version, prereleaseVersion);
 
     // Stale stable token in user doc fails with VERSION_DOC_STALE.
-    fs.writeFileSync(readmePath, `${validReadme}Previous release v1.2.0.\n`);
+    fs.writeFileSync(readmePath, `${validReadme}Previous release v1.3.0.\n`);
     const staleStable = runGuard({ root: prereleaseRoot, runRuntime: false });
     assert.equal(staleStable.ok, false);
     assert.ok(
@@ -265,7 +265,7 @@ test('guard accepts valid pre-release version tokens and rejects stale tokens', 
     );
 
     // Stale pre-release token in user doc fails with VERSION_DOC_STALE.
-    fs.writeFileSync(readmePath, `${validReadme}Previous candidate v1.2.0-rc.0.\n`);
+    fs.writeFileSync(readmePath, `${validReadme}Previous candidate v1.3.0-rc.0.\n`);
     const stalePrerelease = runGuard({ root: prereleaseRoot, runRuntime: false });
     assert.equal(stalePrerelease.ok, false);
     assert.ok(
@@ -413,8 +413,8 @@ test('static checks emit every stable VERSION_* finding', () => {
 test(`release notes current v${VERSION} provenance and sections fail closed`, () => {
   const notesRel = `docs/releases/v${VERSION}.md`;
   const tokens =
-    VERSION === '1.2.0'
-      ? ['9643178ef3a34f880dfdd9a3c751623f4c6c2014']
+    VERSION === '1.2.1'
+      ? ['c67a08b6e9cc189ca59823ae187988b18202a250']
       : [
           '478f21394078b4e7cf856a59b7ea1777e9f811ef',
           'ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead',
@@ -447,7 +447,7 @@ test(`release notes current v${VERSION} provenance and sections fail closed`, ()
       );
     },
   );
-  const heading = VERSION === '1.2.0' ? '## Evidence matrix' : '## C1–C10 evidence matrix';
+  const heading = VERSION === '1.2.1' ? '## Evidence matrix' : '## C1–C10 evidence matrix';
   withText(
     notesRel,
     (text) => text.replace(heading, '## Replaced heading'),

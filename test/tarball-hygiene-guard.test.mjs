@@ -780,7 +780,7 @@ test('guard allows additive scripts, valid dependency semver ranges, and dynamic
   withPackage(
     (pkg) => {
       pkg.version = futureVersion;
-      // Omit !docs/releases/v1.2.0.md
+      // Omit !docs/releases/v1.3.0.md
     },
     () => {
       const missingExclusion = runGuard({ root: fixtureRoot, packJson: makeFuturePack() });

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { FEISHU_CARD_V2_PROFILE } from '../src/im-capability.mjs';
+import { isClosingFence, matchOpeningFence } from '../src/internal/markdown-fence.mjs';
 import {
   REPLY_FOLD_MIN_BYTES,
   foldLongReplyBlocks,
@@ -13,6 +14,10 @@ import {
   splitTableRow,
   substituteFoldedMarkdown,
 } from '../src/markdown-normalize.mjs';
+import {
+  isClosingFence as replyIsClosingFence,
+  matchOpeningFence as replyMatchOpeningFence,
+} from '../src/reply/markdown.mjs';
 
 function codes(warnings) {
   return warnings.map((w) => w.code);
@@ -355,4 +360,205 @@ test('parseDelimiterRow parses alignments and enforces optional expectedColumns'
   assert.equal(parseDelimiterRow('| --- | abc |', 2), null);
   assert.equal(parseDelimiterRow('---', 1), null);
   assert.equal(parseDelimiterRow('| | |', 2), null);
+});
+
+// ── PR-1: Fence Isolation Foundation tests ──
+
+test('shared markdown-fence primitives match CommonMark rules and are re-exported by reply/markdown', () => {
+  assert.equal(replyMatchOpeningFence, matchOpeningFence);
+  assert.equal(replyIsClosingFence, isClosingFence);
+
+  assert.deepEqual(matchOpeningFence('```js'), { char: '`', length: 3 });
+  assert.deepEqual(matchOpeningFence('   ~~~~markdown'), { char: '~', length: 4 });
+  assert.equal(matchOpeningFence('    ```js'), null);
+  assert.equal(matchOpeningFence('```js `inline`'), null);
+  assert.deepEqual(matchOpeningFence('~~~js `allowed-in-tilde-info`'), { char: '~', length: 3 });
+
+  assert.equal(isClosingFence('```', { char: '`', length: 3 }), true);
+  assert.equal(isClosingFence('````', { char: '`', length: 3 }), true);
+  assert.equal(isClosingFence('```', { char: '`', length: 4 }), false);
+  assert.equal(isClosingFence('~~~~', { char: '~', length: 3 }), true);
+  assert.equal(isClosingFence('~~~', { char: '~', length: 4 }), false);
+  assert.equal(isClosingFence('~~~', { char: '`', length: 3 }), false);
+  assert.equal(isClosingFence('```', { char: '~', length: 3 }), false);
+  assert.equal(isClosingFence('```  \t\r', { char: '`', length: 3 }), true);
+  assert.equal(isClosingFence('``` trailing', { char: '`', length: 3 }), false);
+});
+
+test('fence isolation preserves pipes, <img>, backticked URLs, <br>, and task markers verbatim inside ``` and ~~~', () => {
+  const wideHeader = Array.from({ length: 51 }, (_, i) => `c${i}`).join(' | ');
+  const wideDelim = Array.from({ length: 51 }, () => '-').join(' | ');
+  const wideRow = Array.from({ length: 51 }, (_, i) => String(i)).join(' | ');
+  const inner = [
+    '| a | b |',
+    '| - | - |',
+    '| 1 |',
+    `| ${wideHeader} |`,
+    `| ${wideDelim} |`,
+    `| ${wideRow} |`,
+    '<img src="https://example.com/pic.png" alt="demo">',
+    'See `https://example.com/inside` and `http://example.com/inside2`',
+    'line1<br>line2<br/>line3',
+    '- [x] done inside',
+    '- [ ] todo inside',
+  ].join('\n');
+
+  for (const fence of ['```markdown', '~~~markdown']) {
+    const close = fence.slice(0, 3);
+    const source = `intro\n${fence}\n${inner}\n${close}\noutro`;
+    const result = normalizeMarkdownForCard(source, { profile: FEISHU_CARD_V2_PROFILE });
+    assert.equal(result.text, source, `fenced block (${close}) must remain verbatim`);
+    assert.deepEqual(result.warnings, [], `fenced block (${close}) must emit zero warnings`);
+  }
+
+  // Content outside the fence is still normalized while content inside stays untouched.
+  const mixed = [
+    'See `https://example.com/outside`',
+    '```md',
+    'See `https://example.com/inside`',
+    '<img src="https://example.com/inside.png">',
+    '- [x] keep',
+    '```',
+    '- [ ] normalize me',
+  ].join('\n');
+  const mixedResult = normalizeMarkdownForCard(mixed, { profile: FEISHU_CARD_V2_PROFILE });
+  assert.equal(
+    mixedResult.text,
+    [
+      'See https://example.com/outside',
+      '```md',
+      'See `https://example.com/inside`',
+      '<img src="https://example.com/inside.png">',
+      '- [x] keep',
+      '```',
+      '- ⬜ normalize me',
+    ].join('\n'),
+  );
+  assert.deepEqual(codes(mixedResult.warnings), ['BACKTICKED_URL', 'GFM_NORMALIZED']);
+});
+
+test('fence isolation boundary: unclosed fences preserve trailing content verbatim with zero warnings', () => {
+  for (const opener of ['```md', '~~~md']) {
+    const source = [
+      'before',
+      opener,
+      '| a | b |',
+      '| - | - |',
+      '| 1 |',
+      '<img src="https://example.com/x.png">',
+      'See `https://example.com/unclosed`',
+      '- [x] done',
+      'a<br>b',
+    ].join('\n');
+    const result = normalizeMarkdownForCard(source, { profile: FEISHU_CARD_V2_PROFILE });
+    assert.equal(result.text, source);
+    assert.deepEqual(result.warnings, []);
+  }
+});
+
+test('fence isolation boundary: mismatched fence characters do not close an open fence', () => {
+  const tildeWrappingBackticks = [
+    '~~~md',
+    '```',
+    '<img src="https://example.com/x.png">',
+    'See `https://example.com/inside`',
+    '- [x] still inside tilde fence',
+    '| a | b |',
+    '| - | - |',
+    '| 1 |',
+    '~~~',
+    '- [ ] outside after tilde close',
+  ].join('\n');
+  const r1 = normalizeMarkdownForCard(tildeWrappingBackticks, { profile: FEISHU_CARD_V2_PROFILE });
+  assert.equal(
+    r1.text,
+    tildeWrappingBackticks.replace('- [ ] outside after tilde close', '- ⬜ outside after tilde close'),
+  );
+  assert.deepEqual(codes(r1.warnings), ['GFM_NORMALIZED']);
+
+  const backtickWrappingTildes = [
+    '```md',
+    '~~~',
+    '<img src="https://example.com/x.png">',
+    '- [x] still inside backtick fence',
+    '```',
+    '- [ ] outside after backtick close',
+  ].join('\n');
+  const r2 = normalizeMarkdownForCard(backtickWrappingTildes, { profile: FEISHU_CARD_V2_PROFILE });
+  assert.equal(
+    r2.text,
+    backtickWrappingTildes.replace('- [ ] outside after backtick close', '- ⬜ outside after backtick close'),
+  );
+  assert.deepEqual(codes(r2.warnings), ['GFM_NORMALIZED']);
+});
+
+test('fence isolation boundary: shorter closing fence stays open; longer closing fence closes', () => {
+  // ~~~ does NOT close ~~~~
+  const fourTildes = [
+    '~~~~md',
+    '- [x] inside 4-tilde before 3-tilde',
+    '~~~',
+    '<img src="https://example.com/still-inside.png">',
+    '- [x] still inside 4-tilde',
+    '~~~~',
+    '- [ ] outside 4-tilde',
+  ].join('\n');
+  const r1 = normalizeMarkdownForCard(fourTildes, { profile: FEISHU_CARD_V2_PROFILE });
+  assert.equal(r1.text, fourTildes.replace('- [ ] outside 4-tilde', '- ⬜ outside 4-tilde'));
+  assert.deepEqual(codes(r1.warnings), ['GFM_NORMALIZED']);
+
+  // ~~~~ DOES close ~~~
+  const threeClosedByFour = ['~~~md', '- [x] inside 3-tilde', '~~~~', '- [ ] outside after 4-tilde close'].join('\n');
+  const r2 = normalizeMarkdownForCard(threeClosedByFour, { profile: FEISHU_CARD_V2_PROFILE });
+  assert.equal(
+    r2.text,
+    threeClosedByFour.replace('- [ ] outside after 4-tilde close', '- ⬜ outside after 4-tilde close'),
+  );
+  assert.deepEqual(codes(r2.warnings), ['GFM_NORMALIZED']);
+
+  // ``` does NOT close ````; ```` DOES close ```
+  const fourBackticks = [
+    '````md',
+    '- [x] inside 4-backtick',
+    '```',
+    'See `https://example.com/still-inside`',
+    '````',
+    'See `https://example.com/outside`',
+  ].join('\n');
+  const r3 = normalizeMarkdownForCard(fourBackticks, { profile: FEISHU_CARD_V2_PROFILE });
+  assert.equal(r3.text, fourBackticks.replace('See `https://example.com/outside`', 'See https://example.com/outside'));
+  assert.deepEqual(codes(r3.warnings), ['BACKTICKED_URL']);
+});
+
+test('fence isolation boundary: table immediately followed by opening fence stops at the fence', () => {
+  const source = ['| a | b |', '| - | - |', '| 1 | 2 |', '~~~sh', '| only_one_cell |', '~~~'].join('\n');
+  const result = normalizeMarkdownForCard(source, { profile: FEISHU_CARD_V2_PROFILE });
+  assert.equal(result.text, source);
+  assert.deepEqual(result.warnings, []);
+});
+
+test('foldLongReplyBlocks handles ~~~ fences, unclosed long ~~~ fences, and P1-1 with ~~~ inside appendix', () => {
+  const longTilde = '~~~js\n' + 'x'.repeat(2100) + '\n~~~';
+  const foldedTilde = foldLongReplyBlocks(`before\n${longTilde}\nafter`);
+  assert.equal(foldedTilde.folded.length, 1);
+  assert.equal(foldedTilde.folded[0].kind, 'code');
+  assert.equal(foldedTilde.folded[0].content, longTilde);
+
+  const unclosedTilde = '~~~\n' + 'y'.repeat(2100);
+  const foldedUnclosed = foldLongReplyBlocks(unclosedTilde);
+  assert.equal(foldedUnclosed.folded.length, 1);
+  assert.equal(foldedUnclosed.folded[0].kind, 'code');
+  assert.equal(foldedUnclosed.folded[0].content, unclosedTilde);
+
+  // P1-1 with ~~~ code block inside a long appendix must never nest folded placeholders.
+  const body = '附录正文' + '长'.repeat(800);
+  const codeBlock = '~~~js\n' + 'console.log("keep-tilde");\n'.repeat(120) + '~~~';
+  const source = `intro\n\n# Appendix\n\n${body}\n\n${codeBlock}\n\n## Next\n\nkeep`;
+  const p1 = foldLongReplyBlocks(source);
+  for (const entry of p1.folded) {
+    assert.equal(entry.content.includes('<!-- folded:'), false, `nested folded placeholder in ${entry.kind} entry`);
+  }
+  const codeEntry = p1.folded.find((entry) => entry.kind === 'code');
+  assert.ok(codeEntry);
+  assert.equal(codeEntry.content, codeBlock);
 });

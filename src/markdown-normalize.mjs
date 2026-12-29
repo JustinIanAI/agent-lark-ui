@@ -15,12 +15,12 @@
  */
 
 import { FEISHU_CARD_V2_PROFILE, resolveTableProfile } from './im-capability.mjs';
+import { isClosingFence, matchOpeningFence } from './internal/markdown-fence.mjs';
 import { isHttpUrl } from './internal/utils.mjs';
 
 export const FOLDED_PLACEHOLDER_RE = /^<!-- folded: (\d+) chars -->$/;
 export const REPLY_FOLD_MIN_BYTES = 2048;
 
-const LONG_FENCE_LINE_RE = /^\s*```/;
 const HEADING_LINE_RE = /^(#{1,6})\s+/;
 const APPENDIX_HEADING_RE = /^#{1,6}\s+(附录|appendix)(?:\b|(?=\s|$))/i;
 
@@ -149,42 +149,98 @@ class WarningsSink {
   }
 }
 
+/**
+ * Apply `transform` only to contiguous text segments outside CommonMark
+ * fenced code blocks (` ``` ` and `~~~`), keeping fenced blocks verbatim.
+ *
+ * @param {string} text
+ * @param {(chunk: string) => string} transform
+ * @returns {string}
+ */
+function mapOutsideFences(text, transform) {
+  const lines = text.split('\n');
+  const output = [];
+  let buffer = [];
+  let fence = null;
+
+  const flushBuffer = () => {
+    if (buffer.length > 0) {
+      output.push(transform(buffer.join('\n')));
+      buffer = [];
+    }
+  };
+
+  for (const line of lines) {
+    if (fence) {
+      output.push(line);
+      if (isClosingFence(line, fence)) fence = null;
+      continue;
+    }
+    const opened = matchOpeningFence(line);
+    if (opened) {
+      flushBuffer();
+      fence = opened;
+      output.push(line);
+      continue;
+    }
+    buffer.push(line);
+  }
+  flushBuffer();
+  return output.join('\n');
+}
+
 function normalizeBacktickedUrls(text, sink) {
-  return text.replace(BACKTICKED_SPAN_RE, (match, inner) => {
-    if (!isHttpUrl(inner)) return match;
-    sink.add('BACKTICKED_URL', `Unwrapped backticked URL "${inner}"`);
-    return inner;
-  });
+  return mapOutsideFences(text, (chunk) =>
+    chunk.replace(BACKTICKED_SPAN_RE, (match, inner) => {
+      if (!isHttpUrl(inner)) return match;
+      sink.add('BACKTICKED_URL', `Unwrapped backticked URL "${inner}"`);
+      return inner;
+    }),
+  );
 }
 
 function normalizeExternalImages(text, sink) {
-  return text.replace(IMG_TAG_RE, (match) => {
-    sink.add('EXTERNAL_IMAGE_UNSUPPORTED', `Dropped external image tag "${match.slice(0, 64)}"`);
-    return '';
-  });
+  return mapOutsideFences(text, (chunk) =>
+    chunk.replace(IMG_TAG_RE, (match) => {
+      sink.add('EXTERNAL_IMAGE_UNSUPPORTED', `Dropped external image tag "${match.slice(0, 64)}"`);
+      return '';
+    }),
+  );
 }
 
 function normalizeGfm(text, sink) {
-  let output = text.replace(BR_TAG_RE, () => {
-    sink.add('GFM_NORMALIZED', 'Converted <br> tag to a newline');
-    return '\n';
+  return mapOutsideFences(text, (chunk) => {
+    let output = chunk.replace(BR_TAG_RE, () => {
+      sink.add('GFM_NORMALIZED', 'Converted <br> tag to a newline');
+      return '\n';
+    });
+    output = output.replace(TASK_DONE_RE, () => {
+      sink.add('GFM_NORMALIZED', 'Converted GFM task-list marker to a checkmark');
+      return '- ✅ ';
+    });
+    output = output.replace(TASK_TODO_RE, () => {
+      sink.add('GFM_NORMALIZED', 'Converted GFM task-list marker to an empty checkbox');
+      return '- ⬜ ';
+    });
+    return output;
   });
-  output = output.replace(TASK_DONE_RE, () => {
-    sink.add('GFM_NORMALIZED', 'Converted GFM task-list marker to a checkmark');
-    return '- ✅ ';
-  });
-  output = output.replace(TASK_TODO_RE, () => {
-    sink.add('GFM_NORMALIZED', 'Converted GFM task-list marker to an empty checkbox');
-    return '- ⬜ ';
-  });
-  return output;
 }
 
 function normalizeTables(text, profile, sink) {
   const lines = text.split('\n');
   const maxColumns = resolveTableProfile(profile).hard_limits.max_columns;
+  let fence = null;
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
+    if (fence) {
+      if (isClosingFence(line, fence)) fence = null;
+      continue;
+    }
+    const opened = matchOpeningFence(line);
+    if (opened) {
+      fence = opened;
+      continue;
+    }
     if (!hasUnescapedPipe(line) || isHorizontalRule(line)) continue;
     const headerCells = splitTableRow(line);
     if (headerCells.length === 0 || headerCells.length === 1) continue;
@@ -202,7 +258,7 @@ function normalizeTables(text, profile, sink) {
     let cursor = index + 2;
     while (cursor < lines.length) {
       const row = lines[cursor];
-      if (row.trim() === '' || !hasUnescapedPipe(row) || isHorizontalRule(row)) break;
+      if (row.trim() === '' || !hasUnescapedPipe(row) || isHorizontalRule(row) || matchOpeningFence(row)) break;
       const cells = splitTableRow(row);
       if (cells.length !== headerCells.length) {
         sink.add('MALFORMED_TABLE', `Pipe table row has ${cells.length} cells, header has ${headerCells.length}`);
@@ -244,9 +300,10 @@ export function foldLongReplyBlocks(
     let index = 0;
     while (index < lines.length) {
       const line = lines[index];
-      if (LONG_FENCE_LINE_RE.test(line)) {
+      const opened = matchOpeningFence(line);
+      if (opened) {
         let cursor = index + 1;
-        while (cursor < lines.length && !LONG_FENCE_LINE_RE.test(lines[cursor])) {
+        while (cursor < lines.length && !isClosingFence(lines[cursor], opened)) {
           cursor += 1;
         }
         const end = cursor < lines.length ? cursor + 1 : lines.length;
@@ -278,9 +335,10 @@ export function foldLongReplyBlocks(
     index = 0;
     while (index < afterCode.length) {
       const line = afterCode[index];
-      if (LONG_FENCE_LINE_RE.test(line)) {
+      const opened = matchOpeningFence(line);
+      if (opened) {
         let cursor = index + 1;
-        while (cursor < afterCode.length && !LONG_FENCE_LINE_RE.test(afterCode[cursor])) {
+        while (cursor < afterCode.length && !isClosingFence(afterCode[cursor], opened)) {
           cursor += 1;
         }
         const end = cursor < afterCode.length ? cursor + 1 : afterCode.length;
@@ -294,9 +352,10 @@ export function foldLongReplyBlocks(
         let end = index + 1;
         while (end < afterCode.length) {
           const candidate = afterCode[end];
-          if (LONG_FENCE_LINE_RE.test(candidate)) {
+          const nestedFence = matchOpeningFence(candidate);
+          if (nestedFence) {
             let cursor = end + 1;
-            while (cursor < afterCode.length && !LONG_FENCE_LINE_RE.test(afterCode[cursor])) {
+            while (cursor < afterCode.length && !isClosingFence(afterCode[cursor], nestedFence)) {
               cursor += 1;
             }
             end = cursor < afterCode.length ? cursor + 1 : afterCode.length;
@@ -356,13 +415,18 @@ export function foldLongReplyBlocks(
 }
 
 function containsFoldedPlaceholder(lines) {
-  let insideFence = false;
+  let fence = null;
   for (const line of lines) {
-    if (LONG_FENCE_LINE_RE.test(line)) {
-      insideFence = !insideFence;
+    if (fence) {
+      if (isClosingFence(line, fence)) fence = null;
       continue;
     }
-    if (!insideFence && FOLDED_PLACEHOLDER_RE.test(line.trim())) return true;
+    const opened = matchOpeningFence(line);
+    if (opened) {
+      fence = opened;
+      continue;
+    }
+    if (FOLDED_PLACEHOLDER_RE.test(line.trim())) return true;
   }
   return false;
 }

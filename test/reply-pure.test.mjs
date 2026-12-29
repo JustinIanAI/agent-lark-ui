@@ -92,3 +92,57 @@ test('buildReplyPayloads honors explicit defaultTitle over env/envFile lookup', 
   const card = JSON.parse(payloads[0].content);
   assert.equal(card.header.title.content, '显式注入');
 });
+
+test('resolveCardHeader emits TITLE_HEADING_MISMATCH and MULTIPLE_H1_HEADINGS accurately without mutating body', () => {
+  // Explicit title mismatching leading H2 -> TITLE_HEADING_MISMATCH only, body untouched
+  const h2Mismatch = resolveCardHeader('## Actual\n\nbody', { title: 'Explicit' });
+  assert.equal(h2Mismatch.title, 'Explicit');
+  assert.equal(h2Mismatch.text, '## Actual\n\nbody');
+  assert.deepEqual(
+    h2Mismatch.warnings.map((w) => w.code),
+    ['TITLE_HEADING_MISMATCH'],
+  );
+
+  // Explicit title mismatching leading H1 -> TITLE_HEADING_MISMATCH + MULTIPLE_H1_HEADINGS, body untouched
+  const h1Mismatch = resolveCardHeader('# Actual\n\nbody', { title: 'Explicit' });
+  assert.equal(h1Mismatch.title, 'Explicit');
+  assert.equal(h1Mismatch.text, '# Actual\n\nbody');
+  assert.deepEqual(
+    h1Mismatch.warnings.map((w) => w.code),
+    ['TITLE_HEADING_MISMATCH', 'MULTIPLE_H1_HEADINGS'],
+  );
+
+  // Promoted H2 with residual H1 in body -> MULTIPLE_H1_HEADINGS
+  const promotedH2ResidualH1 = resolveCardHeader('## Lead\n\nbody\n\n# Residual', {});
+  assert.equal(promotedH2ResidualH1.title, 'Lead');
+  assert.equal(promotedH2ResidualH1.text, 'body\n\n# Residual');
+  assert.deepEqual(
+    promotedH2ResidualH1.warnings.map((w) => w.code),
+    ['MULTIPLE_H1_HEADINGS'],
+  );
+
+  // Fallback title with residual H1 in body -> IMPLICIT_TITLE_FALLBACK + MULTIPLE_H1_HEADINGS
+  const fallbackResidualH1 = resolveCardHeader('Intro prose\n\n# Residual', {});
+  assert.equal(fallbackResidualH1.headerSource, 'fallback');
+  assert.equal(fallbackResidualH1.text, 'Intro prose\n\n# Residual');
+  assert.deepEqual(
+    fallbackResidualH1.warnings.map((w) => w.code),
+    ['IMPLICIT_TITLE_FALLBACK', 'MULTIPLE_H1_HEADINGS'],
+  );
+
+  // Single H1 with --no-header -> zero warnings; two H1s with --no-header -> MULTIPLE_H1_HEADINGS
+  assert.deepEqual(resolveCardHeader('# Solo\n\nbody', { noHeader: true }).warnings, []);
+  assert.deepEqual(
+    resolveCardHeader('# One\n\nbody\n\n# Two', { noHeader: true }).warnings.map((w) => w.code),
+    ['MULTIPLE_H1_HEADINGS'],
+  );
+
+  // Fenced headings (backticks, tildes, and unclosed fence at EOF) -> zero false positives
+  const unclosedFence = resolveCardHeader('# Title\n\n```\n# Inside unclosed fence', {});
+  assert.equal(unclosedFence.title, 'Title');
+  assert.deepEqual(unclosedFence.warnings, []);
+
+  // Heading-only input (promoted or matching explicit title) -> zero false positives
+  assert.deepEqual(resolveCardHeader('# Only Heading', {}).warnings, []);
+  assert.deepEqual(resolveCardHeader('# Only Heading', { title: 'Only Heading' }).warnings, []);
+});

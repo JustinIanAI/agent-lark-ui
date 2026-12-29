@@ -50,6 +50,71 @@ const IMPLICIT_TITLE_FALLBACK_WARNING = {
     'Pass --title "<title>" --template <color> (or start the Markdown with a #/## heading) to control the card header explicitly.',
 };
 
+function buildTitleHeadingMismatchWarning(explicitTitle, headingTitle) {
+  return {
+    code: 'TITLE_HEADING_MISMATCH',
+    message: `Explicit --title "${explicitTitle}" does not match leading Markdown heading "${headingTitle}"; kept the body heading untouched.`,
+    suggestion:
+      'Align --title with the leading heading, omit --title to promote the heading, or use a lower-level heading (##/###) in the body.',
+  };
+}
+
+function buildMultipleH1HeadingsWarning({ sourceH1Count, hasHeader }) {
+  const message =
+    sourceH1Count >= 2
+      ? `Markdown contains ${sourceH1Count} top-level (#) headings outside fenced code blocks; kept body headings untouched.`
+      : 'Card 2.0 reply has a card header while a top-level (#) heading remains in the body; kept the body heading untouched.';
+  return {
+    code: 'MULTIPLE_H1_HEADINGS',
+    message,
+    suggestion: hasHeader
+      ? 'Use a single leading # heading (or --title) for the card header and demote body section headings to ## or ###.'
+      : 'Keep at most one top-level # heading and use ## or ### for subsections.',
+  };
+}
+
+/**
+ * Scan outside-fence ATX headings (levels 1-3) in `markdown`, ignoring lines
+ * inside CommonMark fenced code blocks (` ``` ` or `~~~`).
+ *
+ * @param {string} markdown
+ * @returns {Array<{ level: number, text: string, lineIndex: number }>}
+ */
+function scanOutsideFenceAtxHeadings(markdown) {
+  const source = String(markdown ?? '').replace(/\r\n?/g, '\n');
+  const lines = source.split('\n');
+  const headings = [];
+  let fence = null;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (fence) {
+      if (isClosingFence(line, fence)) fence = null;
+      continue;
+    }
+    const opened = matchOpeningFence(line);
+    if (opened) {
+      fence = opened;
+      continue;
+    }
+    const match = ATX_HEADING_RE.exec(line);
+    if (!match) continue;
+    const text = stripInlineMarkdown(match[3]).trim();
+    if (text === '') continue;
+    headings.push({ level: match[2].length, text, lineIndex: i });
+  }
+
+  return headings;
+}
+
+function countOutsideFenceH1(markdown) {
+  let count = 0;
+  for (const heading of scanOutsideFenceAtxHeadings(markdown)) {
+    if (heading.level === 1) count += 1;
+  }
+  return count;
+}
+
 function isHighSurrogate(code) {
   return code >= 0xd800 && code <= 0xdbff;
 }
@@ -580,6 +645,16 @@ export function resolveCardHeader(
     throw new UsageError('--no-header cannot be combined with --title, --template, or --intent.');
   }
 
+  const sourceText = String(markdown ?? '');
+  const sourceH1Count = countOutsideFenceH1(sourceText);
+
+  let finalText = sourceText;
+  /** @type {string | undefined} */
+  let resolvedTitle;
+  /** @type {'explicit' | 'promoted' | 'fallback' | 'none'} */
+  let headerSource = 'none';
+  let retainedHeadingOnly = false;
+
   if (title !== undefined) {
     let normalized;
     try {
@@ -588,56 +663,66 @@ export function resolveCardHeader(
       throw new UsageError(error.message.replace(/^title\b/, '--title'));
     }
     const explicitTitle = normalized === undefined ? undefined : normalized;
-    if (explicitTitle === undefined) {
-      return { text: String(markdown ?? ''), title: undefined, headerSource: 'none', warnings };
-    }
-    const extracted = extractLeadingCardHeading(String(markdown ?? ''));
-    if (extracted && normalizePlainText(extracted.title) === normalizePlainText(explicitTitle)) {
-      if (extracted.body.trim() !== '') {
-        return { text: extracted.body, title: explicitTitle, headerSource: 'explicit', warnings };
+    if (explicitTitle !== undefined) {
+      resolvedTitle = explicitTitle;
+      headerSource = 'explicit';
+      const extracted = extractLeadingCardHeading(sourceText);
+      if (extracted) {
+        if (normalizePlainText(extracted.title) === normalizePlainText(explicitTitle)) {
+          if (extracted.body.trim() !== '') {
+            finalText = extracted.body;
+          } else {
+            retainedHeadingOnly = true;
+          }
+        } else {
+          warnings.push(buildTitleHeadingMismatchWarning(explicitTitle, extracted.title));
+        }
       }
     }
-    return { text: String(markdown ?? ''), title: explicitTitle, headerSource: 'explicit', warnings };
-  }
-
-  if (noHeader === true) {
-    return { text: String(markdown ?? ''), title: undefined, headerSource: 'none', warnings };
-  }
-
-  const extracted = extractLeadingCardHeading(String(markdown ?? ''));
-  if (extracted) {
-    let promotedTitle;
-    try {
-      promotedTitle = validateReplyTitle(extracted.title);
-    } catch (error) {
-      throw new UsageError(error.message.replace(/^title\b/, '--title'));
+  } else if (noHeader === true) {
+    headerSource = 'none';
+  } else {
+    const extracted = extractLeadingCardHeading(sourceText);
+    if (extracted) {
+      let promotedTitle;
+      try {
+        promotedTitle = validateReplyTitle(extracted.title);
+      } catch (error) {
+        throw new UsageError(error.message.replace(/^title\b/, '--title'));
+      }
+      if (promotedTitle === undefined) {
+        throw new UsageError(
+          'MISSING_CARD_TITLE: --format card requires a card title. ' +
+            'Pass --title, start the Markdown with a #/##/### heading, or pass --no-header explicitly.',
+        );
+      }
+      resolvedTitle = promotedTitle;
+      headerSource = 'promoted';
+      if (extracted.body.trim() !== '') {
+        finalText = extracted.body;
+      } else {
+        retainedHeadingOnly = true;
+      }
+    } else {
+      if (strict === true) {
+        throw new UsageError(
+          'MISSING_CARD_TITLE: --format card requires a card title. ' +
+            'Pass --title, start the Markdown with a #/##/### heading, or pass --no-header explicitly.',
+        );
+      }
+      resolvedTitle = deriveFallbackCardTitle(sourceText, { defaultTitle });
+      headerSource = 'fallback';
+      warnings.push({ ...IMPLICIT_TITLE_FALLBACK_WARNING });
     }
-    if (promotedTitle === undefined) {
-      throw new UsageError(
-        'MISSING_CARD_TITLE: --format card requires a card title. ' +
-          'Pass --title, start the Markdown with a #/##/### heading, or pass --no-header explicitly.',
-      );
-    }
-    if (extracted.body.trim() !== '') {
-      return { text: extracted.body, title: promotedTitle, headerSource: 'promoted', warnings };
-    }
-    return { text: String(markdown ?? ''), title: promotedTitle, headerSource: 'promoted', warnings };
   }
 
-  if (strict === true) {
-    throw new UsageError(
-      'MISSING_CARD_TITLE: --format card requires a card title. ' +
-        'Pass --title, start the Markdown with a #/##/### heading, or pass --no-header explicitly.',
-    );
+  const hasHeader = resolvedTitle !== undefined;
+  const bodyH1Count = finalText === sourceText ? sourceH1Count : countOutsideFenceH1(finalText);
+  if (sourceH1Count >= 2 || (hasHeader && !retainedHeadingOnly && bodyH1Count >= 1)) {
+    warnings.push(buildMultipleH1HeadingsWarning({ sourceH1Count, hasHeader }));
   }
 
-  const fallbackTitle = deriveFallbackCardTitle(String(markdown ?? ''), { defaultTitle });
-  return {
-    text: String(markdown ?? ''),
-    title: fallbackTitle,
-    headerSource: 'fallback',
-    warnings: [{ ...IMPLICIT_TITLE_FALLBACK_WARNING }],
-  };
+  return { text: finalText, title: resolvedTitle, headerSource, warnings };
 }
 
 /**

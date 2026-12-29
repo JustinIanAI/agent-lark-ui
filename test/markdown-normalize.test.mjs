@@ -5,6 +5,7 @@ import { FEISHU_CARD_V2_PROFILE } from '../src/im-capability.mjs';
 import { isClosingFence, matchOpeningFence } from '../src/internal/markdown-fence.mjs';
 import {
   REPLY_FOLD_MIN_BYTES,
+  REPLY_UNSTRUCTURED_WARN_CHARS,
   foldLongReplyBlocks,
   foldedEntriesToPanelElements,
   hasUnescapedPipe,
@@ -801,4 +802,56 @@ test('fixed-seed randomized property test: table scanning never throws, preserve
       assert.ok(warning.count >= 1 && warning.count <= 100);
     }
   }
+});
+
+// ── PR-5: LONG_UNSTRUCTURED_MARKDOWN readability warning ──
+
+test('PR-5: warns LONG_UNSTRUCTURED_MARKDOWN without mutating text for prose > REPLY_UNSTRUCTURED_WARN_CHARS', () => {
+  assert.equal(REPLY_UNSTRUCTURED_WARN_CHARS, 1800);
+  const wall = 'a'.repeat(REPLY_UNSTRUCTURED_WARN_CHARS + 1);
+  const result = normalizeMarkdownForCard(wall, { profile: FEISHU_CARD_V2_PROFILE });
+  assert.equal(result.text, wall, 'warn-only pass must leave text byte-for-byte unchanged');
+  const warning = result.warnings.find((w) => w.code === 'LONG_UNSTRUCTURED_MARKDOWN');
+  assert.ok(warning, 'expected LONG_UNSTRUCTURED_MARKDOWN warning');
+  assert.match(warning.message, /1801/);
+  assert.equal(warning.count, 1);
+
+  // At exact threshold (1800 chars): zero warning.
+  const exact = 'a'.repeat(REPLY_UNSTRUCTURED_WARN_CHARS);
+  const exactRes = normalizeMarkdownForCard(exact, { profile: FEISHU_CARD_V2_PROFILE });
+  assert.equal(
+    exactRes.warnings.some((w) => w.code === 'LONG_UNSTRUCTURED_MARKDOWN'),
+    false,
+  );
+});
+
+test('PR-5: structured blocks, blank lines, code fences, and folded placeholders do not trigger LONG_UNSTRUCTURED_MARKDOWN', () => {
+  const paragraph = 'x'.repeat(1200);
+  const structured = [
+    paragraph,
+    '',
+    '## Section',
+    paragraph,
+    '- item ' + 'y'.repeat(1200),
+    '> quote ' + 'z'.repeat(1200),
+    '| a | b |',
+    '| --- | --- |',
+    '| ' + 'm'.repeat(1200) + ' | n |',
+    '```txt',
+    'c'.repeat(2100),
+    '```',
+  ].join('\n');
+  const result = normalizeMarkdownForCard(structured, { profile: FEISHU_CARD_V2_PROFILE });
+  assert.equal(
+    result.warnings.some((w) => w.code === 'LONG_UNSTRUCTURED_MARKDOWN'),
+    false,
+    `unexpected warning: ${JSON.stringify(result.warnings)}`,
+  );
+  // Folded placeholder alone must never warn as unstructured prose.
+  const foldedOnly = '<!-- folded: 2500 chars -->';
+  const foldedRes = normalizeMarkdownForCard(foldedOnly, { profile: FEISHU_CARD_V2_PROFILE });
+  assert.equal(
+    foldedRes.warnings.some((w) => w.code === 'LONG_UNSTRUCTURED_MARKDOWN'),
+    false,
+  );
 });

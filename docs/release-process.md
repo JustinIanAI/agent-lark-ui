@@ -270,6 +270,34 @@ complete these one-time settings outside the git repository:
    owner-verified checkpoint results) so `main` does not retain `PENDING`
    release sign-off placeholders.
 
+## Release branch and automatic backport workflow (default from v1.3.0)
+
+Starting with `v1.3.0`, release stabilization runs on a dedicated
+`release/vX.Y.Z` branch so `main` never needs to be manually frozen while a
+release is being certified:
+
+1. **Cut the release branch** from the chosen `main` commit:
+   ```sh
+   git fetch origin main
+   git checkout -b release/v1.3.0 origin/main
+   git push -u origin release/v1.3.0
+   ```
+   - `main` continues accepting normal feature PRs and automation.
+   - `release/v1.3.0` accepts only fixes required for `v1.3.0`.
+   - `.github/workflows/ci.yml` runs the full CI matrix on `release/**` PRs and pushes.
+2. **Automatic backport to `main`**:
+   - Every PR merged into `release/**` triggers `.github/workflows/backport.yml`.
+   - It cherry-picks the merge commit (`git cherry-pick -x`) onto `main`, opens
+     a `backport/release-vX.Y.Z-pr-<N>` PR against `main`, and comments the link
+     on the original PR.
+   - If a conflict occurs, the workflow fails visibly and posts exact local
+     resolution commands on the original PR so no fix is silently dropped.
+   - Add the `no-backport` label only when a commit is strictly release-branch-specific.
+3. **Tag and publish from the release branch**:
+   - Create and push the annotated `vX.Y.Z` tag on the final verified commit of
+     `release/vX.Y.Z`; `.github/workflows/release.yml` runs unchanged with Node 24
+     OIDC trusted publishing and `npm-release` approval.
+
 ## Rollback and deprecation protocol
 
 - Never reuse version `1.2.0` for different bytes. If a defect is found after

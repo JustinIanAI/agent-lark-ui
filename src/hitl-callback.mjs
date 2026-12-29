@@ -396,8 +396,35 @@ export function createCardActionHandler({
 
   const targetLabel = (typeof config?.targetLabel === 'string' && config.targetLabel.trim()) || 'Agent';
 
+  const TERMINAL_RECORD_STATUSES = new Set(['resolved', 'expired', 'invalidated', 'cancelled', 'applied', 'failed']);
+
   const deliverInBackground = async ({ request, option, payload, messageId, chatId, resolution, leaseId }) => {
     let committed;
+    /** @type {string | null} */
+    let webhookDeliveredAt = null;
+    const enqueuePostDeliveryReconciliation = () => {
+      if (outboxStore && typeof outboxStore.enqueueUnique === 'function') {
+        try {
+          outboxStore.enqueueUnique(
+            'webhook',
+            {
+              request_id: payload?.request_id ?? request.request_id,
+              execution_id: null,
+              payload,
+            },
+            {
+              replacePending: true,
+              webhookDeliveredAt,
+            },
+          );
+        } catch (enqueueError) {
+          logger?.warn?.('Failed to enqueue post-delivery webhook reconciliation into outbox', {
+            request_id: request.request_id,
+            error: sanitizeCallbackError(enqueueError),
+          });
+        }
+      }
+    };
     if (effectiveLocalHitl) {
       try {
         committed = hitlStore.commitResolved(request.request_id, resolution, {
@@ -511,6 +538,9 @@ export function createCardActionHandler({
         }
         return;
       }
+      const rawDeliveredAt = now();
+      webhookDeliveredAt =
+        typeof rawDeliveredAt === 'string' && rawDeliveredAt.trim() !== '' ? rawDeliveredAt : new Date().toISOString();
       try {
         committed = hitlStore.commitResolved(request.request_id, resolution, {
           lease_id: leaseId,
@@ -521,6 +551,20 @@ export function createCardActionHandler({
           choice_id: option.id,
           error: sanitizeCallbackError(error),
         });
+        if (typeof hitlStore.rollbackPending === 'function') {
+          try {
+            hitlStore.rollbackPending(request.request_id, {
+              reason: 'commit resolved failed after webhook delivery',
+              lease_id: leaseId,
+            });
+          } catch (rollbackError) {
+            logger?.warn?.('Failed to roll back webhook processing lease after commit error', {
+              request_id: request.request_id,
+              error: sanitizeCallbackError(rollbackError),
+            });
+          }
+        }
+        enqueuePostDeliveryReconciliation();
         await safePatch(
           messageId,
           renderResolvedDecisionCard(request, resolution, cardRenderOptions),
@@ -615,6 +659,8 @@ export function createCardActionHandler({
           record.request?.request_id ?? request.request_id,
           'failed',
         );
+      } else if (!effectiveLocalHitl && webhookDeliveredAt && !TERMINAL_RECORD_STATUSES.has(record?.status)) {
+        enqueuePostDeliveryReconciliation();
       }
       return;
     }

@@ -8,6 +8,7 @@
 
 import { OFFICIAL_CARD_HEADER_COLORS, headerTemplateForIntent } from '../im-capability.mjs';
 import { UsageError } from '../internal/errors.mjs';
+import { isClosingFence, matchOpeningFence } from '../internal/markdown-fence.mjs';
 import { hasUnescapedPipe, isHorizontalRule, parseDelimiterRow, splitTableRow } from '../markdown-normalize.mjs';
 
 /**
@@ -267,30 +268,7 @@ export function extractLeadingCardHeading(markdown) {
   return { title, body: bodyLines.join('\n') };
 }
 
-/**
- * @param {string} line
- * @returns {{ char: string, length: number } | null}
- */
-export function matchOpeningFence(line) {
-  const match = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
-  if (!match) return null;
-  const fence = match[2];
-  const info = match[3];
-  if (fence[0] === '`' && info.includes('`')) return null;
-  return { char: fence[0], length: fence.length };
-}
-
-/**
- * @param {string} line
- * @param {{ char: string, length: number }} fence
- * @returns {boolean}
- */
-export function isClosingFence(line, fence) {
-  const match = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
-  if (!match) return false;
-  const candidate = match[1];
-  return candidate[0] === fence.char && candidate.length >= fence.length;
-}
+export { isClosingFence, matchOpeningFence };
 
 function sanitizeTableDisplayName(value, index) {
   const sanitized = value.replace(CELL_CONTROL_RE, ' ').trim();

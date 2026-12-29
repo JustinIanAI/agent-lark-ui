@@ -1518,3 +1518,160 @@ test('createOutboxDeliverer card_patch enforces compacted, message_id, terminal 
   assert.ok(infoLogs.some((l) => l.fields?.reason === 'decision_processing_lease_active'));
   assert.ok(infoLogs.some((l) => l.fields?.reason === 'revision_superseded'));
 });
+
+test('createOutboxDeliverer supports non-Feishu validateApproverId/channel, isolates post-commit render failures, and enqueues non-Feishu card_patch retries', async (t) => {
+  const { HitlRequestStore } = await import('../src/hitl-store.mjs');
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  const hitlStore = new HitlRequestStore({
+    filePath: path.join(dir, 'hitl.json'),
+    now: () => NOW_ISO,
+  });
+
+  const slackValidator = (id) => typeof id === 'string' && /^U[A-Z0-9]{8,12}$/.test(id);
+  const slackChannel = { validateApproverId: slackValidator };
+
+  const registerNonFeishuDecision = (requestId, messageId) => {
+    hitlStore.register(
+      {
+        request_id: requestId,
+        source_bot: 'assistant',
+        kind: 'approval',
+        title: `Deploy ${requestId}`,
+        summary: 'Confirm non-Feishu deployment',
+        allowed_approvers: ['U01234567'],
+        options: [
+          { id: 'approve', label: 'Approve' },
+          { id: 'reject', label: 'Reject' },
+        ],
+      },
+      { message_id: messageId, chat_id: 'C01234567', created_at: NOW_ISO },
+      { validateApproverId: slackValidator },
+    );
+  };
+
+  const makeWebhookEntry = (requestId) => ({
+    kind: 'webhook',
+    identity: { request_id: requestId },
+    payload: {
+      event_type: 'card.action.trigger',
+      protocol: 'agent_hitl_v1',
+      request_id: requestId,
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      input_text: '',
+      operator_id: 'U01234567',
+      event_id: `evt_${requestId}`,
+      triggered_at: NOW_ISO,
+    },
+  });
+
+  // 1. Explicit validateApproverId reconciles and locks card for non-Feishu allowed_approvers.
+  registerNonFeishuDecision('req_slack_explicit', 'slack-ts-1700000001.000100');
+  const explicitPatches = [];
+  const deliverExplicit = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => ({ ok: true, status: 200, text: async () => '{}' }),
+    hitlStore,
+    validateApproverId: slackValidator,
+    patchCard: async ({ messageId, card }) => {
+      explicitPatches.push({ messageId, card });
+    },
+  });
+  const explicitRes = await deliverExplicit(makeWebhookEntry('req_slack_explicit'));
+  assert.equal(explicitRes.ok, true);
+  assert.equal(hitlStore.get('req_slack_explicit').status, 'resolved');
+  assert.equal(explicitPatches.length, 1);
+  assert.equal(explicitPatches[0].messageId, 'slack-ts-1700000001.000100');
+
+  // 2. channel.validateApproverId reconciles and locks card when validateApproverId is omitted.
+  registerNonFeishuDecision('req_slack_channel', 'slack-ts-1700000002.000200');
+  const channelPatches = [];
+  const deliverChannel = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => ({ ok: true, status: 200, text: async () => '{}' }),
+    hitlStore,
+    channel: slackChannel,
+    patchCard: async ({ messageId, card }) => {
+      channelPatches.push({ messageId, card });
+    },
+  });
+  const channelRes = await deliverChannel(makeWebhookEntry('req_slack_channel'));
+  assert.equal(channelRes.ok, true);
+  assert.equal(hitlStore.get('req_slack_channel').status, 'resolved');
+  assert.equal(channelPatches.length, 1);
+  assert.equal(channelPatches[0].messageId, 'slack-ts-1700000002.000200');
+
+  // 3. Render error after commitResolved (e.g. missing custom validator on non-Feishu approver)
+  // still returns { ok: true }, logs a warning, keeps status resolved, and does NOT enqueue card_patch.
+  registerNonFeishuDecision('req_slack_render_err', 'slack-ts-1700000003.000300');
+  const renderErrOutbox = createOutboxStore({
+    filePath: path.join(dir, 'outbox-render-err.json'),
+    now: () => NOW_ISO,
+  });
+  const renderWarnings = [];
+  let renderPatchCalled = 0;
+  const deliverDefault = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => ({ ok: true, status: 200, text: async () => '{}' }),
+    hitlStore,
+    outboxStore: renderErrOutbox,
+    patchCard: async () => {
+      renderPatchCalled += 1;
+    },
+    logger: {
+      info: () => {},
+      warn: (msg, fields) => renderWarnings.push({ msg, fields }),
+    },
+  });
+  const renderErrRes = await deliverDefault(makeWebhookEntry('req_slack_render_err'));
+  assert.deepEqual(renderErrRes, { ok: true });
+  assert.equal(hitlStore.get('req_slack_render_err').status, 'resolved');
+  assert.equal(renderPatchCalled, 0);
+  assert.equal(renderErrOutbox.list().filter((e) => e.kind === 'card_patch').length, 0);
+  assert.ok(
+    renderWarnings.some((w) => w.msg.includes('failed to lock card')),
+    'expected warning log when renderResolvedDecisionCard throws after commitResolved',
+  );
+
+  // 4. patchCard failure on a non-Feishu message_id cleanly enqueues a card_patch retry and succeeds on drain.
+  registerNonFeishuDecision('req_slack_patch_retry', 'slack-ts-1700000004.000400');
+  const retryOutbox = createOutboxStore({
+    filePath: path.join(dir, 'outbox-slack-retry.json'),
+    now: () => NOW_ISO,
+  });
+  retryOutbox.enqueueUnique('webhook', {
+    request_id: 'req_slack_patch_retry',
+    execution_id: null,
+    payload: makeWebhookEntry('req_slack_patch_retry').payload,
+  });
+  let retryPatchAttempts = 0;
+  const retryPatched = [];
+  const deliverRetry = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => ({ ok: true, status: 200, text: async () => '{}' }),
+    hitlStore,
+    outboxStore: retryOutbox,
+    channel: slackChannel,
+    patchCard: async ({ messageId, card }) => {
+      retryPatchAttempts += 1;
+      if (retryPatchAttempts === 1) {
+        throw new Error('Slack API 503');
+      }
+      retryPatched.push({ messageId, card });
+    },
+  });
+  const worker = createOutboxWorker({ store: retryOutbox, deliver: deliverRetry, now: () => NOW_ISO });
+  const summary = await worker.drainAll();
+  assert.equal(summary.claimed, 2);
+  assert.equal(summary.delivered, 2);
+  assert.equal(summary.failed, 0);
+  assert.equal(hitlStore.get('req_slack_patch_retry').status, 'resolved');
+  assert.equal(retryPatchAttempts, 2);
+  assert.equal(retryPatched.length, 1);
+  assert.equal(retryPatched[0].messageId, 'slack-ts-1700000004.000400');
+  const cardPatchEntries = retryOutbox.list().filter((e) => e.kind === 'card_patch');
+  assert.equal(cardPatchEntries.length, 1);
+  assert.equal(cardPatchEntries[0].identity.message_id, 'slack-ts-1700000004.000400');
+  assert.equal(cardPatchEntries[0].state, 'delivered');
+});

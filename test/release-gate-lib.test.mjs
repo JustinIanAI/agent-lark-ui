@@ -1046,8 +1046,8 @@ test('release-docs fails closed on sanitization, changelog, pending-marker and p
   assert.equal(base.status, 'PASS', JSON.stringify(base.failures));
 
   const provenanceTokens =
-    VERSION === '1.2.0'
-      ? ['9643178ef3a34f880dfdd9a3c751623f4c6c2014']
+    VERSION === '1.2.1'
+      ? ['c67a08b6e9cc189ca59823ae187988b18202a250']
       : [
           '478f21394078b4e7cf856a59b7ea1777e9f811ef',
           'ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead',
@@ -1171,8 +1171,8 @@ test('release-docs fails closed on sanitization, changelog, pending-marker and p
   }
 });
 
-test('release-docs validates synthetic 1.2.0 without Wave 3.6 tokens and enforces strict --final matrix checks', async () => {
-  const futureVersion = '1.2.0';
+test('release-docs validates synthetic 1.3.0 without Wave 3.6 tokens and enforces strict --final matrix checks', async () => {
+  const futureVersion = '1.3.0';
   const fixtureRoot = tempDir('release-docs-v120');
   fs.cpSync(REPO_ROOT, fixtureRoot, {
     recursive: true,
@@ -1350,7 +1350,7 @@ test('release-docs validates synthetic 1.2.0 without Wave 3.6 tokens and enforce
     );
   }
 
-  // Invalid base commit SHA fails closed for 1.2.0.
+  // Invalid base commit SHA fails closed for 1.3.0.
   fs.writeFileSync(notesPath, makeFutureNotes({ baseCommit: 'not-a-40-char-sha' }));
   const badSha = await runReleaseDocs({ repoRoot: fixtureRoot, final: false });
   assert.equal(badSha.status, 'FAIL');

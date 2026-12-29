@@ -20,9 +20,12 @@ import { isHttpUrl } from './internal/utils.mjs';
 
 export const FOLDED_PLACEHOLDER_RE = /^<!-- folded: (\d+) chars -->$/;
 export const REPLY_FOLD_MIN_BYTES = 2048;
+export const REPLY_UNSTRUCTURED_WARN_CHARS = 1800;
 
 const HEADING_LINE_RE = /^(#{1,6})\s+/;
 const APPENDIX_HEADING_RE = /^#{1,6}\s+(附录|appendix)(?:\b|(?=\s|$))/i;
+const LIST_ITEM_LINE_RE = /^\s*(?:[-*+]|\d+\.)\s+/;
+const BLOCKQUOTE_LINE_RE = /^\s*>/;
 
 const MAX_WARNINGS_PER_CODE = 100;
 
@@ -39,6 +42,8 @@ const WARNING_SUGGESTIONS = Object.freeze({
   EXTERNAL_IMAGE_UNSUPPORTED: 'Use Card 2.0 img_key elements; external image URLs cannot render.',
   GFM_NORMALIZED: 'GFM task-list markers and <br> tags were normalized for Feishu.',
   OVERSIZED_BLOCK_FOLDED: 'Oversized Markdown block folded into a collapsible panel.',
+  LONG_UNSTRUCTURED_MARKDOWN:
+    'Break long prose blocks (>1800 chars) with blank lines, headings (##/###), bullet lists, or tables for readability.',
 });
 
 const DELIMITER_CELL_RE = /^(:?)(-+)(:?)$/;
@@ -558,6 +563,63 @@ function foldOversizedBlocks(text, profile, sink, folded) {
 }
 
 /**
+ * Emit non-blocking `LONG_UNSTRUCTURED_MARKDOWN` warnings for contiguous
+ * outside-fence plain-prose blocks exceeding `warnChars` characters without
+ * structural breaks (blank lines, headings, lists, tables, blockquotes, HRs,
+ * fenced code blocks, or folded placeholders). Never mutates `text`.
+ *
+ * @param {string} text
+ * @param {WarningsSink} sink
+ * @param {{ warnChars?: number }} [options]
+ */
+function warnUnstructuredLongBlocks(text, sink, { warnChars = REPLY_UNSTRUCTURED_WARN_CHARS } = {}) {
+  const limit = Number.isInteger(warnChars) && warnChars > 0 ? warnChars : REPLY_UNSTRUCTURED_WARN_CHARS;
+  const lines = String(text ?? '').split('\n');
+  let fence = null;
+  let prose = [];
+
+  const flush = () => {
+    if (prose.length === 0) return;
+    const block = prose.join('\n');
+    prose = [];
+    if (block.length > limit) {
+      sink.add(
+        'LONG_UNSTRUCTURED_MARKDOWN',
+        `Unstructured prose block is ${block.length} characters (over the ${limit}-character readability threshold); kept content untouched.`,
+      );
+    }
+  };
+
+  for (const line of lines) {
+    if (fence) {
+      if (isClosingFence(line, fence)) fence = null;
+      continue;
+    }
+    const opened = matchOpeningFence(line);
+    if (opened) {
+      flush();
+      fence = opened;
+      continue;
+    }
+    const trimmed = line.trim();
+    if (
+      trimmed === '' ||
+      FOLDED_PLACEHOLDER_RE.test(trimmed) ||
+      isHorizontalRule(trimmed) ||
+      HEADING_LINE_RE.test(trimmed) ||
+      LIST_ITEM_LINE_RE.test(line) ||
+      BLOCKQUOTE_LINE_RE.test(line) ||
+      hasUnescapedPipe(line)
+    ) {
+      flush();
+      continue;
+    }
+    prose.push(line);
+  }
+  flush();
+}
+
+/**
  * Thin, non-blocking UX-005 normalization pass.
  *
  * @param {unknown} markdown source Markdown
@@ -585,6 +647,7 @@ export function normalizeMarkdownForCard(
       folded,
     }).text;
     text = foldOversizedBlocks(text, activeProfile, sink, folded);
+    warnUnstructuredLongBlocks(text, sink);
     if (text === '') return { text, warnings: sink.sink, folded };
     return { text, warnings: sink.sink, folded };
   } catch {

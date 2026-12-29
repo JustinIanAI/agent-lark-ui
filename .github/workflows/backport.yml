@@ -1,0 +1,81 @@
+name: Backport Release Fix
+
+on:
+  pull_request:
+    types: [closed]
+    branches:
+      - 'release/**'
+
+permissions: {}
+
+jobs:
+  backport-to-main:
+    name: Backport merged release PR to main
+    if: github.event.pull_request.merged == true && !contains(github.event.pull_request.labels.*.name, 'no-backport')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Cherry-pick merge commit onto main and open backport PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          set -euo pipefail
+          SAFE_BASE="${BASE_REF//\//-}"
+          BP_BRANCH="backport/${SAFE_BASE}-pr-${PR_NUMBER}"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git fetch origin main "${MERGE_SHA}"
+          git checkout -B "${BP_BRANCH}" origin/main
+
+          if git cherry-pick -x "${MERGE_SHA}"; then
+            git push --force-with-lease origin "${BP_BRANCH}"
+
+            BODY=$(cat <<EOF
+          Automated backport of #${PR_NUMBER} (merged into \`${BASE_REF}\` as \`${MERGE_SHA}\`).
+
+          - Original PR: #${PR_NUMBER}
+          - Release branch: \`${BASE_REF}\`
+          - Cherry-picked commit: \`${MERGE_SHA}\`
+
+          > Note: Backport PRs opened with \`GITHUB_TOKEN\` may require closing & reopening (or pushing an empty commit) to trigger required CI checks.
+          EOF
+            )
+
+            BP_URL="$(gh pr create \
+              --base main \
+              --head "${BP_BRANCH}" \
+              --title "backport(${BASE_REF}): ${PR_TITLE} (#${PR_NUMBER})" \
+              --body "${BODY}")"
+
+            gh pr comment "${PR_NUMBER}" --body "Backport PR to \`main\` created automatically: ${BP_URL}"
+          else
+            git cherry-pick --abort || true
+            gh pr comment "${PR_NUMBER}" --body "Automatic backport of \`${MERGE_SHA}\` from \`${BASE_REF}\` to \`main\` hit a merge conflict.
+
+          Please resolve locally:
+          \`\`\`bash
+          git fetch origin main ${MERGE_SHA}
+          git checkout -b ${BP_BRANCH} origin/main
+          git cherry-pick -x ${MERGE_SHA}
+          # resolve conflicts, then:
+          git cherry-pick --continue
+          git push -u origin ${BP_BRANCH}
+          gh pr create --base main --head ${BP_BRANCH} --title "backport(${BASE_REF}): ${PR_TITLE} (#${PR_NUMBER})"
+          \`\`\`"
+            exit 1
+          fi

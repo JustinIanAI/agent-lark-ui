@@ -7,13 +7,12 @@
  */
 
 import { sanitizeError } from './error-redact.mjs';
+import { isValidOutboundMessageId, MAX_OUTBOUND_MESSAGE_ID_LENGTH } from './internal/identifiers.mjs';
 import { oneLine } from './internal/utils.mjs';
 import { normalizeSecrets, scrubConfiguredSecrets } from './secret-scrub.mjs';
 
-export const MAX_MESSAGE_ID_LENGTH = 256;
+export const MAX_MESSAGE_ID_LENGTH = MAX_OUTBOUND_MESSAGE_ID_LENGTH;
 export const MAX_MESSAGE_LENGTH = 300;
-// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-character sanitization
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
 export const FEISHU_API_ERROR_CODE = 'FEISHU_API_ERROR';
 export const INVALID_MESSAGE_ID_CODE = 'INVALID_MESSAGE_ID';
 export const INVALID_MESSAGE_ID_MESSAGE =
@@ -28,13 +27,7 @@ export const INVALID_MESSAGE_ID_MESSAGE =
  * @returns {boolean}
  */
 export function validateOutboundMessageId(value) {
-  return (
-    typeof value === 'string' &&
-    value.length > 0 &&
-    value.length <= MAX_MESSAGE_ID_LENGTH &&
-    value.trim() !== '' &&
-    !CONTROL_CHAR_RE.test(value)
-  );
+  return isValidOutboundMessageId(value);
 }
 
 /**

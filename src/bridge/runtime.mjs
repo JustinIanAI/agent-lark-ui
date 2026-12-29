@@ -38,6 +38,8 @@ export const DEFAULT_HITL_MAINTAIN_MS = 300_000;
  * @param {string} [params.packageRoot]
  * @param {(p: string) => boolean} [params.existsSync]
  * @param {(p: string, enc?: any) => any} [params.readFileSync]
+ * @param {{ validateApproverId?: ((approverId: string) => boolean) | null } | null} [params.channel]
+ * @param {((approverId: string) => boolean) | null} [params.validateApproverId]
  */
 export async function startBridge({
   config,
@@ -50,6 +52,8 @@ export async function startBridge({
   packageRoot,
   existsSync,
   readFileSync,
+  channel = null,
+  validateApproverId = undefined,
 }) {
   const domain = resolveSdkDomain(sdk, config);
   const localHitl = config.localHitl === true;
@@ -129,6 +133,8 @@ export async function startBridge({
           logger,
           hitlStore,
           outboxStore,
+          ...(channel ? { channel } : {}),
+          ...(validateApproverId !== undefined ? { validateApproverId } : {}),
         }),
         drainIntervalMs: config.outboxDrainMs,
         compactIntervalMs: config.outboxCompactMs,
@@ -189,6 +195,8 @@ export async function startBridge({
     outboxStore,
     auditLog,
     localHitl,
+    ...(channel ? { channel } : {}),
+    ...(validateApproverId !== undefined ? { validateApproverId } : {}),
   });
 
   let tickTimer = null;

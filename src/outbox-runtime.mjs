@@ -239,7 +239,16 @@ export function createOutboxDeliverer({
   webhookTimeoutMs = undefined,
   webhookMaxRetries = undefined,
   feishuApiTimeoutMs = undefined,
+  validateApproverId = undefined,
+  channel = null,
 } = {}) {
+  const resolvedValidateApproverId =
+    typeof validateApproverId === 'function'
+      ? validateApproverId
+      : typeof channel?.validateApproverId === 'function'
+        ? channel.validateApproverId
+        : undefined;
+  const cardRenderOptions = resolvedValidateApproverId ? { validateApproverId: resolvedValidateApproverId } : undefined;
   const resolvedWebhookUrl =
     nonEmptyString(webhookUrl) || nonEmptyString(env?.AGENT_WEBHOOK_URL) || nonEmptyString(config?.webhookUrl);
 
@@ -561,8 +570,9 @@ export function createOutboxDeliverer({
             (typeof hitlStore.get === 'function' ? hitlStore.get(requestId) : null);
           if (resolvedRecord?.message_id && resolvedRecord?.request) {
             const expectedRevision = readExpectedRevision(hitlStore, requestId);
-            const lockedCard = renderResolvedDecisionCard(resolvedRecord.request, resolution);
+            let lockedCard = null;
             try {
+              lockedCard = renderResolvedDecisionCard(resolvedRecord.request, resolution, cardRenderOptions);
               if (typeof patchCard === 'function') {
                 await patchCard({ messageId: resolvedRecord.message_id, card: lockedCard });
               } else {
@@ -583,7 +593,7 @@ export function createOutboxDeliverer({
                 request_id: requestId,
                 error: sanitizeError(patchError, { secrets: delivererSecrets }),
               });
-              if (outboxStore && typeof outboxStore.enqueueUnique === 'function') {
+              if (lockedCard && outboxStore && typeof outboxStore.enqueueUnique === 'function') {
                 try {
                   outboxStore.enqueueUnique('card_patch', {
                     request_id: requestId,

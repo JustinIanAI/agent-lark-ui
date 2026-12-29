@@ -241,6 +241,8 @@ export async function runOutboxAndMetricsMode({ options, storePath, io, stdout, 
     hitlStore,
     outboxStore: store,
     ...(io.fetchImpl !== undefined ? { fetchImpl: io.fetchImpl } : {}),
+    ...(io.channel !== undefined ? { channel: io.channel } : {}),
+    ...(io.validateApproverId !== undefined ? { validateApproverId: io.validateApproverId } : {}),
   });
   const worker = createOutboxWorker({
     store,

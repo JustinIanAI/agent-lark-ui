@@ -43,7 +43,6 @@ const TERMINAL_HITL_REASONS = new Set([
   'not_found',
 ]);
 const TRANSIENT_HITL_CONFLICT_REASONS = new Set(['conflict', 'revision_conflict']);
-const RETRYABLE_HITL_COMMIT_REASONS = new Set(['conflict', 'revision_conflict', 'lease_mismatch', 'not_processing']);
 
 // Monotonic state rank for card_patch replay checks. Higher ranks must never
 // be overwritten by lower-rank delayed patches, and distinct Rank 3 terminal
@@ -456,8 +455,8 @@ export function createOutboxDeliverer({
       };
 
       const idempotencyKey = requestId ? `hitl:${requestId}` : undefined;
+      let webhookDeliveredAt = existingWebhookDeliveredAt;
       try {
-        let webhookDeliveredAt = existingWebhookDeliveredAt;
         if (!webhookDeliveredAt) {
           /** @type {any} */
           const result = await forwardWebhook({
@@ -520,7 +519,12 @@ export function createOutboxDeliverer({
               logger?.warn?.('Outbox webhook acquired a processing lease without a lease_id', {
                 request_id: requestId,
               });
-              return { ok: false, error: 'processing lease missing lease_id' };
+              return {
+                ok: false,
+                deferred: true,
+                webhookDeliveredAt,
+                error: 'processing lease missing lease_id',
+              };
             }
           } catch (reconcileError) {
             logger?.warn?.('Outbox webhook delivered, but store reconciliation failed', {
@@ -528,7 +532,12 @@ export function createOutboxDeliverer({
               error: sanitizeError(reconcileError, { secrets: delivererSecrets }),
             });
             releaseLease('store reconciliation failed after webhook delivery');
-            return { ok: false, error: 'store reconciliation failed after webhook delivery' };
+            return {
+              ok: false,
+              deferred: true,
+              webhookDeliveredAt,
+              error: 'store reconciliation failed after webhook delivery',
+            };
           }
 
           if (attemptedCommit && committed?.ok !== true) {
@@ -548,15 +557,12 @@ export function createOutboxDeliverer({
               reason,
             });
             releaseLease(`decision commit not applied: ${reason}`);
-            if (RETRYABLE_HITL_COMMIT_REASONS.has(reason)) {
-              return {
-                ok: false,
-                deferred: true,
-                webhookDeliveredAt,
-                error: `decision commit not applied (${reason})`,
-              };
-            }
-            return { ok: false, error: `decision commit not applied (${reason})` };
+            return {
+              ok: false,
+              deferred: true,
+              webhookDeliveredAt,
+              error: `decision commit not applied (${reason})`,
+            };
           }
 
           if (!attemptedCommit) {
@@ -624,7 +630,21 @@ export function createOutboxDeliverer({
         const deliveryError = error?.message ?? String(error);
         releaseLease(deliveryError);
         if (signal?.aborted) {
-          return { ok: false, deferred: true, reason: 'aborted', error: deliveryError };
+          return {
+            ok: false,
+            deferred: true,
+            reason: 'aborted',
+            ...(webhookDeliveredAt ? { webhookDeliveredAt } : {}),
+            error: deliveryError,
+          };
+        }
+        if (webhookDeliveredAt) {
+          return {
+            ok: false,
+            deferred: true,
+            webhookDeliveredAt,
+            error: deliveryError,
+          };
         }
         return { ok: false, error: deliveryError };
       }

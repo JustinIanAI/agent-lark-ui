@@ -167,6 +167,9 @@ export function createOutboxWorker({
         }
       } else {
         failureError = result?.error ?? 'delivery failed';
+        if (typeof result?.webhookDeliveredAt === 'string' && result.webhookDeliveredAt.trim() !== '') {
+          deferWebhookDeliveredAt = result.webhookDeliveredAt;
+        }
       }
     } catch (error) {
       failureError = error?.message ?? String(error);
@@ -210,6 +213,7 @@ export function createOutboxWorker({
           maxBackoffMs,
           ...(resolvedDelayMs !== undefined ? { backoffMs: resolvedDelayMs } : {}),
           maxAttempts: maxAttempts === undefined ? undefined : maxAttempts,
+          ...(deferWebhookDeliveredAt !== null ? { webhookDeliveredAt: deferWebhookDeliveredAt } : {}),
         });
         return updated?.state === 'dead_letter' ? 'dead_lettered' : 'deferred';
       } catch (error) {
@@ -229,6 +233,7 @@ export function createOutboxWorker({
         // R2-B1: worker maxAttempts tightens the effective bound —
         // min(entry.max_attempts, workerMaxAttempts).
         maxAttempts: maxAttempts === undefined ? undefined : maxAttempts,
+        ...(deferWebhookDeliveredAt !== null ? { webhookDeliveredAt: deferWebhookDeliveredAt } : {}),
       });
       return updated?.state === 'dead_letter' ? 'dead_lettered' : 'failed';
     } catch (error) {

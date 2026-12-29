@@ -1327,13 +1327,17 @@ export function createOutboxStore({
   /**
    * @param {string} kind
    * @param {any} identity
-   * @param {{ replacePending?: boolean }} [opts]
+   * @param {{ replacePending?: boolean, webhookDeliveredAt?: string | null }} [opts]
    */
   function enqueueUnique(kind, identity, opts = {}) {
     const valid = validateIdentity(kind, identity);
     const tuple = canonicalTuple(kind, valid);
     const outboxId = `o-${sha256Hex(tuple)}`;
     const replacePending = opts?.replacePending === true;
+    const requestedWebhookDeliveredAt =
+      kind === 'webhook' && typeof opts?.webhookDeliveredAt === 'string' && opts.webhookDeliveredAt.trim() !== ''
+        ? opts.webhookDeliveredAt
+        : null;
     // Custom per-entry maxAttempts/maxDefers (from identity or payload) overrides store default.
     const entryMaxAttempts =
       Number.isInteger(identity?.maxAttempts) && identity.maxAttempts >= 1
@@ -1358,12 +1362,13 @@ export function createOutboxStore({
           if (!current.entry || current.corrupt || current.entry.state !== 'pending') {
             return { ...(current.entry ?? existing.entry), outbox_id: outboxId, already_enqueued: true };
           }
+          const nextWebhookDeliveredAt = requestedWebhookDeliveredAt ?? entryWebhookDeliveredAt(current.entry);
           const replacement = buildEnvelope(outboxId, kind, 'pending', {
             attempts: 0,
             maxAttempts: entryMaxAttempts ?? current.entry.max_attempts,
             deferCount: 0,
             maxDefers: entryMaxDefersOpt ?? entryMaxDefers(current.entry),
-            webhookDeliveredAt: null,
+            webhookDeliveredAt: nextWebhookDeliveredAt,
             leaseId: null,
             generation: current.entry.generation,
             nextAttemptAt: isoNow(clock()),
@@ -1403,7 +1408,7 @@ export function createOutboxStore({
       maxAttempts: entryMaxAttempts,
       deferCount: 0,
       maxDefers: entryMaxDefersOpt,
-      webhookDeliveredAt: null,
+      webhookDeliveredAt: requestedWebhookDeliveredAt,
       nextAttemptAt: isoNow(clock()),
       // B5: persist the delivery identity verbatim so enqueued entries
       // carry (request_id, message_id, target_state, card_revision).
@@ -1899,7 +1904,11 @@ export function createOutboxStore({
     const failNowMs = isoMs(opts.now ?? clock(), Date.now());
     const deferCount = entryDeferCount(entry);
     const maxDefersBound = entryMaxDefers(entry);
-    const webhookDeliveredAt = entryWebhookDeliveredAt(entry);
+    const existingWebhookDeliveredAt = entryWebhookDeliveredAt(entry);
+    const webhookDeliveredAt =
+      typeof opts?.webhookDeliveredAt === 'string' && opts.webhookDeliveredAt.trim() !== ''
+        ? opts.webhookDeliveredAt
+        : existingWebhookDeliveredAt;
     if (entry.attempts >= effectiveMaxAttempts) {
       return buildEnvelope(outboxId, entry.kind, 'dead_letter', {
         attempts: entry.attempts,

@@ -19,7 +19,7 @@ heredocs) or resolved from the installed package root.
 
 ## Install, upgrade, and uninstall
 
-Install the published `v1.2.0` release from the npm registry:
+Install the published `v1.2.1` release from the npm registry:
 
 1. **One-off run with `npx`** (no global install):
 
@@ -37,14 +37,14 @@ Install the published `v1.2.0` release from the npm registry:
 3. **Tag-tarball fallback** (pinned GitHub tag archive):
 
    ```sh
-   npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.2.0.tar.gz -- agent-lark-send --help
-   npm install -g https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.2.0.tar.gz
+   npx --yes --package https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.2.1.tar.gz -- agent-lark-send --help
+   npm install -g https://github.com/JustinIanAI/agent-lark-ui/archive/refs/tags/v1.2.1.tar.gz
    ```
 
 4. **Clone** (for contributors and running the test suite):
 
    ```sh
-   git clone --branch v1.2.0 https://github.com/JustinIanAI/agent-lark-ui.git && cd agent-lark-ui && npm install && npm test
+   git clone --branch v1.2.1 https://github.com/JustinIanAI/agent-lark-ui.git && cd agent-lark-ui && npm install && npm test
    ```
 
 On Node.js 26+, `npx` itself runs under Node and can intercept `--env-file`
@@ -371,7 +371,7 @@ equivalent; the bridge also accepts `--version`/`-v` and `--help`/`-h`.
   credentials and that the event subscription uses long connection.
 - `FEISHU_DOMAIN` selects the SDK domain: `feishu` (default, connected log
   `open.feishu.cn`) or `lark` (international, `open.larksuite.com`).
-- **Optional Durable Inbound Delivery** (`v1.2.0`): set
+- **Optional Durable Inbound Delivery** (`v1.2.1`): set
   `AGENT_LARK_INBOUND_INBOX_DIR` to persist inbound events locally as immutable
   revision files before dispatch, coalesce bursts per chat, dispatch with an
   `Idempotency-Key`, and acknowledge with `agent-lark-reply`
@@ -445,7 +445,7 @@ agent-lark-ui inbox ack --message-id om_example_inbound_001 --lease-id lease_exa
   `received` ids and lease-less, mismatched or expired `in_flight` claims stay
   in their buckets, append typed entries to `errors`, and set `ok: false`.
   Exit is `0` only when `ok: true`, otherwise `1` (usage errors exit `2`).
-- **Doorbell + Pull/Ack invariant:** the gateway stays a v1.2.0 Doorbell.
+- **Doorbell + Pull/Ack invariant:** the gateway stays a v1.2.1 Doorbell.
   `Idempotency-Key` and `batch_id` never rotate, and delivery remains
   at-least-once; claim is all-or-nothing in deterministic
   `(received_at, message_id)` order with lease-expiry recovery and no partial
@@ -547,7 +547,7 @@ AGENT_ENV_FILE=/absolute/path/to/agent-lark-ui.env agent-lark-bridge --local-hit
 - `FEISHU_DOMAIN=lark` switches to the international Lark domain
   (`open.larksuite.com`); the default is `feishu` (`open.feishu.cn`).
 
-## Current limitations (v1.2.0)
+## Current limitations (v1.2.1)
 
 - **Inbound delivery still needs a webhook; card clicks do not.** The default
   `agent-lark-bridge` mode resolves card clicks through `AGENT_WEBHOOK_URL`

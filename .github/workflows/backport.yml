@@ -65,7 +65,8 @@ jobs:
             gh pr comment "${PR_NUMBER}" --body "Backport PR to \`main\` created automatically: ${BP_URL}"
           else
             git cherry-pick --abort || true
-            gh pr comment "${PR_NUMBER}" --body "Automatic backport of \`${MERGE_SHA}\` from \`${BASE_REF}\` to \`main\` hit a merge conflict.
+            CONFLICT_BODY=$(cat <<CBEOF
+          Automatic backport of \`${MERGE_SHA}\` from \`${BASE_REF}\` to \`main\` hit a merge conflict.
 
           Please resolve locally:
           \`\`\`bash
@@ -76,6 +77,9 @@ jobs:
           git cherry-pick --continue
           git push -u origin ${BP_BRANCH}
           gh pr create --base main --head ${BP_BRANCH} --title "backport(${BASE_REF}): ${PR_TITLE} (#${PR_NUMBER})"
-          \`\`\`"
+          \`\`\`
+          CBEOF
+            )
+            gh pr comment "${PR_NUMBER}" --body "${CONFLICT_BODY}"
             exit 1
           fi

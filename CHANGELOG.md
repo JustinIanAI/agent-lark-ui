@@ -5,6 +5,20 @@ leads with **Why** the change exists and **What** changed for users.
 
 ## Unreleased
 
+## [1.2.1] - 2026-12-29
+
+**本次发版的主要目的（Why）。** `v1.2.0` 完成了核心路径收敛与 OIDC 自动发布，但在真实回复卡片与 CLI 使用中，围栏代码块（`` ``` `` 与 `~~~`）内部仍会被规范化器误改，畸形管道表格（缺分隔行/列数不匹配/无数据行）、显式标题与首行 heading 不一致、多个顶级 `#` 标题、内联 `--text` 字面量 `\n` 以及超长无结构散文均会静默透传而缺少告警；同时 outbox 仍存在多通道 ID 校验与 webhook 2xx 后 checkpoint 保留的边界问题。`v1.2.1` 以零静默 warnings 与 CommonMark 围栏隔离为主线完成补丁收口，保持全部既有公共 API、`FEISHU_CARD_V2_PROFILE` schema、默认 `ok: true` / exit `0` 与 `--strict` 语义不变，零新增依赖。
+
+### 目的 → 基于该目的修改了什么（What）
+
+- **围栏隔离基础（`#189`，PR-1）**：新增零依赖 `src/internal/markdown-fence.mjs`（`matchOpeningFence`/`isClosingFence`，兼容 CRLF），由 `src/markdown-normalize.mjs` 与 `src/reply/markdown.mjs` 共用并保持同名 re-export；在 `normalizeBacktickedUrls`、`normalizeExternalImages`、`normalizeGfm`、`normalizeTables`、`foldLongReplyBlocks`、`containsFoldedPlaceholder` 中统一按围栏隔离，围栏内原样保留。
+- **表格形状告警（`#196`，PR-2）**：`WarningsSink` 改为按 `(code, reason)` 去重并支持自定义 `suggestion`；`normalizeTables` 接入 `parseDelimiterRow(next, headerCells.length)`、统一单列边界，收紧启发式误报并在围栏外非破坏性上报 `missing_data_rows`、`delimiter_column_mismatch`、`missing_delimiter_row`（不做猜测性自动补全）。
+- **标题契约告警（`#197`，PR-3）**：`resolveCardHeader` 增加围栏外 ATX 扫描，非阻断输出 `TITLE_HEADING_MISMATCH` 与 `MULTIPLE_H1_HEADINGS`（正文原样保留）。
+- **CLI 内联字面量换行告警（`#190`，PR-4）**：`src/reply-cli.mjs` 新增 `detectInlineLiteralEscapedNewline(opts, text)`，仅对内联 `--text` 的奇数反斜杠 `\n`/`\r\n` 输出 `LITERAL_ESCAPED_NEWLINE`（dry-run 与 live 路径均并入 `result.warnings` 并沿用 stderr 输出，不反转义正文），更新 `REPLY_USAGE` 推荐 `--text-file` / stdin `-`。
+- **长无结构 Markdown 可读性告警（`#200`，PR-5）**：导出常量 `REPLY_UNSTRUCTURED_WARN_CHARS = 1800`（不修改 `FEISHU_CARD_V2_PROFILE`），在折叠完成后对围栏外无结构长散文输出 `LONG_UNSTRUCTURED_MARKDOWN`（跳过代码块、折叠占位符、标题、列表、表格、引用与分隔线）。
+- **Outbox 多通道与 checkpoint 修复（`#185`、`#187`）**：在 `src/internal/identifiers.mjs` 抽出跨通道 `isValidOutboundMessageId` 并透传 `validateApproverId`；在 defer/fail/replacePending 路径单调保留 2xx 后的 `webhookDeliveredAt` checkpoint。
+- **文档与发版规范收口（PR-6）**：更新 `docs/protocol.md`（完整新告警码矩阵与覆盖边界）、用户文档版本号至 `1.2.1`，新增 `docs/releases/v1.2.1.md`；首个采用 `release/v1.2.1` 隔离分支 + `backport.yml` 自动回流流程发布的补丁版本。
+
 ## [1.2.0] - 2026-12-28
 
 **本次发版的主要目的（Why）。** `v1.1.0` 完成了 Wave 3.6 入站控制与单步闭环契约，但随着真实场景与规模增长，仓库积累了模块耦合、循环依赖、事件循环同步阻塞、无限增长的归档目录以及多处安全与一致性隐患；同时，在启动跨 IM 通道能力之前，需要先收敛核心运行时路径并确立自动化 CI/OIDC 发布基线。`v1.2.0`（「运行时稳定性与核心路径收敛」）聚合 `v1.1.0` 以来的全部 126 个提交（含收口 PR `#176`–`#183`），在保持公共 API 与 7 个 CLI / 14 个 MCP 工具向后兼容的前提下完成系统级治理。

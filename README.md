@@ -332,7 +332,7 @@ Start here:
 | --- | --- |
 | `agent-lark-ui` | Unified dispatcher with subcommands `init`, `doctor`, `setup`, `send`, `reply`, `bridge`, `mcp`, `inbox` and `help`; `inbox pull` previews or claims local durable inbox groups and `inbox ack` acknowledges message ids idempotently |
 | `agent-lark-send` | Send or preview a `DecisionRequest` as Card 2.0; compile built-in and external templates; manage lifecycle and execution receipts |
-| `agent-lark-reply` | Send or reply with text or Card 2.0 Markdown, with optional working→done reaction transition |
+| `agent-lark-reply` | Send or reply with text or Card 2.0 Markdown (prefer `--text-file <path>` or stdin `--text-file -` for multi-line replies; isolates CommonMark fences and emits non-blocking v1.2.1 format warnings), with optional working→done reaction transition |
 | `agent-lark-bridge` | Resident WebSocket long-connection bridge for `im.message.receive_v1` forwarding and `card.action.trigger` callbacks |
 | `agent-lark-image` | Upload and send an image message or Card 2.0 `img` embed |
 | `agent-lark-table` | Render and send a three-tier adaptive Card 2.0 table |

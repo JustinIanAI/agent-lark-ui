@@ -273,8 +273,22 @@ JSON
 agent-lark-reply --chat-id oc_example_chat_001 --text "hello" --dry-run --json
 ```
 
+For multi-line Markdown replies, prefer `--text-file <path>` or stdin
+(`--text-file -`) over inline `--text` so literal `\n` sequences are not sent
+verbatim:
+
+```sh
+printf '# Summary\n\n- item 1\n- item 2\n' | agent-lark-reply --chat-id oc_example_chat_001 --text-file - --format card --dry-run --json
+```
+
 Each exits 0 and prints JSON with `"ok": true`; the table command also
-reports `"mode": "native_table"`.
+reports `"mode": "native_table"`. In `v1.2.1`, Card 2.0 reply normalization
+isolates CommonMark fenced code blocks (` ``` ` / `~~~`, including unclosed
+fences at EOF) verbatim and emits non-blocking, non-mutating warnings
+(`MALFORMED_TABLE`, `TITLE_HEADING_MISMATCH`, `MULTIPLE_H1_HEADINGS`,
+`LITERAL_ESCAPED_NEWLINE`, `LONG_UNSTRUCTURED_MARKDOWN` over 1800 prose chars)
+to `stderr` and `result.warnings[]` without failing delivery (`ok: true`, exit
+`0`).
 
 Card rendering defaults are shared by every emitter (CLI, MCP, bridge and
 templates): Card 2.0 config is `{ width_mode: "fill", update_multi: true }`

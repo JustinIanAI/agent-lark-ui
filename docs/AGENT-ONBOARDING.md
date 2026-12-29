@@ -152,7 +152,11 @@ Follow these steps in order:
    fences), `scale_type: "fit_horizontal"` images, semantic
    `intent` headers, `recommended` first-wins primary, `button_label`
    attenuation over 28 visual units in `row_split`, and unified L4 pipeline
-   warnings. Live sends read back the persisted store and fail closed with
+   warnings (for multi-line `agent-lark-reply` Markdown, prefer
+   `--text-file <path>` or stdin `--text-file -`; v1.2.1 isolates fenced code
+   blocks and surfaces non-blocking `MALFORMED_TABLE`,
+   `TITLE_HEADING_MISMATCH`, `MULTIPLE_H1_HEADINGS`,
+   `LITERAL_ESCAPED_NEWLINE`, and `LONG_UNSTRUCTURED_MARKDOWN` warnings). Live sends read back the persisted store and fail closed with
    `STORE_PERSIST_FAILED` / `STORE_READBACK_FAILED` orphan-card locking. Set
    `FEISHU_DOMAIN=lark` for the international Lark domain; the default `feishu`
    uses `open.feishu.cn`. When the inbox is enabled, subscribe the bot to
@@ -229,7 +233,7 @@ console page is confirmed; keep the manual steps and residual checklist.
 
 Report back:
 
-- the installed version (`1.1.0`) and install mode;
+- the installed version (`1.2.1`) and install mode;
 - the env file path (not its contents) and that it is `chmod 600`;
 - the dry-run JSON result;
 - the live command preview with values redacted, and the actual result only

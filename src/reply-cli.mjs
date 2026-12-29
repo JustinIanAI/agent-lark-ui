@@ -35,8 +35,11 @@ Target (exactly one, optional with --dry-run):
   --chat-id <oc_...>      Send to a chat via im.message.create
 
 Content (exactly one):
-  --text <string>         Inline reply text
+  --text <string>         Short single-line inline reply text (sent verbatim;
+                          for multi-line messages prefer --text-file <path> or
+                          stdin "-" to avoid literal "\\n" escapes)
   --text-file <path|->    Read reply text from a file, or "-" for stdin
+                          (preferred for multi-line / Markdown replies)
 
 Options:
   --format <text|card>    text (default) or a Card 2.0 interactive card (Markdown
@@ -77,10 +80,11 @@ Options:
   -h, --help              Show this help
 
 Examples:
+  # Prefer --text-file or stdin ("-") for multi-line messages:
   node bin/agent-lark-reply.mjs --message-id om_xxx --text-file /tmp/reply.md --format card --json
   node bin/agent-lark-reply.mjs --chat-id oc_example --format card \\
     --text-file examples/reply-card2-markdown.md --dry-run --json
-  printf 'hello' | node bin/agent-lark-reply.mjs --chat-id oc_xxx --text-file -`;
+  printf '# Summary\\n\\n- item 1\\n- item 2\\n' | node bin/agent-lark-reply.mjs --chat-id oc_xxx --text-file - --format card`;
 
 const REPLY_DEFAULT_CHAT_SKIP_FLAGS = new Set(['--help', '-h', '--dry-run', '--ack-message-id']);
 
@@ -295,6 +299,44 @@ export async function resolveReplyText(opts, { stdin = process.stdin, readFile =
   return String(text);
 }
 
+const LITERAL_ESCAPED_NEWLINE_WARNING = Object.freeze({
+  code: 'LITERAL_ESCAPED_NEWLINE',
+  message: 'Inline --text contains literal "\\n" escape sequence(s), which are sent verbatim without unescaping.',
+  suggestion:
+    'For multi-line replies, pass --text-file <path> or pipe via stdin (--text-file -) instead of inline --text.',
+});
+
+/**
+ * Detect literal escaped newline sequences (`\n` / `\r\n`) passed via inline
+ * `--text` without mutating or unescaping `text`.
+ *
+ * Only triggers when `opts.text !== undefined` (never for `--text-file` or
+ * stdin `-`). Excludes escaped backslashes where an even number of
+ * backslashes precedes `n` (e.g. `\\n`, `\\r\\n`).
+ *
+ * @param {{ text?: string }} opts
+ * @param {string} text
+ * @returns {{ code: string, message: string, suggestion: string } | null}
+ */
+export function detectInlineLiteralEscapedNewline(opts, text) {
+  if (!opts || opts.text === undefined || typeof text !== 'string' || !text.includes('\\')) {
+    return null;
+  }
+  let backslashes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '\\') {
+      backslashes += 1;
+      continue;
+    }
+    if (ch === 'n' && backslashes % 2 === 1) {
+      return { ...LITERAL_ESCAPED_NEWLINE_WARNING };
+    }
+    backslashes = 0;
+  }
+  return null;
+}
+
 /**
  * CLI entry point. Returns the process exit code.
  *
@@ -352,6 +394,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         stdin: io.stdin ?? process.stdin,
         readFile: io.readFile,
       });
+      const inlineNewlineWarning = detectInlineLiteralEscapedNewline(opts, text);
       const payloads = buildReplyPayloads({
         text,
         format: opts.format,
@@ -370,13 +413,17 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         : opts.chatId
           ? { type: 'chat', id: opts.chatId }
           : null;
+      const warnings = [
+        ...(Array.isArray(payloads.warnings) ? payloads.warnings : []),
+        ...(inlineNewlineWarning ? [inlineNewlineWarning] : []),
+      ];
       const result = {
         ok: true,
         dry_run: true,
         target,
         format: opts.format,
         chunks: payloads.length,
-        warnings: payloads.warnings ?? [],
+        warnings,
       };
       if (opts.format === 'card') result.card_schema = '2.0';
       result.payloads = payloads;
@@ -404,6 +451,7 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       stdin: io.stdin ?? process.stdin,
       readFile: io.readFile,
     });
+    const inlineNewlineWarning = detectInlineLiteralEscapedNewline(opts, text);
 
     const client = await resolveClient();
     const target = opts.messageId ? { type: 'message', id: opts.messageId } : { type: 'chat', id: opts.chatId };
@@ -425,6 +473,9 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       logger,
       secrets: [config.appSecret],
     });
+    if (inlineNewlineWarning) {
+      result.warnings = [...(Array.isArray(result.warnings) ? result.warnings : []), inlineNewlineWarning];
+    }
     for (const warning of result.warnings ?? []) {
       stderrWrite(`[warn] ${warning.code}: ${warning.message}`);
     }

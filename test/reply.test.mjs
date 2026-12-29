@@ -8,7 +8,14 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { MAX_MESSAGE_CHARS, ReplyError, buildCardContent, chunkText, deliverReply } from '../src/reply.mjs';
-import { UsageError, main, parseReplyArgs, resolveReplyText } from '../src/reply-cli.mjs';
+import {
+  REPLY_USAGE,
+  UsageError,
+  detectInlineLiteralEscapedNewline,
+  main,
+  parseReplyArgs,
+  resolveReplyText,
+} from '../src/reply-cli.mjs';
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-reply-'));
@@ -694,4 +701,212 @@ test('S2-T4: without feedDedup the result envelope is unchanged (backward compat
     text: 'hello',
   });
   assert.deepEqual(result.warnings, []);
+});
+
+// ---------------------------------------------------------------------------
+// PR-4: CLI literal \n / \r\n warning (LITERAL_ESCAPED_NEWLINE)
+// ---------------------------------------------------------------------------
+
+test('detectInlineLiteralEscapedNewline detects literal \\n and \\r\\n only for inline --text', () => {
+  for (const sample of ['line1\\nline2', 'line1\\r\\nline2', '\\n', 'end\\n', 'a\\\\\\nb', 'a\\\\r\\nb']) {
+    const warning = detectInlineLiteralEscapedNewline({ text: sample }, sample);
+    assert.ok(warning, `expected warning for ${JSON.stringify(sample)}`);
+    assert.equal(warning.code, 'LITERAL_ESCAPED_NEWLINE');
+    assert.match(warning.message, /--text/);
+    assert.match(warning.suggestion, /--text-file/);
+  }
+
+  // Escaped backslashes (even number of preceding backslashes) and real newlines must not trigger.
+  for (const safe of [
+    'plain text',
+    'real\nnewline',
+    'real\r\nnewline',
+    'escaped\\\\nbackslash',
+    'escaped\\\\r\\\\nbackslash',
+    'quad\\\\\\\\nbackslash',
+    'cr-only\\r\\\\n',
+    'tab\\tvalue',
+    'trailing\\',
+  ]) {
+    assert.equal(
+      detectInlineLiteralEscapedNewline({ text: safe }, safe),
+      null,
+      `expected no warning for ${JSON.stringify(safe)}`,
+    );
+  }
+
+  // Never triggers when opts.text is undefined (--text-file or stdin -).
+  assert.equal(detectInlineLiteralEscapedNewline({ text: undefined }, 'line1\\nline2'), null);
+  assert.equal(detectInlineLiteralEscapedNewline({}, 'line1\\r\\nline2'), null);
+});
+
+test('main --dry-run --json warns on inline --text with literal \\n and \\r\\n without mutating text', async () => {
+  for (const rawText of ['line1\\nline2', 'line1\\r\\nline2']) {
+    const stdout = capture();
+    const stderr = capture();
+    const code = await main(['--chat-id', 'oc_target', '--text', rawText, '--dry-run', '--json'], {
+      env: {},
+      stdout: stdout.stream,
+      stderr: stderr.stream,
+    });
+
+    assert.equal(code, 0);
+    const result = JSON.parse(stdout.read());
+    assert.equal(result.ok, true);
+    assert.deepEqual(
+      result.warnings.map((w) => w.code),
+      ['LITERAL_ESCAPED_NEWLINE'],
+    );
+    assert.equal(JSON.parse(result.payloads[0].content).text, rawText, 'text must not be unescaped or mutated');
+    assert.match(stderr.read(), /\[warn\] LITERAL_ESCAPED_NEWLINE:/);
+  }
+});
+
+test('main live delivery includes LITERAL_ESCAPED_NEWLINE warning and leaves delivered text unchanged', async (t) => {
+  const envFile = writeReplyEnv(t);
+  for (const rawText of ['hello\\nworld', 'hello\\r\\nworld']) {
+    const { client, calls } = mockClient();
+    const stdout = capture();
+    const stderr = capture();
+    const code = await main(['--chat-id', 'oc_target', '--text', rawText, '--json', '--env-file', envFile], {
+      env: {},
+      client,
+      stdout: stdout.stream,
+      stderr: stderr.stream,
+    });
+
+    assert.equal(code, 0);
+    const result = JSON.parse(stdout.read());
+    assert.equal(result.ok, true);
+    assert.deepEqual(
+      result.warnings.map((w) => w.code),
+      ['LITERAL_ESCAPED_NEWLINE'],
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(JSON.parse(calls[0].params.data.content).text, rawText, 'delivered text must remain verbatim');
+    assert.match(stderr.read(), /\[warn\] LITERAL_ESCAPED_NEWLINE:/);
+  }
+});
+
+test('main does not emit LITERAL_ESCAPED_NEWLINE for escaped backslashes, --text-file, or stdin (-)', async (t) => {
+  const dir = tempDir(t);
+  const envFile = path.join(dir, '.env');
+  fs.writeFileSync(envFile, 'FEISHU_APP_ID=cli_x\nFEISHU_APP_SECRET=secret\n');
+  const file = path.join(dir, 'literal.txt');
+  fs.writeFileSync(file, 'line1\\nline2\\r\\nline3');
+
+  // 1. Escaped backslash in inline --text (--dry-run)
+  const escapedOut = capture();
+  const escapedErr = capture();
+  const escapedCode = await main(
+    ['--chat-id', 'oc_target', '--text', 'path\\\\name\\\\r\\\\n', '--dry-run', '--json'],
+    { env: {}, stdout: escapedOut.stream, stderr: escapedErr.stream },
+  );
+  assert.equal(escapedCode, 0);
+  assert.deepEqual(JSON.parse(escapedOut.read()).warnings, []);
+  assert.equal(escapedErr.read(), '');
+
+  // 2. --text-file <path> (--dry-run and live)
+  const fileDryOut = capture();
+  const fileDryCode = await main(['--chat-id', 'oc_target', '--text-file', file, '--dry-run', '--json'], {
+    env: {},
+    stdout: fileDryOut.stream,
+    stderr: capture().stream,
+  });
+  assert.equal(fileDryCode, 0);
+  assert.deepEqual(JSON.parse(fileDryOut.read()).warnings, []);
+
+  const fileLive = mockClient();
+  const fileLiveOut = capture();
+  const fileLiveCode = await main(['--chat-id', 'oc_target', '--text-file', file, '--json', '--env-file', envFile], {
+    env: {},
+    client: fileLive.client,
+    stdout: fileLiveOut.stream,
+    stderr: capture().stream,
+  });
+  assert.equal(fileLiveCode, 0);
+  assert.deepEqual(JSON.parse(fileLiveOut.read()).warnings, []);
+  assert.equal(JSON.parse(fileLive.calls[0].params.data.content).text, 'line1\\nline2\\r\\nline3');
+
+  // 3. --text-file - (stdin, --dry-run and live)
+  const stdinDryOut = capture();
+  const stdinDryCode = await main(['--chat-id', 'oc_target', '--text-file', '-', '--dry-run', '--json'], {
+    env: {},
+    stdin: Readable.from(['stdin\\nliteral\\r\\n']),
+    stdout: stdinDryOut.stream,
+    stderr: capture().stream,
+  });
+  assert.equal(stdinDryCode, 0);
+  assert.deepEqual(JSON.parse(stdinDryOut.read()).warnings, []);
+
+  const stdinLive = mockClient();
+  const stdinLiveOut = capture();
+  const stdinLiveCode = await main(['--chat-id', 'oc_target', '--text-file', '-', '--json', '--env-file', envFile], {
+    env: {},
+    client: stdinLive.client,
+    stdin: Readable.from(['stdin\\nliteral\\r\\n']),
+    stdout: stdinLiveOut.stream,
+    stderr: capture().stream,
+  });
+  assert.equal(stdinLiveCode, 0);
+  assert.deepEqual(JSON.parse(stdinLiveOut.read()).warnings, []);
+  assert.equal(JSON.parse(stdinLive.calls[0].params.data.content).text, 'stdin\\nliteral\\r\\n');
+});
+
+test('main preserves --strict semantics and merges IMPLICIT_TITLE_FALLBACK with LITERAL_ESCAPED_NEWLINE', async () => {
+  // Without --title or heading: both IMPLICIT_TITLE_FALLBACK and LITERAL_ESCAPED_NEWLINE are surfaced.
+  const mergedOut = capture();
+  const mergedErr = capture();
+  const mergedCode = await main(
+    ['--chat-id', 'oc_target', '--text', 'line1\\nline2', '--format', 'card', '--dry-run', '--json'],
+    { env: {}, stdout: mergedOut.stream, stderr: mergedErr.stream },
+  );
+  assert.equal(mergedCode, 0);
+  assert.deepEqual(
+    JSON.parse(mergedOut.read()).warnings.map((w) => w.code),
+    ['IMPLICIT_TITLE_FALLBACK', 'LITERAL_ESCAPED_NEWLINE'],
+  );
+  assert.match(mergedErr.read(), /\[warn\] IMPLICIT_TITLE_FALLBACK:/);
+  assert.match(mergedErr.read(), /\[warn\] LITERAL_ESCAPED_NEWLINE:/);
+
+  // --strict without title/heading still fails closed with exit 2 (MISSING_CARD_TITLE).
+  const strictFailErr = capture();
+  const strictFailCode = await main(
+    ['--chat-id', 'oc_target', '--text', 'line1\\nline2', '--format', 'card', '--strict', '--dry-run', '--json'],
+    { env: {}, stdout: capture().stream, stderr: strictFailErr.stream },
+  );
+  assert.equal(strictFailCode, 2);
+  assert.match(strictFailErr.read(), /MISSING_CARD_TITLE/);
+
+  // --strict with explicit --title still succeeds (exit 0) and emits LITERAL_ESCAPED_NEWLINE non-blockingly.
+  const strictOkOut = capture();
+  const strictOkCode = await main(
+    [
+      '--chat-id',
+      'oc_target',
+      '--text',
+      'line1\\nline2',
+      '--format',
+      'card',
+      '--title',
+      'Status',
+      '--strict',
+      '--dry-run',
+      '--json',
+    ],
+    { env: {}, stdout: strictOkOut.stream, stderr: capture().stream },
+  );
+  assert.equal(strictOkCode, 0);
+  const strictOkResult = JSON.parse(strictOkOut.read());
+  assert.equal(strictOkResult.ok, true);
+  assert.deepEqual(
+    strictOkResult.warnings.map((w) => w.code),
+    ['LITERAL_ESCAPED_NEWLINE'],
+  );
+});
+
+test('REPLY_USAGE guides users toward --text-file or stdin (-) for multi-line messages', () => {
+  assert.match(REPLY_USAGE, /--text\s+<string>[\s\S]*--text-file/);
+  assert.match(REPLY_USAGE, /multi-line/i);
+  assert.match(REPLY_USAGE, /--text-file\s+-/);
 });

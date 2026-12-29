@@ -5,7 +5,7 @@ import process from 'node:process';
 import { runCommand, redact } from '../lib/exec.mjs';
 import { createSandbox, sandboxEnv, assertIsolatedEnv, readHostAccessLog } from '../lib/sandbox.mjs';
 import { packTarball } from '../lib/tarball.mjs';
-import { C9_EVIDENCE_PATTERNS } from '../../lib/secret-patterns.mjs';
+import { C9_EVIDENCE_PATTERNS, RELEASE_DOCS_SANITIZATION_PATTERNS } from '../../lib/secret-patterns.mjs';
 
 const START = '<!-- C9-SIGNOFF:START -->';
 const END = '<!-- C9-SIGNOFF:END -->';
@@ -142,8 +142,8 @@ function parseSignoff(text) {
   return { block, result };
 }
 
-function scanForbidden(text) {
-  return FORBIDDEN.filter((entry) => entry.re.test(text)).map((entry) => entry.name);
+function scanForbidden(text, patterns = FORBIDDEN) {
+  return patterns.filter((entry) => entry.re.test(text)).map((entry) => entry.name);
 }
 
 async function git(repoRoot, args) {
@@ -234,7 +234,13 @@ export async function runC9({
   if (!expectedSha && !expectedCommit) {
     const { postRelease, unresolvedHistory } = await detectPostReleaseBranch(repoRoot, version, releaseNotesRel);
     if (postRelease !== null) {
-      const forbidden = scanForbidden(text);
+      const block = extractBlock(text);
+      const forbidden = [
+        ...new Set([
+          ...(block !== null ? scanForbidden(block, C9_EVIDENCE_PATTERNS) : []),
+          ...scanForbidden(text, RELEASE_DOCS_SANITIZATION_PATTERNS),
+        ]),
+      ];
       const sanitized = forbidden.length === 0;
       addCheck(
         'sanitization',

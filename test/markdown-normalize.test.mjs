@@ -217,7 +217,8 @@ test('empty input yields empty text and zero warnings', () => {
 
 test('P2-2: interleaved WIDE/MALFORMED counts are attributed correctly', () => {
   const header = Array.from({ length: 51 }, (_, i) => `c${i}`).join(' | ');
-  const text = `| ${header} |\n| --- |\n| x |\n\n` + `| ${header} |\n| --- |\n| x |\n`;
+  const delimiter = Array.from({ length: 51 }, () => '---').join(' | ');
+  const text = `| ${header} |\n| ${delimiter} |\n| x |\n\n` + `| ${header} |\n| ${delimiter} |\n| x |\n`;
   const { warnings } = normalizeMarkdownForCard(text, {
     profile: FEISHU_CARD_V2_PROFILE,
   });
@@ -561,4 +562,243 @@ test('foldLongReplyBlocks handles ~~~ fences, unclosed long ~~~ fences, and P1-1
   const codeEntry = p1.folded.find((entry) => entry.kind === 'code');
   assert.ok(codeEntry);
   assert.equal(codeEntry.content, codeBlock);
+});
+
+// ── PR-2: Malformed Table Shape Warnings tests ──
+
+test('MALFORMED_TABLE warns without mutating body for missing delimiter row', () => {
+  const cases = [
+    '| Name | Value |\n| foo | bar |\n| baz | qux |',
+    'col1 | col2 | col3\n1 | 2 | 3',
+    '| OnlyCol |\n| val1 |',
+    '| a | b\n| 1 | 2',
+    'a | b |\n1 | 2 |',
+  ];
+  for (const input of cases) {
+    const result = normalizeMarkdownForCard(input, { profile: FEISHU_CARD_V2_PROFILE });
+    assert.equal(result.text, input, `body must stay untouched for:\n${input}`);
+    assert.equal(result.warnings.length, 1, JSON.stringify(result.warnings));
+    assert.equal(result.warnings[0].code, 'MALFORMED_TABLE');
+    assert.equal(result.warnings[0].reason, 'missing_delimiter');
+    assert.equal(result.warnings[0].count, 1);
+    assert.equal(typeof result.warnings[0].suggestion, 'string');
+    assert.ok(result.warnings[0].suggestion.length > 0);
+  }
+});
+
+test('MALFORMED_TABLE warns without mutating body for delimiter column count mismatch', () => {
+  const cases = [
+    '| A | B | C |\n| --- | --- |\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |',
+    '| A | B |\n| --- |\n| 1 | 2 |',
+    '| A |\n| --- | --- |\n| 1 |',
+    'A | B | C\n--- | ---\n1 | 2 | 3',
+  ];
+  for (const input of cases) {
+    const result = normalizeMarkdownForCard(input, { profile: FEISHU_CARD_V2_PROFILE });
+    assert.equal(result.text, input, `body must stay untouched for:\n${input}`);
+    assert.equal(result.warnings.length, 1, JSON.stringify(result.warnings));
+    assert.equal(result.warnings[0].code, 'MALFORMED_TABLE');
+    assert.equal(result.warnings[0].reason, 'delimiter_column_mismatch');
+    assert.equal(result.warnings[0].count, 1);
+    assert.equal(typeof result.warnings[0].suggestion, 'string');
+    assert.ok(result.warnings[0].suggestion.length > 0);
+  }
+});
+
+test('MALFORMED_TABLE warns without mutating body for header + valid delimiter with zero data rows', () => {
+  const cases = [
+    '| A | B |\n| --- | --- |',
+    '| A | B |\n| :--- | ---: |\n\nNext paragraph',
+    '| Single |\n| --- |',
+    '| A | B |\n| --- | --- |\n---',
+    '| A | B |\n| --- | --- |\n<!-- folded: 42 chars -->',
+    '| A | B |\n| --- | --- |\n```js\n| not a row |\n```',
+    'A | B | C\n--- | :---: | ---',
+  ];
+  for (const input of cases) {
+    const result = normalizeMarkdownForCard(input, { profile: FEISHU_CARD_V2_PROFILE });
+    assert.equal(result.text, input, `body must stay untouched for:\n${input}`);
+    assert.equal(result.warnings.length, 1, JSON.stringify(result.warnings));
+    assert.equal(result.warnings[0].code, 'MALFORMED_TABLE');
+    assert.equal(result.warnings[0].reason, 'missing_data_rows');
+    assert.equal(result.warnings[0].count, 1);
+    assert.equal(typeof result.warnings[0].suggestion, 'string');
+    assert.ok(result.warnings[0].suggestion.length > 0);
+  }
+});
+
+test('WarningsSink deduplicates by code + reason while keeping distinct MALFORMED_TABLE reasons', () => {
+  const input = [
+    '| A | B |',
+    '| 1 | 2 |',
+    '',
+    '| C | D |',
+    '| 3 | 4 |',
+    '',
+    '| X | Y |',
+    '| --- |',
+    '| 1 | 2 |',
+    '',
+    '| H1 | H2 |',
+    '| --- | --- |',
+  ].join('\n');
+  const result = normalizeMarkdownForCard(input, { profile: FEISHU_CARD_V2_PROFILE });
+  assert.equal(result.text, input);
+  assert.equal(result.warnings.length, 3, JSON.stringify(result.warnings));
+  const byReason = new Map(result.warnings.map((w) => [w.reason, w]));
+  assert.equal(byReason.get('missing_delimiter')?.count, 2);
+  assert.equal(byReason.get('delimiter_column_mismatch')?.count, 1);
+  assert.equal(byReason.get('missing_data_rows')?.count, 1);
+});
+
+test('malformed table detection emits zero false positives for non-table prose, escapes, fences, HRs, placeholders, and valid tables', () => {
+  const cleanInputs = [
+    // Prose with a single pipe (single-line and multi-line)
+    'Choose option A | option B for deployment.',
+    'Option A | Option B\nOption C | Option D',
+    // Escaped pipes (including trailing escaped pipes)
+    'a \\| b \\| c\nd \\| e \\| f',
+    'trailing escaped pipe \\|\nanother escaped pipe \\|',
+    // Single-line multi-pipe metadata without following pipe line
+    'Status: ok | Latency: 12ms | Region: us-east',
+    // Horizontal rules
+    '---\n***\n___',
+    '| A | B |\n---',
+    // Folded placeholders
+    '<!-- folded: 1234 chars -->\n<!-- folded: 5678 chars -->',
+    '| A | B |\n<!-- folded: 1234 chars -->',
+    // Malformed tables inside ``` and ~~~ fences
+    '```markdown\n| A | B |\n| 1 | 2 |\n\n| A | B |\n| --- |\n| 1 | 2 |\n\n| A | B |\n| --- | --- |\n```',
+    '~~~markdown\n| A | B |\n| 1 | 2 |\n\n| A | B |\n| --- |\n| 1 | 2 |\n\n| A | B |\n| --- | --- |\n~~~',
+    // Valid tables (1-column, 2-column with/without outer pipes, 3-column aligned)
+    '| Single |\n| --- |\n| value |',
+    '| A | B |\n| --- | --- |\n| 1 | 2 |',
+    'A | B\n--- | ---\n1 | 2',
+    '| Left | Center | Right |\n| :--- | :---: | ---: |\n| a | b | c |\n| d | e | f |',
+  ];
+
+  for (const input of cleanInputs) {
+    const result = normalizeMarkdownForCard(input, { profile: FEISHU_CARD_V2_PROFILE });
+    assert.equal(result.text, input, `clean input mutated:\n${input}`);
+    assert.deepEqual(result.warnings, [], `unexpected warning for:\n${input}\n${JSON.stringify(result.warnings)}`);
+  }
+});
+
+test('fixed-seed randomized property test: table scanning never throws, preserves fences, and never mutates malformed shapes', () => {
+  // Deterministic Mulberry32 PRNG (zero external dependencies).
+  let state = 0x1201c0de;
+  const nextRand = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const pick = (items) => items[Math.floor(nextRand() * items.length)];
+  const randInt = (min, max) => min + Math.floor(nextRand() * (max - min + 1));
+
+  const makeRow = (cols, outerPipes) => {
+    const cells = Array.from({ length: cols }, (_, i) => `v${i}_${randInt(0, 9)}`);
+    return outerPipes ? `| ${cells.join(' | ')} |` : cells.join(' | ');
+  };
+  const makeDelim = (cols, outerPipes) => {
+    const cells = Array.from({ length: cols }, () => pick(['---', ':---', ':---:', '---:']));
+    return outerPipes ? `| ${cells.join(' | ')} |` : cells.join(' | ');
+  };
+
+  for (let trial = 0; trial < 200; trial += 1) {
+    const sections = [];
+    const expectedFences = [];
+    const blockCount = randInt(1, 5);
+
+    for (let b = 0; b < blockCount; b += 1) {
+      const kind = pick([
+        'prose',
+        'single_pipe_prose',
+        'escaped_pipes',
+        'hr',
+        'placeholder',
+        'valid_table',
+        'missing_delimiter',
+        'delimiter_mismatch',
+        'missing_data_rows',
+        'fence_backtick',
+        'fence_tilde',
+      ]);
+
+      if (kind === 'prose') {
+        sections.push(`Paragraph ${trial}-${b} with plain words.`);
+      } else if (kind === 'single_pipe_prose') {
+        sections.push(`choiceA | choiceB\nchoiceC | choiceD`);
+      } else if (kind === 'escaped_pipes') {
+        sections.push(`esc1 \\| esc2 \\| esc3\nesc4 \\| esc5 \\| esc6`);
+      } else if (kind === 'hr') {
+        sections.push(pick(['---', '***', '___']));
+      } else if (kind === 'placeholder') {
+        sections.push(`<!-- folded: ${randInt(10, 999)} chars -->`);
+      } else if (kind === 'valid_table') {
+        const cols = randInt(1, 5);
+        const outer = cols === 1 ? true : nextRand() > 0.3;
+        const rows = Array.from({ length: randInt(1, 3) }, () => makeRow(cols, outer));
+        sections.push([makeRow(cols, outer), makeDelim(cols, outer), ...rows].join('\n'));
+      } else if (kind === 'missing_delimiter') {
+        const cols = randInt(1, 4);
+        const outer = cols <= 2 ? true : nextRand() > 0.4;
+        const rows = Array.from({ length: randInt(1, 3) }, () => makeRow(cols, outer));
+        sections.push([makeRow(cols, outer), ...rows].join('\n'));
+      } else if (kind === 'delimiter_mismatch') {
+        const cols = randInt(1, 4);
+        const badCols = cols === 1 ? 2 : cols - 1;
+        const outer = true;
+        sections.push([makeRow(cols, outer), makeDelim(badCols, outer), makeRow(cols, outer)].join('\n'));
+      } else if (kind === 'missing_data_rows') {
+        const cols = randInt(1, 4);
+        const outer = cols <= 2 ? true : nextRand() > 0.4;
+        sections.push([makeRow(cols, outer), makeDelim(cols, outer)].join('\n'));
+      } else {
+        const marker = kind === 'fence_backtick' ? '```' : '~~~';
+        const inner = [
+          `| f1 | f2 |`,
+          `| d1 | d2 |`,
+          `| f1 | f2 |`,
+          `| --- |`,
+          `| x | y |`,
+          `| h1 | h2 |`,
+          `| --- | --- |`,
+        ].join('\n');
+        const fenced = `${marker}md\n${inner}\n${marker}`;
+        expectedFences.push(fenced);
+        sections.push(fenced);
+      }
+    }
+
+    const input = sections.join('\n\n');
+    const result = normalizeMarkdownForCard(input, { profile: FEISHU_CARD_V2_PROFILE });
+
+    assert.equal(typeof result.text, 'string');
+    assert.ok(Array.isArray(result.warnings));
+    assert.ok(Array.isArray(result.folded));
+
+    // None of the generated blocks contain URLs, <img>, GFM tags, or mismatched rows in valid tables,
+    // so the entire document (including all malformed tables and fenced blocks) must stay byte-identical.
+    assert.equal(result.text, input, `trial ${trial} mutated input:\n${input}\n---\n${result.text}`);
+
+    for (const fenced of expectedFences) {
+      assert.equal(result.text.includes(fenced), true, `trial ${trial} altered fenced block`);
+    }
+
+    for (const warning of result.warnings) {
+      assert.equal(warning.code, 'MALFORMED_TABLE');
+      assert.ok(
+        warning.reason === 'missing_delimiter' ||
+          warning.reason === 'delimiter_column_mismatch' ||
+          warning.reason === 'missing_data_rows',
+        `unexpected reason: ${JSON.stringify(warning)}`,
+      );
+      assert.equal(typeof warning.message, 'string');
+      assert.ok(warning.message.length > 0);
+      assert.equal(typeof warning.suggestion, 'string');
+      assert.ok(warning.suggestion.length > 0);
+      assert.ok(warning.count >= 1 && warning.count <= 100);
+    }
+  }
 });

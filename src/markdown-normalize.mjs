@@ -95,8 +95,46 @@ export function splitTableRow(line) {
   return cells.map((cell) => cell.trim());
 }
 
-function isDelimiterRow(cells) {
-  return cells.length > 0 && cells.every((cell) => DELIMITER_CELL_RE.test(cell));
+function countUnescapedPipes(line) {
+  let count = 0;
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index];
+    if (char === '\\') {
+      index += 1;
+      continue;
+    }
+    if (char === '|') count += 1;
+  }
+  return count;
+}
+
+function endsWithUnescapedPipe(trimmed) {
+  if (!trimmed.endsWith('|')) return false;
+  let backslashes = 0;
+  for (let index = trimmed.length - 2; index >= 0 && trimmed[index] === '\\'; index -= 1) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 0;
+}
+
+function isCandidateTableHeader(line) {
+  const trimmed = line.trim();
+  if (trimmed === '' || isHorizontalRule(trimmed) || FOLDED_PLACEHOLDER_RE.test(trimmed)) {
+    return false;
+  }
+  const pipeCount = countUnescapedPipes(trimmed);
+  if (pipeCount === 0) return false;
+  return trimmed.startsWith('|') || endsWithUnescapedPipe(trimmed) || pipeCount >= 2;
+}
+
+function isTableBodyRow(line) {
+  const trimmed = line.trim();
+  if (trimmed === '') return false;
+  if (!hasUnescapedPipe(line)) return false;
+  if (isHorizontalRule(trimmed)) return false;
+  if (FOLDED_PLACEHOLDER_RE.test(trimmed)) return false;
+  if (matchOpeningFence(line)) return false;
+  return true;
 }
 
 export function parseDelimiterRow(line, expectedColumns) {
@@ -122,29 +160,37 @@ export function isHorizontalRule(line) {
 }
 
 /**
- * Bounded, deduped warnings sink: one entry per code with a capped count, so a
+ * Bounded, deduped warnings sink: one entry per `(code, reason)` pair with a
+ * capped count, so distinct reasons under the same code are preserved while a
  * pathological Markdown input can never bloat the payload.
  */
 class WarningsSink {
   constructor(sink) {
     this.sink = Array.isArray(sink) ? sink : [];
-    this.counts = new Map();
+    /** @type {Map<string, { code: string, reason?: string, message: string, suggestion: string, count: number }>} */
+    this.entries = new Map();
   }
 
-  add(code, message) {
-    const count = (this.counts.get(code) ?? 0) + 1;
-    this.counts.set(code, Math.min(count, MAX_WARNINGS_PER_CODE));
-    if (count === 1) {
-      this.sink.push({
+  /**
+   * @param {string} code
+   * @param {string} message
+   * @param {{ reason?: string, suggestion?: string }} [options]
+   */
+  add(code, message, { reason = undefined, suggestion = undefined } = {}) {
+    const key = reason !== undefined ? `${code}\0${reason}` : code;
+    const existing = this.entries.get(key);
+    if (!existing) {
+      const entry = {
         code,
+        ...(reason !== undefined ? { reason } : {}),
         message,
-        suggestion: WARNING_SUGGESTIONS[code] ?? 'Adjust the Markdown construct.',
+        suggestion: suggestion ?? WARNING_SUGGESTIONS[code] ?? 'Adjust the Markdown construct.',
         count: 1,
-      });
+      };
+      this.entries.set(key, entry);
+      this.sink.push(entry);
     } else {
-      // P2-2: attribute the count to THIS code's entry, not the last entry.
-      const entry = this.sink.find((item) => item.code === code);
-      if (entry) entry.count = Math.min(count, MAX_WARNINGS_PER_CODE);
+      existing.count = Math.min(existing.count + 1, MAX_WARNINGS_PER_CODE);
     }
   }
 }
@@ -241,37 +287,91 @@ function normalizeTables(text, profile, sink) {
       fence = opened;
       continue;
     }
-    if (!hasUnescapedPipe(line) || isHorizontalRule(line)) continue;
+    const trimmed = line.trim();
+    if (trimmed === '' || isHorizontalRule(trimmed) || FOLDED_PLACEHOLDER_RE.test(trimmed)) continue;
+    if (!hasUnescapedPipe(line)) continue;
     const headerCells = splitTableRow(line);
-    if (headerCells.length === 0 || headerCells.length === 1) continue;
+    if (headerCells.length === 0) continue;
+
     const next = lines[index + 1];
-    if (next === undefined || !hasUnescapedPipe(next)) continue;
-    if (!isDelimiterRow(splitTableRow(next))) continue;
-
-    if (headerCells.length > maxColumns) {
-      sink.add(
-        'WIDE_TABLE_DEGRADED',
-        `Pipe table has ${headerCells.length} columns (over the profile limit ${maxColumns})`,
-      );
-    }
-
-    let cursor = index + 2;
-    while (cursor < lines.length) {
-      const row = lines[cursor];
-      if (row.trim() === '' || !hasUnescapedPipe(row) || isHorizontalRule(row) || matchOpeningFence(row)) break;
-      const cells = splitTableRow(row);
-      if (cells.length !== headerCells.length) {
-        sink.add('MALFORMED_TABLE', `Pipe table row has ${cells.length} cells, header has ${headerCells.length}`);
-        const repaired = cells.slice(0, headerCells.length);
-        while (repaired.length < headerCells.length) repaired.push('');
-        if (cells.length > headerCells.length) {
-          repaired[headerCells.length - 1] = cells.slice(headerCells.length - 1).join(' | ');
-        }
-        lines[cursor] = `| ${repaired.join(' | ')} |`;
+    const alignments = next !== undefined ? parseDelimiterRow(next, headerCells.length) : null;
+    if (alignments) {
+      let cursor = index + 2;
+      while (cursor < lines.length && isTableBodyRow(lines[cursor])) {
+        cursor += 1;
       }
-      cursor += 1;
+      const dataRowCount = cursor - (index + 2);
+      if (dataRowCount === 0) {
+        if (isCandidateTableHeader(line)) {
+          sink.add(
+            'MALFORMED_TABLE',
+            `Pipe table has a ${headerCells.length}-column header and delimiter row but no data rows`,
+            {
+              reason: 'missing_data_rows',
+              suggestion: 'Add at least one data row after the delimiter row, or render the content as plain text.',
+            },
+          );
+        }
+        index += 1;
+        continue;
+      }
+
+      if (headerCells.length > maxColumns) {
+        sink.add(
+          'WIDE_TABLE_DEGRADED',
+          `Pipe table has ${headerCells.length} columns (over the profile limit ${maxColumns})`,
+        );
+      }
+
+      for (let rowIndex = index + 2; rowIndex < cursor; rowIndex += 1) {
+        const cells = splitTableRow(lines[rowIndex]);
+        if (cells.length !== headerCells.length) {
+          sink.add('MALFORMED_TABLE', `Pipe table row has ${cells.length} cells, header has ${headerCells.length}`);
+          const repaired = cells.slice(0, headerCells.length);
+          while (repaired.length < headerCells.length) repaired.push('');
+          if (cells.length > headerCells.length) {
+            repaired[headerCells.length - 1] = cells.slice(headerCells.length - 1).join(' | ');
+          }
+          lines[rowIndex] = `| ${repaired.join(' | ')} |`;
+        }
+      }
+      index = cursor - 1;
+      continue;
     }
-    index = cursor - 1;
+
+    if (!isCandidateTableHeader(line) || parseDelimiterRow(line) !== null || next === undefined) {
+      continue;
+    }
+
+    const mismatchedDelimiter = parseDelimiterRow(next);
+    if (mismatchedDelimiter !== null) {
+      sink.add(
+        'MALFORMED_TABLE',
+        `Pipe table delimiter row has ${mismatchedDelimiter.length} columns, header has ${headerCells.length}`,
+        {
+          reason: 'delimiter_column_mismatch',
+          suggestion: 'Match the pipe-table delimiter row column count to the header row.',
+        },
+      );
+      let cursor = index + 2;
+      while (cursor < lines.length && isTableBodyRow(lines[cursor])) {
+        cursor += 1;
+      }
+      index = cursor - 1;
+      continue;
+    }
+
+    if (isTableBodyRow(next)) {
+      sink.add('MALFORMED_TABLE', `Pipe table header (${headerCells.length} columns) is missing a delimiter row`, {
+        reason: 'missing_delimiter',
+        suggestion: 'Add a GFM delimiter row (for example, | --- | --- |) beneath the header row.',
+      });
+      let cursor = index + 2;
+      while (cursor < lines.length && isTableBodyRow(lines[cursor])) {
+        cursor += 1;
+      }
+      index = cursor - 1;
+    }
   }
   return lines.join('\n');
 }

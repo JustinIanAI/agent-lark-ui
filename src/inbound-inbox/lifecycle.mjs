@@ -120,27 +120,29 @@ export function createInboxLifecycle({ storage, clock, maxRetries, batchByRoot, 
     });
   }
 
-  function transitionMany(messageIds, expected, action, build) {
-    const results = [];
-    for (const messageId of messageIds) {
-      const current = readRecord(messageId);
-      if (expected !== null) assertTransition(current.state, expected, action);
-      const next = build(current);
-      next.state_version = current.state_version + 1;
-      const published = publish(messageId, scrubEnvelope(next), next.state_version);
-      if (!published.ok) {
-        throw inboxError('INBOX_CAS_CONFLICT', `Inbox transition for ${messageId} lost a CAS race.`, {
-          conflict: true,
-        });
-      }
-      results.push(
-        withRecordDefaults({
-          ...(published.entry ?? next),
-          state_version: published.revision,
-        }),
-      );
+  function readHighestOrThrow(messageId) {
+    const scan = readHighest(messageId);
+    if (scan.corrupt) {
+      throw inboxError('INBOX_CORRUPT', `Inbox record for ${messageId} is corrupt; refusing to read.`);
     }
-    return messageIds.length === 1 ? results[0] : results;
+    if (!scan.entry) {
+      throw inboxError('INBOX_RECORD_NOT_FOUND', `No inbox record for message_id ${messageId}.`);
+    }
+    return {
+      scan,
+      record: withRecordDefaults({ ...scan.entry, state_version: scan.revision }),
+    };
+  }
+
+  function selfHealTerminalScan(scan) {
+    if (!scan?.entry || !isTerminalState(scan.entry.state)) return false;
+    return selfHealStaleActiveFiles({
+      entry: scan.entry,
+      highestRevision: scan.revision,
+      highestDir: scan.dir,
+      highestName: scan.name,
+      candidates: scan.candidates,
+    });
   }
 
   function rollbackPublishedTransitions(publishedTransitions) {
@@ -479,11 +481,16 @@ export function createInboxLifecycle({ storage, clock, maxRetries, batchByRoot, 
    * The ONE explicit ACK-timeout retry transition (P1-1): dispatched →
    * received. Recalled records are skipped (never resurrected).
    */
-  function requeueUnacked(messageIds, { at: _at = undefined } = {}) {
+  function requeueUnacked(messageIds, { at: _at = undefined, skipTerminal = false } = {}) {
     const currents = [];
     for (const messageId of messageIds) {
-      const record = readRecord(messageId);
-      if (isRecalledRecord(record)) continue;
+      const { scan, record } = readHighestOrThrow(messageId);
+      if (isTerminalState(record.state)) {
+        selfHealTerminalScan(scan);
+        if (isRecalledRecord(record) || skipTerminal) continue;
+      } else if (isRecalledRecord(record)) {
+        continue;
+      }
       assertTransition(record.state, 'dispatched', 'requeueUnacked');
       currents.push(record);
     }
@@ -516,6 +523,10 @@ export function createInboxLifecycle({ storage, clock, maxRetries, batchByRoot, 
       };
       const published = publish(current.message_id, scrubEnvelope(next), next.state_version);
       if (!published.ok) {
+        if (published.entry && isTerminalState(published.entry.state)) {
+          selfHealStaleActiveFiles(published);
+          if (skipTerminal) continue;
+        }
         throw inboxError('INBOX_CAS_CONFLICT', `Inbox transition for ${current.message_id} lost a CAS race.`, {
           conflict: true,
         });
@@ -530,21 +541,45 @@ export function createInboxLifecycle({ storage, clock, maxRetries, batchByRoot, 
     return messageIds.length === 1 && results.length === 1 ? results[0] : results;
   }
 
-  function markDeadLetter(messageIds, { error = undefined, at = undefined } = {}) {
+  function markDeadLetter(messageIds, { error = undefined, at = undefined, skipTerminal = false } = {}) {
     const nowMs = at ?? clock();
-    return transitionMany(messageIds, null, 'markDeadLetter', (current) => {
+    const results = [];
+    for (const messageId of messageIds) {
+      const { scan, record: current } = readHighestOrThrow(messageId);
+      if (isTerminalState(current.state)) {
+        selfHealTerminalScan(scan);
+        if (skipTerminal) continue;
+      }
       if (!DEAD_LETTER_FROM.has(current.state)) {
         throw inboxError('INBOX_INVALID_TRANSITION', `Cannot markDeadLetter: record is ${current.state}.`);
       }
-      return {
+      const next = {
         ...current,
         state: 'dead_letter',
         dead_letter_at: nowMs,
         lease_id: null,
         lease_expires_at: null,
         last_error: error === undefined || error === null ? null : String(error),
+        state_version: current.state_version + 1,
       };
-    });
+      const published = publish(messageId, scrubEnvelope(next), next.state_version);
+      if (!published.ok) {
+        if (published.entry && isTerminalState(published.entry.state)) {
+          selfHealStaleActiveFiles(published);
+          if (skipTerminal) continue;
+        }
+        throw inboxError('INBOX_CAS_CONFLICT', `Inbox transition for ${messageId} lost a CAS race.`, {
+          conflict: true,
+        });
+      }
+      results.push(
+        withRecordDefaults({
+          ...(published.entry ?? next),
+          state_version: published.revision,
+        }),
+      );
+    }
+    return messageIds.length === 1 && results.length === 1 ? results[0] : results;
   }
 
   return {

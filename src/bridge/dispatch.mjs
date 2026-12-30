@@ -561,23 +561,53 @@ export function createInboxDispatcher({
       }
       for (const deadRecords of timeoutDeadLetters.values()) {
         const deadIds = deadRecords.map((record) => record.message_id);
-        inbox.markDeadLetter(deadIds, { at: nowValue, error: 'ack timeout' });
         const first = deadRecords[0];
-        logger?.error?.('Inbound message batch dead-lettered', {
-          event: 'inbound_dead_letter',
-          reason: 'ack_timeout',
-          chat_id: first.chat_id,
-          batch_id: first.batch_id ?? null,
-          attempt: Math.max(...deadRecords.map((record) => Number(record.attempts) || 0), 1),
-          message_count: deadIds.length,
-          message_ids: deadIds,
-          max_retries: first.max_retries ?? config?.inboundMaxRetries ?? null,
-          error: null,
-        });
+        try {
+          const marked = inbox.markDeadLetter(deadIds, {
+            at: nowValue,
+            error: 'ack timeout',
+            skipTerminal: true,
+          });
+          const transitioned = Array.isArray(marked) ? marked : marked ? [marked] : [];
+          if (transitioned.length > 0) {
+            const transitionedIds = transitioned.map((record) => record.message_id);
+            logger?.error?.('Inbound message batch dead-lettered', {
+              event: 'inbound_dead_letter',
+              reason: 'ack_timeout',
+              chat_id: first.chat_id,
+              batch_id: first.batch_id ?? null,
+              attempt: Math.max(...transitioned.map((record) => Number(record.attempts) || 0), 1),
+              message_count: transitionedIds.length,
+              message_ids: transitionedIds,
+              max_retries: first.max_retries ?? config?.inboundMaxRetries ?? null,
+              error: null,
+            });
+          }
+        } catch (error) {
+          logger?.warn?.('Inbound ack-timeout dead-letter failed', {
+            event: 'inbound_tick_dead_letter_failed',
+            chat_id: first.chat_id,
+            batch_id: first.batch_id ?? null,
+            message_ids: deadIds,
+            error: redactError(error),
+          });
+        }
       }
       for (const group of groups.values()) {
-        inbox.requeueUnacked(group.ids, { at: nowValue });
-        track(notify(group.chatId));
+        try {
+          const requeued = inbox.requeueUnacked(group.ids, { at: nowValue, skipTerminal: true });
+          const transitioned = Array.isArray(requeued) ? requeued : requeued ? [requeued] : [];
+          if (transitioned.length > 0) {
+            track(notify(group.chatId));
+          }
+        } catch (error) {
+          logger?.warn?.('Inbound ack-timeout requeue failed', {
+            event: 'inbound_tick_requeue_failed',
+            chat_id: group.chatId,
+            message_ids: group.ids,
+            error: redactError(error),
+          });
+        }
       }
     }
     return [];

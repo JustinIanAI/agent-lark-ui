@@ -171,7 +171,7 @@ export function createInboxStorage({
     return withRecordDefaults({ ...scan.entry, state_version: scan.revision });
   }
 
-  function promoteTerminalFileToTerminalDir(fileName) {
+  function promoteTerminalFileToTerminalDir(fileName, { unlinkActive = true } = {}) {
     const activeFile = path.join(activeDir, fileName);
     const terminalFile = path.join(terminalDir, fileName);
     try {
@@ -180,7 +180,9 @@ export function createInboxStorage({
     } catch (error) {
       if (error?.code !== 'EEXIST') return false;
     }
-    unlinkBestEffort(activeFile, unlinkSync);
+    if (unlinkActive) {
+      unlinkBestEffort(activeFile, unlinkSync);
+    }
     return true;
   }
 
@@ -191,18 +193,25 @@ export function createInboxStorage({
     const highestName = conflict.highestName;
     const candidates = Array.isArray(conflict.candidates) ? conflict.candidates : [];
     if (!Number.isInteger(highestRev) || highestRev < 1) return false;
-    if (highestDir === activeDir) {
-      if (!highestName || !promoteTerminalFileToTerminalDir(highestName)) return false;
+    const promotedActive = highestDir === activeDir;
+    if (promotedActive) {
+      if (!highestName || !promoteTerminalFileToTerminalDir(highestName, { unlinkActive: false })) return false;
     }
+    // Unlink lower revisions before unlinking any highest-revision terminal fence in activeDir/inboxDir.
     for (const candidate of candidates) {
-      if (candidate.dir === activeDir && candidate.revision <= highestRev) {
-        unlinkBestEffort(path.join(candidate.dir, candidate.name), unlinkSync);
-      } else if (
-        candidate.dir === inboxDir &&
-        (highestDir === inboxDir ? candidate.revision < highestRev : candidate.revision <= highestRev)
-      ) {
+      if ((candidate.dir === activeDir || candidate.dir === inboxDir) && candidate.revision < highestRev) {
         unlinkBestEffort(path.join(candidate.dir, candidate.name), unlinkSync);
       }
+    }
+    for (const candidate of candidates) {
+      if (candidate.revision !== highestRev) continue;
+      if (promotedActive && candidate.dir === activeDir && candidate.name === highestName) continue;
+      if (candidate.dir === activeDir || (candidate.dir === inboxDir && highestDir !== inboxDir)) {
+        unlinkBestEffort(path.join(candidate.dir, candidate.name), unlinkSync);
+      }
+    }
+    if (promotedActive) {
+      unlinkBestEffort(path.join(activeDir, highestName), unlinkSync);
     }
     return true;
   }
@@ -291,13 +300,15 @@ export function createInboxStorage({
       unlinkBestEffort(activeTarget, unlinkSync);
       throw inboxError('INBOX_IO_ERROR', 'Unable to publish inbox revision.', { cause: error });
     }
-    // Unlink temporary active fence link and superseded active/legacy revisions.
-    unlinkBestEffort(activeTarget, unlinkSync);
+    // Unlink superseded active/legacy revisions before removing the temporary
+    // active terminal fence so liveRecords() never observes a lower non-terminal
+    // revision if a crash or concurrent scan occurs mid-cleanup.
     for (const candidate of fresh.candidates) {
       if ((candidate.dir === activeDir || candidate.dir === inboxDir) && candidate.revision < rev) {
         unlinkBestEffort(path.join(candidate.dir, candidate.name), unlinkSync);
       }
     }
+    unlinkBestEffort(activeTarget, unlinkSync);
     return { ok: true, revision: rev, entry: fresh.entry, conflict: false };
   }
 

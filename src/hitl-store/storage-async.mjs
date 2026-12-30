@@ -10,7 +10,9 @@ import path from 'node:path';
 import {
   DEFAULT_ASYNC_CONCURRENCY,
   ensurePrivateDirAsync,
+  isoMs,
   mapBoundedAsync,
+  isoNow as nowIso,
   publishCasFileAsync,
   readDirSafeAsync,
   readHardenedTextAsync,
@@ -23,6 +25,8 @@ import {
   HITL_MAX_ENTRY_BYTES,
   HITL_MAX_LEGACY_FILE_BYTES,
   HitlStoreError,
+  MESSAGES_SUBDIR,
+  MESSAGE_INDEX_MARKER,
   REVISION_FILE_RE,
   SHARD_DIR_RE,
   STORE_VERSION,
@@ -31,7 +35,9 @@ import {
   activeShardDir,
   formatStatus,
   mergeRevisionMatches,
+  messageIndexPath,
   normalizeLegacyRecord,
+  normalizeMessageId,
   normalizeRecord,
   normalizeRecordInPlace,
   parseLegacyFileText,
@@ -452,13 +458,112 @@ export function createHitlAsyncStorage(ctx, storage) {
     };
   }
 
+  async function readAllActiveStatesAsync(namesOverride = null) {
+    if (!ctx.filePath) {
+      const map = new Map();
+      for (const [id] of ctx.memory.entries()) {
+        const state = readMemoryState(id);
+        if (state.found && !state.compacted) map.set(id, state);
+      }
+      return map;
+    }
+    const all = await readAllRevisionGroupsAsync(namesOverride);
+    const map = new Map();
+    for (const [id, state] of all.entries()) {
+      if (!state.compacted) map.set(id, state);
+    }
+    return map;
+  }
+
+  function messagesIndexMarkerPath() {
+    return path.join(ctx.storeDirPath, MESSAGE_INDEX_MARKER);
+  }
+
+  async function hasMessagesIndexMarkerAsync() {
+    if (!ctx.storeDirPath) return false;
+    try {
+      await fsPromises.access(messagesIndexMarkerPath());
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function publishMessageIndexAsync(messageId, requestId, stampMs = null) {
+    if (!ctx.filePath) return { ok: false, skipped: true };
+    const trimmed = normalizeMessageId(messageId);
+    if (!trimmed || typeof requestId !== 'string' || requestId === '') {
+      return { ok: false, skipped: true };
+    }
+    const msgHash = sha256Hex(trimmed);
+    await ensureShardDirAsync(MESSAGES_SUBDIR, msgHash);
+    const target = messageIndexPath(ctx.storeDirPath, trimmed, requestId);
+    const envelope = {
+      store_version: STORE_VERSION,
+      message_id: trimmed,
+      request_id: requestId,
+    };
+    const published = await publishCasFileAsync({
+      dir: ctx.storeDirPath,
+      tmpPrefix: TMP_FILE_PREFIX,
+      ensureDir: true,
+      targetPath: target,
+      payload: envelope,
+      fsync: true,
+      stampMs,
+      onWriteError: (error, { tempPath }) =>
+        new HitlStoreError(`Unable to write HITL store temp file (${tempPath}): ${error?.message ?? error}`, {
+          cause: error,
+        }),
+      onLinkError: (error) =>
+        new HitlStoreError(`Unable to publish HITL message index (${target}): ${error?.message ?? error}`, {
+          cause: error,
+        }),
+    });
+    if (!published.ok && published.conflict) {
+      return { ok: true, existed: true };
+    }
+    return { ok: true, existed: false };
+  }
+
+  async function writeMessagesIndexMarkerAsync(opNow = ctx.now()) {
+    if (!ctx.filePath) return false;
+    if (await hasMessagesIndexMarkerAsync()) return true;
+    const stampMs = isoMs(opNow, Date.now());
+    const target = messagesIndexMarkerPath();
+    try {
+      const published = await publishCasFileAsync({
+        dir: ctx.storeDirPath,
+        tmpPrefix: TMP_FILE_PREFIX,
+        ensureDir: true,
+        targetPath: target,
+        payload: {
+          store_version: STORE_VERSION,
+          index: 'messages',
+          version: 1,
+          ready_at: nowIso(opNow),
+        },
+        fsync: true,
+        stampMs,
+      });
+      return Boolean(published.ok || published.conflict);
+    } catch {
+      // marker is non-fatal; readers will safely fall back until written
+      return false;
+    }
+  }
+
   return {
     readdirSafeAsync,
     readTextAsync,
     collectActiveRevisionFilesAsync,
     attachMatchingTombstonesAsync,
     readAllRevisionGroupsAsync,
+    readAllActiveStatesAsync,
     readStateAsync,
+    hasMessagesIndexMarkerAsync,
+    publishMessageIndexAsync,
+    writeMessagesIndexMarkerAsync,
     moveTombstoneToShardAsync,
     publishRevisionAsync,
     getAsync,

@@ -272,22 +272,28 @@ export function createHitlMaintenance(ctx, storage, generations, asyncStorage = 
         if (parsed.record.status !== COMPACTED_STATUS) return 0;
         const tombstoneRequestId = parsed.record.request_id;
         const toUnlink = [];
+        const messageIdsToUnlink = new Set();
         for (const item of files) {
           if (item.file === highest.file) continue;
           if (item.revision > highest.revision) continue;
           const lowerText = await asyncStorage.readTextAsync(item.file);
           if (lowerText === null) continue;
-          parseRevisionText(lowerText, item.file, {
+          const lowerParsed = parseRevisionText(lowerText, item.file, {
             expectedRevision: item.revision,
             expectedHash: groupHash,
             requestedId: tombstoneRequestId,
           });
+          const lowerMsgId = normalizeMessageId(lowerParsed.record?.message_id);
+          if (lowerMsgId) messageIdsToUnlink.add(lowerMsgId);
           toUnlink.push(item.file);
         }
         if (!highest.isTombstoneDir) {
           await asyncStorage.moveTombstoneToShardAsync(groupHash, highest.revision, highest.file);
         }
         rememberCompactedHash(groupHash);
+        for (const msgId of messageIdsToUnlink) {
+          await unlinkBestEffortAsync(messageIndexPath(ctx.storeDirPath, msgId, tombstoneRequestId));
+        }
         let cleaned = 0;
         for (const lower of toUnlink) {
           if (await unlinkBestEffortAsync(lower)) cleaned += 1;
@@ -372,6 +378,10 @@ export function createHitlMaintenance(ctx, storage, generations, asyncStorage = 
         const hash = sha256Hex(candidate.id);
         await asyncStorage.moveTombstoneToShardAsync(hash, current.revision + 1, pub.path);
         rememberCompactedHash(hash);
+        const compactedMsgId = normalizeMessageId(current.record?.message_id);
+        if (compactedMsgId) {
+          await unlinkBestEffortAsync(messageIndexPath(ctx.storeDirPath, compactedMsgId, candidate.id));
+        }
         const actDir = activeShardDir(ctx.storeDirPath, hash);
         for (let rev = 1; rev <= current.revision; rev += 1) {
           const padded = String(rev).padStart(6, '0');
@@ -387,6 +397,29 @@ export function createHitlMaintenance(ctx, storage, generations, asyncStorage = 
     for (const count of compactedResults) compacted += count;
     const prunedGenerations = await pruneAllSubjectGenerationsAsync(names);
     return { compacted, prunedGenerations };
+  }
+
+  async function backfillMessagesIndexAsync(opNow, rootNames = null) {
+    if (!ctx.filePath || (await asyncStorage.hasMessagesIndexMarkerAsync())) return 0;
+    const stampMs = isoMs(opNow, Date.now());
+    const activeStates = await asyncStorage.readAllActiveStatesAsync(rootNames);
+    const entries = [];
+    for (const state of activeStates.values()) {
+      const msgId = normalizeMessageId(state.record?.message_id);
+      if (!msgId) continue;
+      entries.push({ msgId, requestId: state.record.request_id });
+    }
+    const results = await mapBoundedAsync(
+      entries,
+      ({ msgId, requestId }) => asyncStorage.publishMessageIndexAsync(msgId, requestId, stampMs),
+      { concurrency: DEFAULT_ASYNC_CONCURRENCY },
+    );
+    let indexed = 0;
+    for (const res of results) {
+      if (res.ok && !res.existed) indexed += 1;
+    }
+    await asyncStorage.writeMessagesIndexMarkerAsync(opNow);
+    return indexed;
   }
 
   /**
@@ -417,6 +450,9 @@ export function createHitlMaintenance(ctx, storage, generations, asyncStorage = 
     });
     const cleanedLeftovers = await cleanupCompactedLeftoversAsync(names);
     const { compacted, prunedGenerations } = await compactEligibleRecordsAsync(nowMs, opNow, names);
+    if (!(await asyncStorage.hasMessagesIndexMarkerAsync())) {
+      await backfillMessagesIndexAsync(opNow, names);
+    }
     return {
       ok: true,
       compacted,

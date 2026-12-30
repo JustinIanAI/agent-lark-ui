@@ -860,7 +860,12 @@ export function createCardActionHandler({
       typeof record.request?.subject_revision === 'string' && record.request.subject_revision.trim() !== ''
         ? record.request.subject_revision.trim()
         : null;
-    if (storedRevision !== null && /** @type {any} */ (parsedValue)?.subject_revision !== storedRevision) {
+    const submittedRevision =
+      /** @type {any} */ (parsedValue)?.subject_revision ??
+      (typeof value?.subject_revision === 'string' && value.subject_revision.trim() !== ''
+        ? value.subject_revision.trim()
+        : null);
+    if (storedRevision !== null && submittedRevision !== storedRevision) {
       logger?.warn?.('Feishu card action rejected: subject_revision mismatch', {
         request_id: recordId,
         operator_open_id: operatorOpenId,

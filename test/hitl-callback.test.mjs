@@ -418,6 +418,147 @@ test('form submit includes the remark in input_text and legacy protocol value', 
   assert.equal(store.get('req_choice_1').resolution.input_text, '同意，注意回滚');
 });
 
+test('5-option single_choice form submit resolves when raw action.value.subject_revision matches', async (t) => {
+  const fiveOptions = [
+    { id: 'opt_1', label: '方案 1' },
+    { id: 'opt_2', label: '方案 2' },
+    { id: 'opt_3', label: '方案 3' },
+    { id: 'opt_4', label: '方案 4' },
+    { id: 'opt_5', label: '方案 5' },
+  ];
+
+  for (const [label, protocol, submittedRevision] of [
+    ['agent_hitl_v1 exact match', 'agent_hitl_v1', 'rev2'],
+    ['agent_hitl_v1 trimmed match', 'agent_hitl_v1', '  rev2  '],
+    ['orca_hitl_v1 legacy protocol match', 'orca_hitl_v1', 'rev2'],
+  ]) {
+    const { handler, forwarded, store } = setup(t, {
+      requestOverrides: {
+        kind: 'single_choice',
+        options: fiveOptions,
+        subject_id: 'pr:acme/service#42',
+        subject_revision: 'rev2',
+      },
+    });
+    const response = await handler(
+      cardActionEvent({
+        choiceId: null,
+        eventId: `evt_5opt_ok_${label.replaceAll(/\s+/g, '_')}`,
+        valueOverrides: {
+          protocol,
+          request_id: 'req_choice_1',
+          source_bot: 'reporter',
+          kind: 'single_choice',
+          select_field: 'selected_choice',
+          subject_revision: submittedRevision,
+        },
+        formValue: { selected_choice: 'opt_5' },
+      }),
+    );
+
+    assertStrictFeishuResponse(response);
+    assert.equal(response.toast.type, 'info', label);
+    await handler.waitForIdle();
+
+    assert.equal(forwarded.length, 1, label);
+    assert.equal(forwarded[0].choice_id, 'opt_5', label);
+    assert.equal(forwarded[0].choice_label, '方案 5', label);
+    assert.equal(forwarded[0].protocol, 'agent_hitl_v1', label);
+    assert.equal(store.get('req_choice_1').status, 'resolved', label);
+    assert.equal(store.get('req_choice_1').resolution.choice_id, 'opt_5', label);
+  }
+});
+
+test('5-option single_choice form submit fails closed when subject_revision is missing, empty, non-string, or mismatched', async (t) => {
+  const fiveOptions = [
+    { id: 'opt_1', label: '方案 1' },
+    { id: 'opt_2', label: '方案 2' },
+    { id: 'opt_3', label: '方案 3' },
+    { id: 'opt_4', label: '方案 4' },
+    { id: 'opt_5', label: '方案 5' },
+  ];
+
+  for (const [label, revisionField] of /** @type {Array<[string, Record<string, any>]>} */ ([
+    ['missing', {}],
+    ['empty string', { subject_revision: '' }],
+    ['whitespace only', { subject_revision: '   ' }],
+    ['non-string number', { subject_revision: 2 }],
+    ['non-string null', { subject_revision: null }],
+    ['non-string object', { subject_revision: { rev: 'rev2' } }],
+    ['mismatched revision', { subject_revision: 'rev1' }],
+  ])) {
+    const { handler, forwarded, store } = setup(t, {
+      requestOverrides: {
+        kind: 'single_choice',
+        options: fiveOptions,
+        subject_id: 'pr:acme/service#42',
+        subject_revision: 'rev2',
+      },
+    });
+    const response = await handler(
+      cardActionEvent({
+        choiceId: null,
+        eventId: `evt_5opt_fail_${label.replaceAll(/\s+/g, '_')}`,
+        valueOverrides: {
+          protocol: 'agent_hitl_v1',
+          request_id: 'req_choice_1',
+          source_bot: 'reporter',
+          kind: 'single_choice',
+          select_field: 'selected_choice',
+          ...revisionField,
+        },
+        formValue: { selected_choice: 'opt_5' },
+      }),
+    );
+
+    assertStrictFeishuResponse(response);
+    assert.equal(response.toast.type, 'warning', label);
+    assert.match(response.toast.content, /对象版本已更新/, label);
+    assert.equal(hasInteractive(response.card.data), false, label);
+    assert.match(JSON.stringify(response.card.data), /已失效/, label);
+    await handler.waitForIdle();
+    assert.equal(forwarded.length, 0, label);
+    assert.equal(store.get('req_choice_1').status, 'pending', label);
+  }
+});
+
+test('5-option single_choice form submit without subject_revision on stored request still resolves', async (t) => {
+  const fiveOptions = [
+    { id: 'opt_1', label: '方案 1' },
+    { id: 'opt_2', label: '方案 2' },
+    { id: 'opt_3', label: '方案 3' },
+    { id: 'opt_4', label: '方案 4' },
+    { id: 'opt_5', label: '方案 5' },
+  ];
+  const { handler, forwarded, store } = setup(t, {
+    requestOverrides: {
+      kind: 'single_choice',
+      options: fiveOptions,
+    },
+  });
+  const response = await handler(
+    cardActionEvent({
+      choiceId: null,
+      eventId: 'evt_5opt_no_rev',
+      valueOverrides: {
+        protocol: 'agent_hitl_v1',
+        request_id: 'req_choice_1',
+        source_bot: 'reporter',
+        kind: 'single_choice',
+        select_field: 'selected_choice',
+      },
+      formValue: { selected_choice: 'opt_3' },
+    }),
+  );
+
+  assertStrictFeishuResponse(response);
+  assert.equal(response.toast.type, 'info');
+  await handler.waitForIdle();
+  assert.equal(forwarded.length, 1);
+  assert.equal(forwarded[0].choice_id, 'opt_3');
+  assert.equal(store.get('req_choice_1').status, 'resolved');
+});
+
 test('a redelivered event after resolution returns the locked card once', async (t) => {
   const { handler, forwarded } = setup(t);
   await handler(cardActionEvent());

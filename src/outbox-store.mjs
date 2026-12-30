@@ -1327,7 +1327,7 @@ export function createOutboxStore({
   /**
    * @param {string} kind
    * @param {any} identity
-   * @param {{ replacePending?: boolean, webhookDeliveredAt?: string | null }} [opts]
+   * @param {{ replacePending?: boolean, reconcileDelivered?: boolean, webhookDeliveredAt?: string | null }} [opts]
    */
   function enqueueUnique(kind, identity, opts = {}) {
     const valid = validateIdentity(kind, identity);
@@ -1338,6 +1338,8 @@ export function createOutboxStore({
       kind === 'webhook' && typeof opts?.webhookDeliveredAt === 'string' && opts.webhookDeliveredAt.trim() !== ''
         ? opts.webhookDeliveredAt
         : null;
+    const reconcileDelivered =
+      opts?.reconcileDelivered === true && kind === 'webhook' && requestedWebhookDeliveredAt !== null;
     // Custom per-entry maxAttempts/maxDefers (from identity or payload) overrides store default.
     const entryMaxAttempts =
       Number.isInteger(identity?.maxAttempts) && identity.maxAttempts >= 1
@@ -1352,16 +1354,29 @@ export function createOutboxStore({
           ? identity.payload.maxDefers
           : undefined;
     const existing = highestRevision(outboxId);
+    let fellThroughFromCompact = false;
     if (existing.entry) {
-      if (replacePending && kind === 'webhook' && existing.entry.state === 'pending') {
+      if ((replacePending && kind === 'webhook' && existing.entry.state === 'pending') || reconcileDelivered) {
         let current = existing;
         for (let attempt = 0; attempt < 4; attempt += 1) {
           if (attempt > 0) {
             current = highestRevision(outboxId, { forceScan: true });
           }
-          if (!current.entry || current.corrupt || current.entry.state !== 'pending') {
+          if (!current.entry) {
+            if (!current.corrupt && reconcileDelivered) {
+              fellThroughFromCompact = true;
+              break;
+            }
+            return { ...existing.entry, outbox_id: outboxId, already_enqueued: true };
+          }
+          if (current.corrupt) {
             return { ...(current.entry ?? existing.entry), outbox_id: outboxId, already_enqueued: true };
           }
+          if (!reconcileDelivered && current.entry.state !== 'pending') {
+            return { ...current.entry, outbox_id: outboxId, already_enqueued: true };
+          }
+          const nextGeneration =
+            current.entry.state === 'pending' ? current.entry.generation : current.entry.generation + 1;
           const nextWebhookDeliveredAt = requestedWebhookDeliveredAt ?? entryWebhookDeliveredAt(current.entry);
           const replacement = buildEnvelope(outboxId, kind, 'pending', {
             attempts: 0,
@@ -1370,7 +1385,7 @@ export function createOutboxStore({
             maxDefers: entryMaxDefersOpt ?? entryMaxDefers(current.entry),
             webhookDeliveredAt: nextWebhookDeliveredAt,
             leaseId: null,
-            generation: current.entry.generation,
+            generation: nextGeneration,
             nextAttemptAt: isoNow(clock()),
             leaseExpiresAt: null,
             error: null,
@@ -1389,10 +1404,13 @@ export function createOutboxStore({
             };
           }
         }
-        const fresh = highestRevision(outboxId, { forceScan: true });
-        return { ...(fresh.entry ?? existing.entry), outbox_id: outboxId, already_enqueued: true };
+        if (!fellThroughFromCompact) {
+          const fresh = highestRevision(outboxId, { forceScan: true });
+          return { ...(fresh.entry ?? existing.entry), outbox_id: outboxId, already_enqueued: true };
+        }
+      } else {
+        return { ...existing.entry, outbox_id: outboxId, already_enqueued: true };
       }
-      return { ...existing.entry, outbox_id: outboxId, already_enqueued: true };
     }
     if (!existing.corrupt) {
       const archived = highestArchiveRevision(outboxId);
@@ -1400,6 +1418,37 @@ export function createOutboxStore({
         throw new OutboxStoreError(`Archived outbox entry is corrupt (${outboxId}); refusing to re-enqueue.`);
       }
       if (archived.entry) {
+        if (reconcileDelivered) {
+          const reactivated = buildEnvelope(outboxId, kind, 'pending', {
+            attempts: 0,
+            maxAttempts: entryMaxAttempts ?? archived.entry.max_attempts,
+            deferCount: 0,
+            maxDefers: entryMaxDefersOpt ?? entryMaxDefers(archived.entry),
+            webhookDeliveredAt: requestedWebhookDeliveredAt,
+            leaseId: null,
+            generation: archived.entry.generation + 1,
+            nextAttemptAt: isoNow(clock()),
+            leaseExpiresAt: null,
+            error: null,
+            identity: valid,
+            payload: identity?.payload ?? {},
+            createdAt: archived.entry.created_at,
+          });
+          reactivated.revision = archived.entry.revision + 1;
+          const published = publish(reactivated.revision, reactivated);
+          if (published.ok) {
+            return {
+              ...(published.entry ?? reactivated),
+              outbox_id: outboxId,
+              already_enqueued: true,
+              replaced: true,
+            };
+          }
+          const fresh = highestRevision(outboxId, { forceScan: true });
+          if (fresh.entry) {
+            return { ...fresh.entry, outbox_id: outboxId, already_enqueued: true };
+          }
+        }
         return { ...archived.entry, outbox_id: outboxId, already_enqueued: true };
       }
     }
@@ -2288,7 +2337,7 @@ export function createOutboxStore({
           if (archivedRes.ok) {
             archiveTouched = true;
             if (archivedRes.created) newlyArchivedCount += 1;
-            if (archivedRes.conflict) hadArchiveConflict = true;
+            if (archivedRes.conflict || items[0].revision > 1) hadArchiveConflict = true;
             for (const item of items) {
               unlinkBestEffort(path.join(storeDir, item.name));
             }
@@ -2322,7 +2371,7 @@ export function createOutboxStore({
       if (archivedRes.ok) {
         archiveTouched = true;
         if (archivedRes.created) newlyArchivedCount += 1;
-        if (archivedRes.conflict) hadArchiveConflict = true;
+        if (archivedRes.conflict || items[0].revision > 1) hadArchiveConflict = true;
         unlinkBestEffort(entryPath(storeDir, outboxId, tombstone.revision));
         deleteHotIndexRecord(outboxId);
       }
@@ -2442,7 +2491,7 @@ export function createOutboxStore({
               if (archivedRes.ok) {
                 archiveTouched = true;
                 if (archivedRes.created) newlyArchivedCount += 1;
-                if (archivedRes.conflict) hadArchiveConflict = true;
+                if (archivedRes.conflict || items[0].revision > 1) hadArchiveConflict = true;
                 await Promise.all(items.map((item) => unlinkBestEffortAsync(path.join(storeDir, item.name))));
                 deleteHotIndexRecord(outboxId);
                 hotMutationVersion += 1;
@@ -2480,7 +2529,7 @@ export function createOutboxStore({
           if (archivedRes.ok) {
             archiveTouched = true;
             if (archivedRes.created) newlyArchivedCount += 1;
-            if (archivedRes.conflict) hadArchiveConflict = true;
+            if (archivedRes.conflict || items[0].revision > 1) hadArchiveConflict = true;
             await unlinkBestEffortAsync(entryPath(storeDir, outboxId, tombstone.revision));
             deleteHotIndexRecord(outboxId);
           }
@@ -2565,9 +2614,17 @@ export function createOutboxStore({
     return cancelled ? { compacted, pruned, cancelled: true } : { compacted, pruned };
   }
 
+  function archiveDedupCandidateRevs({ minRev, maxRev }) {
+    const candidates = [maxRev + 1, maxRev];
+    if (minRev > 1 && minRev - 1 !== maxRev) {
+      candidates.push(minRev - 1);
+    }
+    return candidates;
+  }
+
   function deduplicateArchiveSummaryCounts(archiveCounts, seenHotRevs) {
-    for (const [outboxId, maxHotRev] of seenHotRevs.entries()) {
-      for (const candidateRev of [maxHotRev, maxHotRev + 1]) {
+    for (const [outboxId, revRange] of seenHotRevs.entries()) {
+      for (const candidateRev of archiveDedupCandidateRevs(revRange)) {
         const candidatePath = entryPath(archiveDir, outboxId, candidateRev);
         if (!probePathExists(candidatePath)) continue;
         const read = readText(candidatePath);
@@ -2586,8 +2643,8 @@ export function createOutboxStore({
   }
 
   async function deduplicateArchiveSummaryCountsAsync(archiveCounts, seenHotRevs) {
-    for (const [outboxId, maxHotRev] of seenHotRevs.entries()) {
-      for (const candidateRev of [maxHotRev, maxHotRev + 1]) {
+    for (const [outboxId, revRange] of seenHotRevs.entries()) {
+      for (const candidateRev of archiveDedupCandidateRevs(revRange)) {
         const candidatePath = entryPath(archiveDir, outboxId, candidateRev);
         if (!(await probePathExistsAsync(candidatePath))) continue;
         const read = await readTextAsync(candidatePath);
@@ -2613,7 +2670,10 @@ export function createOutboxStore({
     const seenHotRevs = new Map();
     for (const [outboxId, items] of groupEntries(hotNames, OUTBOX_REV_PREFIX_RE).entries()) {
       seenHotIds.add(outboxId);
-      seenHotRevs.set(outboxId, items[items.length - 1].revision);
+      seenHotRevs.set(outboxId, {
+        minRev: items[0].revision,
+        maxRev: items[items.length - 1].revision,
+      });
       const scan = readRevisions(outboxId, items);
       if (scan.corruptCount > 0) {
         counts.corrupt += 1;
@@ -2701,7 +2761,10 @@ export function createOutboxStore({
     const seenHotRevs = new Map();
     const hotGrouped = groupEntries(hotNames, OUTBOX_REV_PREFIX_RE);
     for (const [outboxId, items] of hotGrouped.entries()) {
-      seenHotRevs.set(outboxId, items[items.length - 1].revision);
+      seenHotRevs.set(outboxId, {
+        minRev: items[0].revision,
+        maxRev: items[items.length - 1].revision,
+      });
     }
     const hotResults = await scanHighestRevisionsAsync(storeDir, hotGrouped);
     for (const res of hotResults) {

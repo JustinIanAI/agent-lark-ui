@@ -1857,3 +1857,463 @@ test('regression: live callback non-terminal commitResolved refusal after HTTP 2
   await handler2.waitForIdle();
   assert.equal(outbox2.list({ state: 'pending' }).length, 0);
 });
+
+test('regression: post-2xx commitResolved throw reconciles dead_letter outbox entry and resolves hitlStore on next drain with zero duplicate webhook POSTs', async (t) => {
+  const { createOutboxStore } = await import('../src/outbox-store.mjs');
+  const { createOutboxDeliverer } = await import('../src/outbox-runtime.mjs');
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+
+  const dir = tmpDir(t);
+  let clockMs = Date.parse('2026-12-15T14:32:00.000Z');
+  const now = () => new Date(clockMs).toISOString();
+
+  const hitlStore = new HitlRequestStore({ filePath: path.join(dir, 'hitl.json'), now });
+  const req = normalizeDecisionRequest({
+    request_id: 'req_reconcile_dead_1',
+    source_bot: 'assistant',
+    kind: 'approval',
+    title: 'Approve release',
+    summary: 'Confirm release',
+    options: [
+      { id: 'approve', label: 'Approve' },
+      { id: 'reject', label: 'Reject' },
+    ],
+  });
+  hitlStore.register(req, { message_id: 'om_dead_1', chat_id: 'oc_1', created_at: now() });
+
+  const outboxStore = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now,
+    maxAttempts: 1,
+  });
+
+  // Seed a dead_letter webhook entry from an earlier outage.
+  const seeded = outboxStore.enqueueUnique('webhook', {
+    request_id: 'req_reconcile_dead_1',
+    execution_id: null,
+    payload: { request_id: 'req_reconcile_dead_1', choice_id: 'approve' },
+  });
+  const claimed = outboxStore.claimNext(now());
+  assert.ok(claimed);
+  const dead = outboxStore.markFailed(seeded.outbox_id, claimed.lease_id, 'http 503', {
+    generation: claimed.generation,
+    now: now(),
+  });
+  assert.equal(dead.state, 'dead_letter');
+
+  // Retry click succeeds 2xx, then commitResolved throws once.
+  const origCommitResolved = hitlStore.commitResolved.bind(hitlStore);
+  let commitCalls = 0;
+  hitlStore.commitResolved = (...args) => {
+    commitCalls += 1;
+    if (commitCalls === 1) throw new Error('transient commit failure');
+    return origCommitResolved(...args);
+  };
+
+  let webhookPosts = 0;
+  const { logger } = captureLogger();
+  const handler = createCardActionHandler({
+    config: makeConfig({ webhookUrl: 'https://agent.example.com/hook' }),
+    hitlStore,
+    outboxStore,
+    logger,
+    forwardToWebhook: async () => {
+      webhookPosts += 1;
+      return { ok: true };
+    },
+    patchCard: async () => {},
+    now,
+  });
+
+  clockMs += 1_000;
+  const deliveredAt = now();
+  const ack = await handler(
+    cardActionEvent({
+      requestId: 'req_reconcile_dead_1',
+      choiceId: 'approve',
+      eventId: 'evt_reconcile_dead_1',
+    }),
+  );
+  assertStrictFeishuResponse(ack);
+  await handler.waitForIdle();
+
+  assert.equal(webhookPosts, 1);
+  assert.equal(hitlStore.get('req_reconcile_dead_1').status, 'pending');
+  const pending = outboxStore.list({ state: 'pending' });
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].webhook_delivered_at, deliveredAt);
+
+  // Next drain reconciles hitlStore to resolved with zero additional webhook POSTs.
+  clockMs += 1_000;
+  const deliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => {
+      webhookPosts += 1;
+      return { ok: true, status: 200, text: async () => '{}' };
+    },
+    hitlStore,
+    outboxStore,
+    patchCard: async () => {},
+  });
+  const worker = createOutboxWorker({ store: outboxStore, deliver, now });
+  const drainRes = await worker.drainAll();
+  assert.equal(drainRes.delivered, 1);
+  assert.equal(webhookPosts, 1, 'drain must not re-POST already-delivered webhook');
+  assert.equal(hitlStore.get('req_reconcile_dead_1').status, 'resolved');
+  assert.equal(hitlStore.get('req_reconcile_dead_1').resolution.choice_id, 'approve');
+});
+
+test('regression: post-2xx commitResolved throw with new choice_id supersedes in_flight outbox entry, fences stale worker, and resolves new choice_id with zero duplicate webhook POSTs', async (t) => {
+  const { createOutboxStore } = await import('../src/outbox-store.mjs');
+  const { createOutboxDeliverer } = await import('../src/outbox-runtime.mjs');
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+
+  const dir = tmpDir(t);
+  let clockMs = Date.parse('2026-12-15T14:32:00.000Z');
+  const now = () => new Date(clockMs).toISOString();
+
+  const hitlStore = new HitlRequestStore({ filePath: path.join(dir, 'hitl.json'), now });
+  const req = normalizeDecisionRequest({
+    request_id: 'req_reconcile_inflight_1',
+    source_bot: 'assistant',
+    kind: 'approval',
+    title: 'Approve migration',
+    summary: 'Confirm migration',
+    options: [
+      { id: 'approve', label: 'Approve' },
+      { id: 'reject', label: 'Reject' },
+    ],
+  });
+  hitlStore.register(req, { message_id: 'om_inflight_1', chat_id: 'oc_1', created_at: now() });
+
+  const outboxStore = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now,
+    maxAttempts: 3,
+    leaseMs: 30_000,
+  });
+
+  // Seed an older pending webhook entry with choice_id: 'approve'.
+  outboxStore.enqueueUnique('webhook', {
+    request_id: 'req_reconcile_inflight_1',
+    execution_id: null,
+    payload: {
+      request_id: 'req_reconcile_inflight_1',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      triggered_at: now(),
+    },
+  });
+
+  // Start a stale worker that claims the entry and pauses mid-delivery (simulated slow failure).
+  /** @type {() => void} */
+  let releaseStaleWorker = () => {};
+  /** @type {() => void} */
+  let staleWorkerClaimed = () => {};
+  const staleWorkerStarted = new Promise((resolve) => {
+    staleWorkerClaimed = () => resolve(undefined);
+  });
+  const staleWorkerGate = new Promise((resolve) => {
+    releaseStaleWorker = () => resolve(undefined);
+  });
+  const staleWorker = createOutboxWorker({
+    store: outboxStore,
+    deliver: async () => {
+      staleWorkerClaimed();
+      await staleWorkerGate;
+      return { ok: false, error: 'stale upstream timeout' };
+    },
+    now,
+  });
+  const staleDrainPromise = staleWorker.drainOnce();
+  await staleWorkerStarted;
+  assert.equal(outboxStore.list({ state: 'in_flight' }).length, 1);
+
+  // While the stale worker is in_flight, approver clicks 'reject', webhook returns 2xx, and commitResolved throws once.
+  const origCommitResolved = hitlStore.commitResolved.bind(hitlStore);
+  let commitCalls = 0;
+  hitlStore.commitResolved = (...args) => {
+    commitCalls += 1;
+    if (commitCalls === 1) throw new Error('transient commit failure');
+    return origCommitResolved(...args);
+  };
+
+  const liveChoices = [];
+  let webhookPosts = 0;
+  const { logger } = captureLogger();
+  const handler = createCardActionHandler({
+    config: makeConfig({ webhookUrl: 'https://agent.example.com/hook' }),
+    hitlStore,
+    outboxStore,
+    logger,
+    forwardToWebhook: async (payload) => {
+      webhookPosts += 1;
+      liveChoices.push(payload.choice_id);
+      return { ok: true };
+    },
+    patchCard: async () => {},
+    now,
+  });
+
+  clockMs += 1_000;
+  const deliveredAt = now();
+  const ack = await handler(
+    cardActionEvent({
+      requestId: 'req_reconcile_inflight_1',
+      choiceId: 'reject',
+      eventId: 'evt_reconcile_inflight_reject',
+    }),
+  );
+  assertStrictFeishuResponse(ack);
+  await handler.waitForIdle();
+
+  assert.deepEqual(liveChoices, ['reject']);
+  assert.equal(webhookPosts, 1);
+
+  // Let the stale worker finish and attempt markFailed -> must be fenced!
+  releaseStaleWorker();
+  const staleRes = await staleDrainPromise;
+  assert.equal(staleRes.fenced, 1, 'stale worker must fail closed as fenced');
+  assert.equal(staleRes.failed, 0);
+
+  // Entry remains pending with new choice_id ('reject') and webhook_delivered_at preserved.
+  const pending = outboxStore.list({ state: 'pending' });
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].payload.choice_id, 'reject');
+  assert.equal(pending[0].webhook_delivered_at, deliveredAt);
+
+  // Next drain reconciles hitlStore to 'reject' with zero duplicate webhook POSTs.
+  clockMs += 1_000;
+  const deliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => {
+      webhookPosts += 1;
+      return { ok: true, status: 200, text: async () => '{}' };
+    },
+    hitlStore,
+    outboxStore,
+    patchCard: async () => {},
+  });
+  const reconcileWorker = createOutboxWorker({ store: outboxStore, deliver, now });
+  const drainRes = await reconcileWorker.drainAll();
+  assert.equal(drainRes.delivered, 1);
+  assert.equal(webhookPosts, 1, 'zero duplicate webhook POSTs allowed');
+  assert.equal(hitlStore.get('req_reconcile_inflight_1').status, 'resolved');
+  assert.equal(hitlStore.get('req_reconcile_inflight_1').resolution.choice_id, 'reject');
+});
+
+test('regression: post-2xx commitResolved throw reactivates archived compacted outbox entry with accurate status()/statusAsync() counts and resolves hitlStore on drain', async (t) => {
+  const { createOutboxStore, OUTBOX_COMPACT_AFTER_MS } = await import('../src/outbox-store.mjs');
+  const { createOutboxDeliverer } = await import('../src/outbox-runtime.mjs');
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+
+  const dir = tmpDir(t);
+  let clockMs = Date.parse('2026-12-15T14:32:00.000Z');
+  const now = () => new Date(clockMs).toISOString();
+
+  const hitlStore = new HitlRequestStore({ filePath: path.join(dir, 'hitl.json'), now });
+  const req = normalizeDecisionRequest({
+    request_id: 'req_reconcile_archived_1',
+    source_bot: 'assistant',
+    kind: 'approval',
+    title: 'Approve archived retry',
+    summary: 'Confirm archived retry',
+    options: [
+      { id: 'approve', label: 'Approve' },
+      { id: 'reject', label: 'Reject' },
+    ],
+  });
+  hitlStore.register(req, { message_id: 'om_archived_1', chat_id: 'oc_1', created_at: now() });
+
+  const outboxStore = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now,
+    maxAttempts: 1,
+    tombstoneRetentionMs: null,
+  });
+
+  // Dead-letter and compact the initial failed outbox entry into archiveDir.
+  const seeded = outboxStore.enqueueUnique('webhook', {
+    request_id: 'req_reconcile_archived_1',
+    execution_id: null,
+    payload: { request_id: 'req_reconcile_archived_1', choice_id: 'approve' },
+  });
+  const claimed = outboxStore.claimNext(now());
+  assert.ok(claimed);
+  outboxStore.markFailed(seeded.outbox_id, claimed.lease_id, 'http 503', {
+    generation: claimed.generation,
+    now: now(),
+  });
+  clockMs += OUTBOX_COMPACT_AFTER_MS + 1_000;
+  assert.equal(outboxStore.compact(clockMs).compacted, 1);
+  await new Promise((resolve) => setTimeout(resolve, 35));
+
+  // Retry click succeeds 2xx, then commitResolved throws once.
+  const origCommitResolved = hitlStore.commitResolved.bind(hitlStore);
+  let commitCalls = 0;
+  hitlStore.commitResolved = (...args) => {
+    commitCalls += 1;
+    if (commitCalls === 1) throw new Error('transient commit failure');
+    return origCommitResolved(...args);
+  };
+
+  let webhookPosts = 0;
+  const { logger } = captureLogger();
+  const handler = createCardActionHandler({
+    config: makeConfig({ webhookUrl: 'https://agent.example.com/hook' }),
+    hitlStore,
+    outboxStore,
+    logger,
+    forwardToWebhook: async () => {
+      webhookPosts += 1;
+      return { ok: true };
+    },
+    patchCard: async () => {},
+    now,
+  });
+
+  clockMs += 1_000;
+  const deliveredAt = now();
+  const ack = await handler(
+    cardActionEvent({
+      requestId: 'req_reconcile_archived_1',
+      choiceId: 'approve',
+      eventId: 'evt_reconcile_archived_1',
+    }),
+  );
+  assertStrictFeishuResponse(ack);
+  await handler.waitForIdle();
+
+  assert.equal(webhookPosts, 1);
+  const pending = outboxStore.list({ state: 'pending' });
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].revision, 5);
+  assert.equal(pending[0].webhook_delivered_at, deliveredAt);
+
+  const expectedStatus = {
+    pending: 1,
+    in_flight: 0,
+    delivered: 0,
+    dead_letter: 0,
+    compacted: 0,
+    corrupt: 0,
+  };
+  assert.deepEqual(outboxStore.status(), expectedStatus);
+  assert.deepEqual(await outboxStore.statusAsync(), expectedStatus);
+
+  // Drain resolves hitlStore with zero duplicate webhook POSTs.
+  clockMs += 1_000;
+  const deliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => {
+      webhookPosts += 1;
+      return { ok: true, status: 200, text: async () => '{}' };
+    },
+    hitlStore,
+    outboxStore,
+    patchCard: async () => {},
+  });
+  const worker = createOutboxWorker({ store: outboxStore, deliver, now });
+  const drainRes = await worker.drainAll();
+  assert.equal(drainRes.delivered, 1);
+  assert.equal(webhookPosts, 1);
+  assert.equal(hitlStore.get('req_reconcile_archived_1').status, 'resolved');
+});
+
+test('regression: non-terminal commitResolved refusal reconciles dead_letter entry and logs structured warning when reconciliation returns non-pending entry', async (t) => {
+  const { createOutboxStore } = await import('../src/outbox-store.mjs');
+  const dir = tmpDir(t);
+  const now = () => '2026-12-15T14:32:00.000Z';
+
+  // Case 1: non-terminal refusal with pre-existing dead_letter outbox entry -> reactivates to pending
+  const hitlStore1 = new HitlRequestStore({ filePath: path.join(dir, 'hitl-ref1.json'), now });
+  hitlStore1.register(
+    normalizeDecisionRequest({
+      request_id: 'req_refusal_dead_1',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Refusal over dead_letter',
+      summary: 'Test',
+    }),
+    { message_id: 'om_ref_dead_1', chat_id: 'oc_1', created_at: now() },
+  );
+  hitlStore1.commitResolved = () => ({
+    ok: false,
+    reason: 'lease_mismatch',
+    record: { status: 'pending', request: hitlStore1.get('req_refusal_dead_1').request },
+  });
+  const outbox1 = createOutboxStore({ filePath: path.join(dir, 'outbox-ref1.json'), now, maxAttempts: 1 });
+  const seeded = outbox1.enqueueUnique('webhook', {
+    request_id: 'req_refusal_dead_1',
+    execution_id: null,
+    payload: { request_id: 'req_refusal_dead_1', choice_id: 'approve' },
+  });
+  const c1 = outbox1.claimNext(now());
+  assert.ok(c1);
+  outbox1.markFailed(seeded.outbox_id, c1.lease_id, 'http 503', { generation: c1.generation, now: now() });
+  assert.equal(outbox1.list({ state: 'dead_letter' }).length, 1);
+
+  const { lines: lines1, logger: logger1 } = captureLogger();
+  const handler1 = createCardActionHandler({
+    config: makeConfig({ webhookUrl: 'https://agent.example.com/hook' }),
+    hitlStore: hitlStore1,
+    outboxStore: outbox1,
+    logger: logger1,
+    forwardToWebhook: async () => ({ ok: true }),
+    patchCard: async () => {},
+    now,
+  });
+  await handler1(cardActionEvent({ requestId: 'req_refusal_dead_1', choiceId: 'approve', eventId: 'evt_ref_dead_1' }));
+  await handler1.waitForIdle();
+  const pending1 = outbox1.list({ state: 'pending' });
+  assert.equal(pending1.length, 1);
+  assert.equal(pending1[0].webhook_delivered_at, '2026-12-15T14:32:00.000Z');
+  assert.equal(
+    lines1.some((l) => l.includes('Post-delivery webhook reconciliation did not yield')),
+    false,
+  );
+
+  // Case 2: if enqueueUnique returns a non-pending entry (or missing webhook_delivered_at), log structured warning
+  const hitlStore2 = new HitlRequestStore({ filePath: path.join(dir, 'hitl-ref2.json'), now });
+  hitlStore2.register(
+    normalizeDecisionRequest({
+      request_id: 'req_refusal_warn_1',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Warn on non-pending reconciliation',
+      summary: 'Test',
+    }),
+    { message_id: 'om_ref_warn_1', chat_id: 'oc_1', created_at: now() },
+  );
+  hitlStore2.commitResolved = () => {
+    throw new Error('commit failed');
+  };
+  /** @type {any} */
+  let observedOpts = null;
+  const stubOutbox = {
+    enqueueUnique: (_kind, _identity, opts) => {
+      observedOpts = opts;
+      return { outbox_id: 'o-stub', state: 'dead_letter', webhook_delivered_at: null };
+    },
+  };
+  const { lines: lines2, logger: logger2 } = captureLogger();
+  const handler2 = createCardActionHandler({
+    config: makeConfig({ webhookUrl: 'https://agent.example.com/hook' }),
+    hitlStore: hitlStore2,
+    outboxStore: stubOutbox,
+    logger: logger2,
+    forwardToWebhook: async () => ({ ok: true }),
+    patchCard: async () => {},
+    now,
+  });
+  await handler2(cardActionEvent({ requestId: 'req_refusal_warn_1', choiceId: 'approve', eventId: 'evt_ref_warn_1' }));
+  await handler2.waitForIdle();
+  assert.equal(observedOpts?.reconcileDelivered, true);
+  assert.equal(observedOpts?.replacePending, true);
+  assert.equal(observedOpts?.webhookDeliveredAt, '2026-12-15T14:32:00.000Z');
+  assert.equal(
+    lines2.some((l) => l.includes('Post-delivery webhook reconciliation did not yield')),
+    true,
+    'must log structured warning when reconciliation returns non-pending entry',
+  );
+});

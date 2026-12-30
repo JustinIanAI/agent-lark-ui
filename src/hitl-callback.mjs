@@ -73,11 +73,16 @@ function extractChoiceId(value, action) {
   if (formValue) {
     const field =
       typeof value?.select_field === 'string' && value.select_field ? value.select_field : 'selected_choice';
-    const selected = formValue[field];
+    const selected = Object.hasOwn(formValue, field) ? formValue[field] : undefined;
     if (typeof selected === 'string' && selected.trim() !== '') {
       return selected.trim();
     }
-    if (typeof formValue.selected_choice === 'string' && formValue.selected_choice.trim() !== '') {
+    if (
+      field !== 'selected_choice' &&
+      Object.hasOwn(formValue, 'selected_choice') &&
+      typeof formValue.selected_choice === 'string' &&
+      formValue.selected_choice.trim() !== ''
+    ) {
       return formValue.selected_choice.trim();
     }
   }
@@ -772,25 +777,27 @@ export function createCardActionHandler({
 
     // 2. Protocol validation (agent_hitl_v1 or legacy orca_hitl_v1).
     const parsedValue = parseActionValue(value);
-    if (!parsedValue && value && typeof value === 'object' && !SUPPORTED_PROTOCOLS.has(value.protocol)) {
-      logger?.warn?.('Feishu card action rejected: unsupported protocol', {
-        protocol: value.protocol ?? null,
-        request_id: requestId || '(unknown)',
-        operator_open_id: operatorOpenId,
-      });
+    if (!parsedValue) {
+      if (!value || typeof value !== 'object' || !SUPPORTED_PROTOCOLS.has(value.protocol)) {
+        logger?.warn?.('Feishu card action rejected: unsupported protocol', {
+          protocol: value?.protocol ?? null,
+          request_id: requestId || '(unknown)',
+          operator_open_id: operatorOpenId,
+        });
+        return toast('error', '无法识别的决策协议');
+      }
+      if (requestId && !REQUEST_ID_RE.test(requestId)) {
+        logger?.warn?.('Feishu card action references an invalid request_id', {
+          request_id: requestId,
+          operator_open_id: operatorOpenId,
+          event_id: eventId || null,
+        });
+        return toast('error', '该决策不存在或已失效');
+      }
       return toast('error', '无法识别的决策协议');
     }
 
-    const recordId = parsedValue?.request_id ?? requestId;
-    if (!recordId) return toast('error', '无法识别的决策协议');
-    if (!REQUEST_ID_RE.test(recordId)) {
-      logger?.warn?.('Feishu card action references an invalid request_id', {
-        request_id: recordId,
-        operator_open_id: operatorOpenId,
-        event_id: eventId || null,
-      });
-      return toast('error', '该决策不存在或已失效');
-    }
+    const recordId = parsedValue.request_id;
 
     // 3. Local state lookup and idempotency checks (all synchronous).
     let record = hitlStore.get(recordId);
@@ -860,7 +867,7 @@ export function createCardActionHandler({
       typeof record.request?.subject_revision === 'string' && record.request.subject_revision.trim() !== ''
         ? record.request.subject_revision.trim()
         : null;
-    if (storedRevision !== null && /** @type {any} */ (parsedValue)?.subject_revision !== storedRevision) {
+    if (storedRevision !== null && parsedValue.subject_revision !== storedRevision) {
       logger?.warn?.('Feishu card action rejected: subject_revision mismatch', {
         request_id: recordId,
         operator_open_id: operatorOpenId,
@@ -922,10 +929,10 @@ export function createCardActionHandler({
     }
 
     // 4. Parse the selected option from button or form payloads.
-    if (!parsedValue?.choice_id && !action?.form_value) {
+    if (!parsedValue.choice_id && !action?.form_value) {
       return toast('error', '无法识别的决策协议');
     }
-    const choiceId = extractChoiceId(parsedValue ?? value, action);
+    const choiceId = extractChoiceId(parsedValue, action);
     if (!choiceId) return toast('error', '请先选择一个选项');
     const option = (record.request.options ?? []).find((entry) => entry.id === choiceId);
     if (!option) {

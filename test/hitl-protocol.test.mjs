@@ -200,6 +200,77 @@ test('parseActionValue accepts both agent_hitl_v1 and legacy orca_hitl_v1', () =
   assert.equal(parseActionValue(null), null);
 });
 
+test('parseActionValue parses select_static form payloads for agent_hitl_v1 and orca_hitl_v1', () => {
+  const formValue = {
+    protocol: 'agent_hitl_v1',
+    request_id: 'req_form_1',
+    source_bot: 'router',
+    kind: 'single_choice',
+    select_field: 'selected_choice',
+    item_id: 42,
+    goal_id: 'goal_form',
+    subject_revision: '  rev-2  ',
+  };
+  assert.deepEqual(parseActionValue(formValue), {
+    protocol: 'agent_hitl_v1',
+    request_id: 'req_form_1',
+    source_bot: 'router',
+    item_id: 42,
+    goal_id: 'goal_form',
+    select_field: 'selected_choice',
+    kind: 'single_choice',
+    subject_revision: 'rev-2',
+  });
+  assert.deepEqual(parseActionValue({ ...formValue, protocol: 'orca_hitl_v1' }), {
+    protocol: 'orca_hitl_v1',
+    request_id: 'req_form_1',
+    source_bot: 'router',
+    item_id: 42,
+    goal_id: 'goal_form',
+    select_field: 'selected_choice',
+    kind: 'single_choice',
+    subject_revision: 'rev-2',
+  });
+
+  const minimalForm = parseActionValue({
+    protocol: 'orca_hitl_v1',
+    request_id: 'req_form_min',
+    source_bot: 'reporter',
+    select_field: '  custom_select  ',
+    subject_revision: '   ',
+  });
+  assert.deepEqual(minimalForm, {
+    protocol: 'orca_hitl_v1',
+    request_id: 'req_form_min',
+    source_bot: 'reporter',
+    item_id: null,
+    goal_id: null,
+    select_field: 'custom_select',
+  });
+  assert.equal('choice_id' in minimalForm, false);
+  assert.equal('kind' in minimalForm, false);
+  assert.equal('subject_revision' in minimalForm, false);
+
+  // Reject payloads missing both choice_id and select_field, or with invalid values.
+  assert.equal(
+    parseActionValue({
+      protocol: 'agent_hitl_v1',
+      request_id: 'req_missing',
+      source_bot: 'router',
+    }),
+    null,
+  );
+  assert.equal(parseActionValue({ ...formValue, select_field: '' }), null);
+  assert.equal(parseActionValue({ ...formValue, select_field: '   ' }), null);
+  assert.equal(parseActionValue({ ...formValue, select_field: null }), null);
+  assert.equal(parseActionValue({ ...formValue, select_field: 123 }), null);
+  assert.equal(parseActionValue({ ...formValue, choice_id: '' }), null);
+  assert.equal(parseActionValue({ ...formValue, choice_id: '   ' }), null);
+  assert.equal(parseActionValue({ ...formValue, choice_id: null }), null);
+  assert.equal(parseActionValue({ ...formValue, protocol: 'unknown_v1' }), null);
+  assert.equal(parseActionValue({ ...formValue, request_id: '__proto__' }), null);
+});
+
 test('protocol accepts optional option description and button_label fields', () => {
   const result = validateDecisionRequest(
     approval({

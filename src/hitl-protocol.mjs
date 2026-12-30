@@ -631,10 +631,11 @@ export function buildActionValue(request, choiceId) {
 }
 
 /**
- * Parse an inbound card action value. Returns null when it is not ours.
+ * Parse an inbound card action value (button or `select_static` form submit).
+ * Returns null when it is not ours or malformed.
  *
  * @param {unknown} value
- * @returns {null | {protocol: string, request_id: string, choice_id: string, source_bot: string, item_id: any, goal_id: any}}
+ * @returns {null | {protocol: string, request_id: string, choice_id?: string, select_field?: string, kind?: string, source_bot: string, item_id: any, goal_id: any, subject_revision?: string}}
  */
 export function parseActionValue(value) {
   if (!isPlainObject(value, { allowNullPrototype: false })) return null;
@@ -642,17 +643,34 @@ export function parseActionValue(value) {
   if (typeof value.request_id !== 'string' || !REQUEST_ID_RE.test(value.request_id)) {
     return null;
   }
-  if (typeof value.choice_id !== 'string' || value.choice_id.trim() === '') {
+  const hasChoiceId = value.choice_id !== undefined;
+  const hasSelectField = value.select_field !== undefined;
+  if (!hasChoiceId && !hasSelectField) {
     return null;
   }
+  if (hasChoiceId && (typeof value.choice_id !== 'string' || value.choice_id.trim() === '')) {
+    return null;
+  }
+  if (hasSelectField && (typeof value.select_field !== 'string' || value.select_field.trim() === '')) {
+    return null;
+  }
+  /** @type {{protocol: string, request_id: string, choice_id?: string, select_field?: string, kind?: string, source_bot: string, item_id: any, goal_id: any, subject_revision?: string}} */
   const parsed = {
     protocol: value.protocol,
     request_id: value.request_id,
-    choice_id: value.choice_id,
     source_bot: typeof value.source_bot === 'string' ? value.source_bot : '',
     item_id: value.item_id ?? null,
     goal_id: value.goal_id ?? null,
   };
+  if (hasChoiceId) {
+    parsed.choice_id = value.choice_id;
+  }
+  if (hasSelectField) {
+    parsed.select_field = value.select_field.trim();
+  }
+  if (typeof value.kind === 'string' && value.kind.trim() !== '') {
+    parsed.kind = value.kind.trim();
+  }
   if (typeof value.subject_revision === 'string' && value.subject_revision.trim() !== '') {
     parsed.subject_revision = value.subject_revision.trim();
   }

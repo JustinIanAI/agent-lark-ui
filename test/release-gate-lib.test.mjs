@@ -536,6 +536,85 @@ test('C9 skips post-release branch checks while preserving sanitization, explici
   assert.ok(sanitizeFailResult.checks.some((check) => check.name === 'sanitization' && check.status === 'FAIL'));
 });
 
+test('C9 post-release sanitization permits /tmp outside C9-SIGNOFF while enforcing strict block and release-docs rules', async () => {
+  const { repo, runGit, commitAll } = createGitRepo('c9-post-release-sanitization');
+  const notesPath = path.join(repo, 'docs', 'releases', `v${VERSION}.md`);
+  fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'agent-lark-ui', version: VERSION }));
+  fs.mkdirSync(path.join(repo, 'docs', 'releases'), { recursive: true });
+
+  const makeNotes = ({ outside = '', inside = '' } = {}) =>
+    [
+      `# agent-lark-ui v${VERSION} Release Notes`,
+      '',
+      '## Verification',
+      '',
+      '```bash',
+      `npm run gate:release -- --stage all-offline --codex-mode skip --report /tmp/v${VERSION}-release-gate.json`,
+      '```',
+      outside,
+      '<!-- C9-SIGNOFF:START -->',
+      '- Tarball SHA-256: `PENDING`',
+      '- Tarball source commit: `PENDING`',
+      '- Sign-off date (UTC): `PENDING`',
+      '- Operator role: `owner`',
+      inside,
+      '<!-- C9-SIGNOFF:END -->',
+      '',
+    ]
+      .filter((line) => line !== '')
+      .join('\n');
+
+  fs.writeFileSync(notesPath, makeNotes());
+  commitAll(`release v${VERSION}`);
+  runGit(['tag', '-a', `v${VERSION}`, '-m', `Release v${VERSION}`]);
+
+  fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'src', 'post-release.mjs'), 'export const shipped = true;\n');
+  commitAll('post-release change');
+
+  // 1. /tmp/... in ## Verification outside C9-SIGNOFF passes sanitization and returns SKIP.
+  const tmpOutside = await runC9({ repoRoot: repo, final: true, checkEvidence: true });
+  assert.equal(tmpOutside.status, 'SKIP', JSON.stringify(tmpOutside.failures));
+  assert.equal(tmpOutside.code, 'C9_POST_RELEASE_BRANCH');
+  assert.deepEqual(tmpOutside.failures, []);
+  assert.ok(tmpOutside.checks.some((check) => check.name === 'sanitization' && check.status === 'PASS'));
+
+  // 2. /tmp/... inside C9-SIGNOFF fails with C9_EVIDENCE_SANITIZATION (host_path).
+  fs.writeFileSync(notesPath, makeNotes({ inside: '- Evidence file: `/tmp/c9-signoff.json`' }));
+  commitAll('tmp path inside C9-SIGNOFF');
+  const tmpInside = await runC9({ repoRoot: repo, final: true, checkEvidence: true });
+  assert.equal(tmpInside.status, 'FAIL');
+  assert.equal(tmpInside.code, 'C9_EVIDENCE_SANITIZATION');
+  assert.ok(tmpInside.failures.some((failure) => failure.code === 'C9_EVIDENCE_SANITIZATION'));
+  const tmpInsideSanitization = tmpInside.checks.find((check) => check.name === 'sanitization');
+  assert.ok(tmpInsideSanitization, JSON.stringify(tmpInside.checks));
+  assert.equal(tmpInsideSanitization.status, 'FAIL');
+  assert.match(tmpInsideSanitization.detail, /\bhost_path\b/);
+
+  // 3. Host home path or secret outside C9-SIGNOFF fails with C9_EVIDENCE_SANITIZATION.
+  const aliceHomePath = ['', 'Us' + 'ers', 'alice', 'workspace'].join('/');
+  fs.writeFileSync(notesPath, makeNotes({ outside: `Local host path: ${aliceHomePath}` }));
+  commitAll('host home path outside C9-SIGNOFF');
+  const homeOutside = await runC9({ repoRoot: repo, final: true, checkEvidence: true });
+  assert.equal(homeOutside.status, 'FAIL');
+  assert.equal(homeOutside.code, 'C9_EVIDENCE_SANITIZATION');
+  const homeOutsideSanitization = homeOutside.checks.find((check) => check.name === 'sanitization');
+  assert.ok(homeOutsideSanitization, JSON.stringify(homeOutside.checks));
+  assert.equal(homeOutsideSanitization.status, 'FAIL');
+  assert.match(homeOutsideSanitization.detail, /\bmacos_home_path\b/);
+
+  const sentinelSecret = 'secret-' + 'sentinel';
+  fs.writeFileSync(notesPath, makeNotes({ outside: `Leaked token: ${sentinelSecret}` }));
+  commitAll('secret outside C9-SIGNOFF');
+  const secretOutside = await runC9({ repoRoot: repo, final: true, checkEvidence: true });
+  assert.equal(secretOutside.status, 'FAIL');
+  assert.equal(secretOutside.code, 'C9_EVIDENCE_SANITIZATION');
+  const secretOutsideSanitization = secretOutside.checks.find((check) => check.name === 'sanitization');
+  assert.ok(secretOutsideSanitization, JSON.stringify(secretOutside.checks));
+  assert.equal(secretOutsideSanitization.status, 'FAIL');
+  assert.match(secretOutsideSanitization.detail, /\bsentinel_secret\b/);
+});
+
 test('C4 captures blocked accesses before deleting its sandbox while keep=false', async () => {
   const repo = tempDir('c4-blocked');
   fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'agent-lark-ui', version: VERSION }));

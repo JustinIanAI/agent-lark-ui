@@ -663,9 +663,7 @@ function foldOversizedBlocks(text, profile, sink, folded) {
     // In CRLF input the line-ending `\r` of the last content line remains on
     // that line because lines split on `\n`; keep it on the replacement
     // placeholder line instead of folding it into the panel content.
-    const nextSegment = segments[segmentIndex + 1];
-    const carriesTrailingCr =
-      rawBlock.endsWith('\r') && nextSegment?.kind === 'gap' && nextSegment.lines.some((line) => line.includes('\r'));
+    const carriesTrailingCr = rawBlock.endsWith('\r') && segmentIndex + 1 < segments.length;
     const block = carriesTrailingCr ? rawBlock.slice(0, -1) : rawBlock;
     if (block.length <= limit) {
       outputLines.push(...segment.lines);
@@ -844,12 +842,13 @@ export function substituteFoldedMarkdown(markdown, folded) {
   const elements = [];
   let currentLines = [];
   for (const line of lines) {
-    if (panelByPlaceholder.has(line)) {
+    const key = line.endsWith('\r') ? line.slice(0, -1) : line;
+    if (panelByPlaceholder.has(key)) {
       if (currentLines.length > 0) {
         elements.push({ tag: 'markdown', content: currentLines.join('\n') });
         currentLines = [];
       }
-      elements.push(panelByPlaceholder.get(line));
+      elements.push(panelByPlaceholder.get(key));
     } else {
       currentLines.push(line);
     }

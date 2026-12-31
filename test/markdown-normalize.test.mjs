@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { applyGuardedCardPipeline } from '../src/blocks-guarded.mjs';
 import { FEISHU_CARD_V2_PROFILE } from '../src/im-capability.mjs';
 import { isClosingFence, matchOpeningFence } from '../src/internal/markdown-fence.mjs';
 import {
@@ -198,6 +199,38 @@ test('OVERSIZED_BLOCK_FOLDED treats CRLF blank lines as separators outside fence
   const secondPass = normalizeMarkdownForCard(result.text, { profile });
   assert.equal(secondPass.text, result.text);
   assert.equal(secondPass.folded.length, 0);
+});
+
+test('OVERSIZED_BLOCK_FOLDED preserves CRLF on a trailing EOF folded block', () => {
+  const profile = { ...FEISHU_CARD_V2_PROFILE, max_block_markdown: 50 };
+  const block = 'z'.repeat(80);
+  const result = normalizeMarkdownForCard(`${block}\r\n`, { profile });
+  assert.equal(result.folded.length, 1);
+  assert.equal(result.folded[0].content, block);
+  assert.equal(result.text, `${result.folded[0].placeholder}\r\n`);
+  const secondPass = normalizeMarkdownForCard(result.text, { profile });
+  assert.equal(secondPass.text, result.text);
+  assert.equal(secondPass.folded.length, 0);
+});
+
+test('CRLF folded placeholders substitute without leaving literal comment lines', () => {
+  const profile = { ...FEISHU_CARD_V2_PROFILE, max_block_markdown: 50 };
+  const firstBlock = 'x'.repeat(80);
+  const secondBlock = 'y'.repeat(81);
+  const source = `${firstBlock}\r\n\r\n${secondBlock}`;
+
+  const guarded = applyGuardedCardPipeline([{ tag: 'markdown', content: source }], { profile });
+  assert.equal(JSON.stringify(guarded.elements).includes('<!-- folded:'), false);
+  const guardedPanels = guarded.elements.filter((element) => element.tag === 'collapsible_panel');
+  assert.equal(guardedPanels.length, 2);
+  assert.equal(guardedPanels[0].elements[0].content, firstBlock);
+  assert.equal(guardedPanels[1].elements[0].content, secondBlock);
+
+  const normalized = normalizeMarkdownForCard(source, { profile });
+  const substituted = substituteFoldedMarkdown(normalized.text, normalized.folded);
+  const panels = substituted.filter((element) => element.tag === 'collapsible_panel');
+  assert.equal(panels.length, 2);
+  assert.equal(JSON.stringify(substituted).includes('<!-- folded:'), false);
 });
 
 test('OVERSIZED_BLOCK_FOLDED ignores literal placeholders inside fenced blocks', () => {

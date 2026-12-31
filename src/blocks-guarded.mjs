@@ -84,8 +84,9 @@ function substituteFoldedInMarkdown(element, folded) {
   const lines = element.content.split('\n');
   const output = [];
   for (const line of lines) {
-    if (panelByPlaceholder.has(line)) {
-      output.push(panelByPlaceholder.get(line));
+    const key = line.endsWith('\r') ? line.slice(0, -1) : line;
+    if (panelByPlaceholder.has(key)) {
+      output.push(panelByPlaceholder.get(key));
     } else {
       output.push(line);
     }

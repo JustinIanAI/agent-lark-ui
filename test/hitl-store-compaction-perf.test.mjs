@@ -1555,3 +1555,417 @@ test('maintainAsync() keeps event-loop timer latency <50ms during 1,500-record s
     `maintainAsync() 100-record compaction must keep event-loop stall <50ms, got ${compact100.maxStallMs.toFixed(2)}ms`,
   );
 });
+
+const MESSAGE_INDEX_MARKER = '.messages-index-v1.json';
+
+function messageIndexFile(storeDir, messageId, requestId) {
+  const msgHash = sha256Hex(messageId);
+  const reqHash = sha256Hex(requestId);
+  return path.join(storeDir, 'messages', msgHash.slice(0, 2), `m-${msgHash}.${reqHash}.json`);
+}
+
+function countMessageIndexFiles(storeDir) {
+  const messagesRoot = path.join(storeDir, 'messages');
+  if (!fs.existsSync(messagesRoot)) return 0;
+  let total = 0;
+  for (const shard of fs.readdirSync(messagesRoot)) {
+    const shardDir = path.join(messagesRoot, shard);
+    if (!fs.statSync(shardDir).isDirectory()) continue;
+    for (const name of fs.readdirSync(shardDir)) {
+      if (name.startsWith('m-') && name.endsWith('.json')) total += 1;
+    }
+  }
+  return total;
+}
+
+test('maintainAsync() unlinks messages/ index files during compaction (>2000 records)', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-maintain-async-msg-compact-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const storePath = path.join(dir, 'hitl.json');
+  const storeDir = `${storePath}.d`;
+  const activeRoot = path.join(storeDir, 'active');
+  const nowMs = Date.parse('2026-12-20T12:00:00.000Z');
+  const oldBaseMs = nowMs - 48 * 3600_000;
+  const excess = 5;
+  const totalRecords = COMPACT_AFTER_RECORDS + excess;
+
+  fs.mkdirSync(activeRoot, { recursive: true, mode: 0o700 });
+  for (let i = 0; i < totalRecords; i += 1) {
+    const id = `req_msg_comp_${String(i).padStart(4, '0')}`;
+    const msgId = `om_msg_comp_${String(i).padStart(4, '0')}`;
+    const hash = sha256Hex(id);
+    const shardDir = path.join(activeRoot, hash.slice(0, 2));
+    fs.mkdirSync(shardDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      path.join(shardDir, `r-${hash}.r000001.json`),
+      JSON.stringify({
+        store_version: 2,
+        revision: 1,
+        write_id: `w-mc-${i}`,
+        record: {
+          request_id: id,
+          status: 'expired',
+          message_id: msgId,
+          created_at: new Date(oldBaseMs + i * 1000).toISOString(),
+          updated_at: new Date(oldBaseMs + i * 1000).toISOString(),
+          expires_at: null,
+          processing: null,
+          resolution: null,
+          execution: null,
+          request: { request_id: id },
+        },
+      }),
+    );
+    const idxFile = messageIndexFile(storeDir, msgId, id);
+    fs.mkdirSync(path.dirname(idxFile), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(idxFile, JSON.stringify({ store_version: 2, message_id: msgId, request_id: id }));
+  }
+  fs.writeFileSync(
+    path.join(storeDir, MESSAGE_INDEX_MARKER),
+    JSON.stringify({
+      store_version: 2,
+      index: 'messages',
+      version: 1,
+      ready_at: new Date(oldBaseMs).toISOString(),
+    }),
+  );
+
+  assert.equal(countMessageIndexFiles(storeDir), totalRecords);
+
+  const store = new HitlRequestStore({ filePath: storePath, now: () => new Date(nowMs) });
+  const res = await store.maintainAsync();
+  assert.deepEqual(res, {
+    ok: true,
+    compacted: excess,
+    swept_temps: 0,
+    cleaned_leftovers: 0,
+    pruned_generations: 0,
+  });
+  assert.equal(countMessageIndexFiles(storeDir), COMPACT_AFTER_RECORDS);
+
+  for (let i = 0; i < excess; i += 1) {
+    const id = `req_msg_comp_${String(i).padStart(4, '0')}`;
+    const msgId = `om_msg_comp_${String(i).padStart(4, '0')}`;
+    assert.equal(fs.existsSync(messageIndexFile(storeDir, msgId, id)), false);
+    assert.equal(store.findRequestIdByMessageId(msgId), null);
+  }
+  assert.equal(
+    store.findRequestIdByMessageId(`om_msg_comp_${String(excess).padStart(4, '0')}`),
+    `req_msg_comp_${String(excess).padStart(4, '0')}`,
+  );
+  assert.equal(
+    store.findRequestIdByMessageId(`om_msg_comp_${String(totalRecords - 1).padStart(4, '0')}`),
+    `req_msg_comp_${String(totalRecords - 1).padStart(4, '0')}`,
+  );
+});
+
+test('maintainAsync() unlinks messages/ index files during crash-leftover recovery and fails closed on corrupt revisions', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-maintain-async-msg-leftover-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const storePath = path.join(dir, 'hitl.json');
+  const storeDir = `${storePath}.d`;
+  const activeRoot = path.join(storeDir, 'active');
+  const nowMs = Date.parse('2026-12-20T12:00:00.000Z');
+  const oldMs = nowMs - 48 * 3600_000;
+
+  const leftoverId = 'req_leftover_msg_async';
+  const leftoverHash = sha256Hex(leftoverId);
+  const shardDir = path.join(activeRoot, leftoverHash.slice(0, 2));
+  fs.mkdirSync(shardDir, { recursive: true, mode: 0o700 });
+
+  const rev1File = path.join(shardDir, `r-${leftoverHash}.r000001.json`);
+  const rev2File = path.join(shardDir, `r-${leftoverHash}.r000002.json`);
+  const tombFile = path.join(storeDir, `r-${leftoverHash}.r000003.json`);
+  fs.writeFileSync(
+    rev1File,
+    JSON.stringify({
+      store_version: 2,
+      revision: 1,
+      write_id: 'w-lo-1',
+      record: {
+        request_id: leftoverId,
+        status: 'pending',
+        message_id: 'om_leftover_rev1',
+        created_at: new Date(oldMs).toISOString(),
+        updated_at: new Date(oldMs).toISOString(),
+        request: { request_id: leftoverId },
+      },
+    }),
+  );
+  fs.writeFileSync(
+    rev2File,
+    JSON.stringify({
+      store_version: 2,
+      revision: 2,
+      write_id: 'w-lo-2',
+      record: {
+        request_id: leftoverId,
+        status: 'expired',
+        message_id: '  om_leftover_rev2  ',
+        created_at: new Date(oldMs).toISOString(),
+        updated_at: new Date(oldMs + 1000).toISOString(),
+        request: { request_id: leftoverId },
+      },
+    }),
+  );
+  fs.writeFileSync(
+    tombFile,
+    JSON.stringify({
+      store_version: 2,
+      revision: 3,
+      write_id: 'w-lo-3',
+      record: {
+        request_id: leftoverId,
+        status: COMPACTED_STATUS,
+        compacted_at: new Date(oldMs + 2000).toISOString(),
+      },
+    }),
+  );
+
+  const idx1 = messageIndexFile(storeDir, 'om_leftover_rev1', leftoverId);
+  const idx2 = messageIndexFile(storeDir, 'om_leftover_rev2', leftoverId);
+  for (const [idxFile, msgId] of [
+    [idx1, 'om_leftover_rev1'],
+    [idx2, 'om_leftover_rev2'],
+  ]) {
+    fs.mkdirSync(path.dirname(idxFile), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(idxFile, JSON.stringify({ store_version: 2, message_id: msgId, request_id: leftoverId }));
+  }
+  fs.writeFileSync(
+    path.join(storeDir, MESSAGE_INDEX_MARKER),
+    JSON.stringify({ store_version: 2, index: 'messages', version: 1, ready_at: new Date(oldMs).toISOString() }),
+  );
+
+  const store = new HitlRequestStore({ filePath: storePath, now: () => new Date(nowMs) });
+  const res = await store.maintainAsync();
+  assert.deepEqual(res, {
+    ok: true,
+    compacted: 0,
+    swept_temps: 0,
+    cleaned_leftovers: 2,
+    pruned_generations: 0,
+  });
+  assert.equal(fs.existsSync(rev1File), false);
+  assert.equal(fs.existsSync(rev2File), false);
+  assert.equal(fs.existsSync(idx1), false);
+  assert.equal(fs.existsSync(idx2), false);
+  assert.equal(countMessageIndexFiles(storeDir), 0);
+
+  // Fail-closed: corrupt lower revision beneath a tombstone must throw and unlink nothing.
+  const corruptId = 'req_corrupt_leftover_msg';
+  const corruptHash = sha256Hex(corruptId);
+  const corruptShard = path.join(activeRoot, corruptHash.slice(0, 2));
+  fs.mkdirSync(corruptShard, { recursive: true, mode: 0o700 });
+  const corruptRev1 = path.join(corruptShard, `r-${corruptHash}.r000001.json`);
+  const corruptRev2 = path.join(corruptShard, `r-${corruptHash}.r000002.json`);
+  const corruptTomb = path.join(corruptShard, `r-${corruptHash}.r000003.json`);
+  fs.writeFileSync(
+    corruptRev1,
+    JSON.stringify({
+      store_version: 2,
+      revision: 1,
+      write_id: 'w-cl-1',
+      record: {
+        request_id: corruptId,
+        status: 'expired',
+        message_id: 'om_corrupt_keep',
+        created_at: new Date(oldMs).toISOString(),
+        updated_at: new Date(oldMs).toISOString(),
+        request: { request_id: corruptId },
+      },
+    }),
+  );
+  fs.writeFileSync(corruptRev2, '{not valid json');
+  fs.writeFileSync(
+    corruptTomb,
+    JSON.stringify({
+      store_version: 2,
+      revision: 3,
+      write_id: 'w-cl-3',
+      record: {
+        request_id: corruptId,
+        status: COMPACTED_STATUS,
+        compacted_at: new Date(oldMs + 1000).toISOString(),
+      },
+    }),
+  );
+  const corruptIdx = messageIndexFile(storeDir, 'om_corrupt_keep', corruptId);
+  fs.mkdirSync(path.dirname(corruptIdx), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(
+    corruptIdx,
+    JSON.stringify({ store_version: 2, message_id: 'om_corrupt_keep', request_id: corruptId }),
+  );
+
+  await assert.rejects(
+    () => store.maintainAsync(),
+    (error) => error instanceof HitlStoreError,
+  );
+  assert.equal(fs.existsSync(corruptRev1), true);
+  assert.equal(fs.existsSync(corruptRev2), true);
+  assert.equal(fs.existsSync(corruptIdx), true);
+});
+
+test('maintainAsync() backfills pre-upgrade messages/ index and enables indexed findRequestIdByMessageId() without scanning active/', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-maintain-async-backfill-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const storePath = path.join(dir, 'hitl.json');
+  const storeDir = `${storePath}.d`;
+  const activeRoot = path.join(storeDir, 'active');
+  const nowMs = Date.parse('2026-12-20T12:00:00.000Z');
+
+  // Seed pre-upgrade v2 store: active revisions exist, no messages/ dir and no .messages-index-v1.json.
+  const seeded = [
+    { id: 'req_pre_async_1', msgId: 'om_pre_async_1' },
+    { id: 'req_pre_async_2', msgId: '  om_pre_async_2  ' },
+    { id: 'req_pre_async_nomsg', msgId: null },
+  ];
+  for (const item of seeded) {
+    const hash = sha256Hex(item.id);
+    const shardDir = path.join(activeRoot, hash.slice(0, 2));
+    fs.mkdirSync(shardDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      path.join(shardDir, `r-${hash}.r000001.json`),
+      JSON.stringify({
+        store_version: 2,
+        revision: 1,
+        write_id: `w-${item.id}`,
+        record: {
+          request_id: item.id,
+          status: 'pending',
+          message_id: item.msgId,
+          created_at: new Date(nowMs - 5_000).toISOString(),
+          updated_at: new Date(nowMs - 5_000).toISOString(),
+          request: { request_id: item.id },
+        },
+      }),
+    );
+  }
+
+  const markerPath = path.join(storeDir, MESSAGE_INDEX_MARKER);
+  assert.equal(fs.existsSync(markerPath), false);
+  assert.equal(countMessageIndexFiles(storeDir), 0);
+
+  const store = new HitlRequestStore({ filePath: storePath, now: () => new Date(nowMs) });
+  const res = await store.maintainAsync();
+  assert.deepEqual(res, {
+    ok: true,
+    compacted: 0,
+    swept_temps: 0,
+    cleaned_leftovers: 0,
+    pruned_generations: 0,
+  });
+  assert.equal(fs.existsSync(markerPath), true);
+  assert.equal(countMessageIndexFiles(storeDir), 2);
+  assert.equal(fs.existsSync(messageIndexFile(storeDir, 'om_pre_async_1', 'req_pre_async_1')), true);
+  assert.equal(fs.existsSync(messageIndexFile(storeDir, 'om_pre_async_2', 'req_pre_async_2')), true);
+
+  // Verify subsequent findRequestIdByMessageId() calls use the messages/ index and never scan active/.
+  const resolvedActiveRoot = path.resolve(activeRoot);
+  const originalReaddirSync = fs.readdirSync;
+  let activeRootScans = 0;
+  /** @type {any} */ (fs).readdirSync = (target, ...rest) => {
+    if (path.resolve(String(target)) === resolvedActiveRoot) {
+      activeRootScans += 1;
+    }
+    return originalReaddirSync(target, ...rest);
+  };
+  try {
+    assert.equal(store.findRequestIdByMessageId('om_pre_async_1'), 'req_pre_async_1');
+    assert.equal(store.findRequestIdByMessageId('om_pre_async_2'), 'req_pre_async_2');
+    assert.equal(store.findRequestIdByMessageId('om_missing_async'), null);
+    assert.equal(activeRootScans, 0, 'indexed findRequestIdByMessageId() must not scan active/');
+  } finally {
+    /** @type {any} */ (fs).readdirSync = originalReaddirSync;
+  }
+
+  // Fail-closed: corrupt active revision file during backfill throws HitlStoreError and does not write marker.
+  const corruptDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-maintain-async-backfill-corrupt-'));
+  t.after(() => fs.rmSync(corruptDir, { recursive: true, force: true }));
+  const corruptStorePath = path.join(corruptDir, 'hitl.json');
+  const corruptStoreDir = `${corruptStorePath}.d`;
+  const badHash = sha256Hex('req_bad_backfill');
+  const badShard = path.join(corruptStoreDir, 'active', badHash.slice(0, 2));
+  fs.mkdirSync(badShard, { recursive: true, mode: 0o700 });
+  const badFile = path.join(badShard, `r-${badHash}.r000001.json`);
+  fs.writeFileSync(badFile, '{corrupt active revision');
+
+  const corruptStore = new HitlRequestStore({ filePath: corruptStorePath, now: () => new Date(nowMs) });
+  await assert.rejects(
+    () => corruptStore.maintainAsync(),
+    (error) => error instanceof HitlStoreError,
+  );
+  assert.equal(fs.existsSync(badFile), true);
+  assert.equal(fs.existsSync(path.join(corruptStoreDir, MESSAGE_INDEX_MARKER)), false);
+});
+
+test('maintainAsync() keeps event-loop timer latency <50ms during messages/ backfill and 100-record compaction with index cleanup', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-lark-maintain-async-msg-latency-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const storePath = path.join(dir, 'hitl.json');
+  const storeDir = `${storePath}.d`;
+  const activeRoot = path.join(storeDir, 'active');
+  const nowMs = Date.parse('2026-12-20T12:00:00.000Z');
+  const oldBaseMs = nowMs - 48 * 3600_000;
+
+  for (let b = 0; b < 256; b += 1) {
+    fs.mkdirSync(path.join(activeRoot, b.toString(16).padStart(2, '0')), { recursive: true, mode: 0o700 });
+  }
+
+  const seedRange = (start, end, { writeIndex }) => {
+    for (let i = start; i < end; i += 1) {
+      const id = `req_mlat_${String(i).padStart(4, '0')}`;
+      const msgId = `om_mlat_${String(i).padStart(4, '0')}`;
+      const hash = sha256Hex(id);
+      const shardDir = path.join(activeRoot, hash.slice(0, 2));
+      fs.writeFileSync(
+        path.join(shardDir, `r-${hash}.r000001.json`),
+        JSON.stringify({
+          store_version: 2,
+          revision: 1,
+          write_id: `w-mlat-${i}`,
+          record: {
+            request_id: id,
+            status: 'invalidated',
+            message_id: msgId,
+            created_at: new Date(oldBaseMs + i * 1000).toISOString(),
+            updated_at: new Date(oldBaseMs + i * 1000).toISOString(),
+            expires_at: null,
+            processing: null,
+            resolution: null,
+            execution: null,
+            request: { request_id: id },
+          },
+        }),
+      );
+      if (writeIndex) {
+        const idxFile = messageIndexFile(storeDir, msgId, id);
+        fs.mkdirSync(path.dirname(idxFile), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(idxFile, JSON.stringify({ store_version: 2, message_id: msgId, request_id: id }));
+      }
+    }
+  };
+
+  // Phase 1: Pre-upgrade backfill of 400 records with message_ids (no marker, no messages/ dir).
+  seedRange(0, 400, { writeIndex: false });
+  const store = new HitlRequestStore({ filePath: storePath, now: () => new Date(nowMs) });
+  const backfill = await measureMaxTimerStall(() => store.maintainAsync());
+  assert.equal(backfill.result.ok, true);
+  assert.equal(backfill.result.compacted, 0);
+  assert.equal(fs.existsSync(path.join(storeDir, MESSAGE_INDEX_MARKER)), true);
+  assert.equal(countMessageIndexFiles(storeDir), 400);
+  assert.ok(
+    backfill.maxStallMs < 50,
+    `maintainAsync() pre-upgrade messages/ backfill must keep event-loop stall <50ms, got ${backfill.maxStallMs.toFixed(2)}ms`,
+  );
+
+  // Phase 2: 2,100 total records with message_ids (compacts 100 records + unlinks 100 messages/ index files).
+  seedRange(400, COMPACT_AFTER_RECORDS + 100, { writeIndex: true });
+  const compact100 = await measureMaxTimerStall(() => store.maintainAsync());
+  assert.equal(compact100.result.ok, true);
+  assert.equal(compact100.result.compacted, 100);
+  assert.equal(countMessageIndexFiles(storeDir), COMPACT_AFTER_RECORDS);
+  assert.ok(
+    compact100.maxStallMs < 50,
+    `maintainAsync() 100-record compaction with messages/ unlink must keep event-loop stall <50ms, got ${compact100.maxStallMs.toFixed(2)}ms`,
+  );
+});

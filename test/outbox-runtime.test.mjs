@@ -1841,3 +1841,126 @@ test('regression: createOutboxDeliverer preserves webhookDeliveredAt on unmapped
   assert.equal(typeof missingLeaseRes.webhookDeliveredAt, 'string');
   assert.equal(missingLeaseRes.error, 'processing lease missing lease_id');
 });
+
+test('regression: createOutboxScheduler reclaims and delivers a fenced expired entry on the next drain tick without manual store.recover()', async (t) => {
+  const dir = tmpDir(t);
+  let clockMs = NOW_MS;
+  const store = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now: () => new Date(clockMs).toISOString(),
+    leaseMs: 1_000,
+    maxAttempts: 3,
+  });
+
+  store.enqueueUnique('webhook', { request_id: 'req_fenced_reclaim_1', execution_id: null });
+
+  const intervals = [];
+  const setIntervalImpl = (fn, ms) => {
+    const handle = { id: intervals.length + 1, fn, ms, unref() {} };
+    intervals.push(handle);
+    return handle;
+  };
+  const clearIntervalImpl = () => {};
+
+  let deliverCount = 0;
+  const deliver = async () => {
+    deliverCount += 1;
+    if (deliverCount === 1) {
+      // Simulate slow delivery that exceeds leaseMs -> worker fences with STALE_LEASE.
+      clockMs += 5_000;
+    }
+    return { ok: true };
+  };
+
+  const scheduler = createOutboxScheduler({
+    store,
+    deliver,
+    now: () => new Date(clockMs).toISOString(),
+    leaseMs: 1_000,
+    drainIntervalMs: DEFAULT_OUTBOX_DRAIN_MS,
+    compactIntervalMs: 0,
+    runOnStart: false,
+    setIntervalImpl: /** @type {any} */ (setIntervalImpl),
+    clearIntervalImpl,
+  });
+
+  scheduler.start();
+  await scheduler.waitForIdle();
+
+  // First drain tick: claims entry, slow deliver exceeds leaseMs -> fenced and left in_flight on disk.
+  const firstSummary = await scheduler.triggerDrain();
+  assert.equal(deliverCount, 1);
+  assert.equal(firstSummary.claimed, 1);
+  assert.equal(firstSummary.delivered, 0);
+  assert.equal(firstSummary.fenced, 1);
+  assert.equal(store.status().in_flight, 1, 'fenced entry remains in_flight until next recovery');
+
+  // Next scheduled drain tick (via interval callback) must reclaim via recoverAsync and deliver with zero fs.fsyncSync.
+  let fsyncSyncCalls = 0;
+  const origFsyncSync = fs.fsyncSync;
+  /** @type {any} */ (fs).fsyncSync = (...args) => {
+    fsyncSyncCalls += 1;
+    return origFsyncSync.apply(fs, args);
+  };
+  try {
+    intervals[0].fn();
+    await scheduler.waitForIdle();
+  } finally {
+    /** @type {any} */ (fs).fsyncSync = origFsyncSync;
+  }
+
+  assert.equal(fsyncSyncCalls, 0, `expected 0 fs.fsyncSync calls during async reclaim + drain, got ${fsyncSyncCalls}`);
+  assert.equal(deliverCount, 2, 'entry must be reclaimed and delivered on next drain tick without manual recover()');
+  assert.equal(store.status().delivered, 1);
+  assert.equal(store.status().in_flight, 0);
+
+  scheduler.stop();
+  await scheduler.waitForIdle();
+});
+
+test('regression: scheduler.stop() aborts in-flight recoverAsync() cleanly, waitForIdle() settles, and runRecover() coalesces single-flight', async () => {
+  /** @type {AbortSignal | null} */
+  let observedSignal = null;
+  let recoverStartedResolve = null;
+  const recoverStarted = new Promise((resolve) => {
+    recoverStartedResolve = resolve;
+  });
+  let recoverCalls = 0;
+  const asyncMockStore = {
+    claimNext: () => null,
+    recoverAsync: async (_now, opts = {}) => {
+      recoverCalls += 1;
+      observedSignal = opts.signal ?? null;
+      recoverStartedResolve?.();
+      await new Promise((resolve) => {
+        observedSignal?.addEventListener('abort', resolve, { once: true });
+      });
+      return { recovered: 0, dead_lettered: 0, cancelled: true };
+    },
+  };
+
+  const scheduler = createOutboxScheduler({
+    store: asyncMockStore,
+    deliver: async () => ({ ok: true }),
+    drainIntervalMs: 0,
+    compactIntervalMs: 0,
+    runOnStart: false,
+  });
+
+  scheduler.start();
+  const p1 = scheduler.runRecover();
+  const p2 = scheduler.runRecover();
+  assert.equal(p1, p2, 'concurrent runRecover() calls must coalesce to a single in-flight promise');
+  await recoverStarted;
+  assert.equal(recoverCalls, 1);
+  assert.ok(observedSignal);
+  assert.equal(observedSignal.aborted, false);
+
+  const idlePromise = scheduler.waitForIdle();
+  scheduler.stop();
+  assert.equal(observedSignal.aborted, true);
+
+  const [recoverResult] = await Promise.all([p1, idlePromise]);
+  assert.equal(recoverResult.cancelled, true);
+  assert.equal(await scheduler.runRecover(), null, 'runRecover() after stop() must be a no-op');
+});

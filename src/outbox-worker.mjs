@@ -279,7 +279,7 @@ export function createOutboxWorker({
    * @param {{ signal?: AbortSignal }} [options]
    */
   async function drainAll({ signal } = {}) {
-    /** @type {{ claimed: number, delivered: number, failed: number, dead_lettered: number, skipped_future: number, cancelled: boolean, deferred?: number }} */
+    /** @type {{ claimed: number, delivered: number, failed: number, dead_lettered: number, skipped_future: number, cancelled: boolean, deferred?: number, fenced?: number }} */
     const summary = {
       claimed: 0,
       delivered: 0,
@@ -357,6 +357,8 @@ export function createOutboxWorker({
           } else if (outcome === 'dead_lettered') {
             summary.failed += 1;
             summary.dead_lettered += 1;
+          } else if (outcome === 'fenced') {
+            summary.fenced = (summary.fenced ?? 0) + 1;
           }
         } catch (error) {
           if (firstError === null) firstError = error;

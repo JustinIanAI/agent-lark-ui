@@ -127,16 +127,35 @@ test('S1-T3: claimNext dead-letters a pending entry already at the bound before 
   // The 8th claim is legitimate; the failure at the bound dead-letters.
   claimed2 = store2.claimNext(new Date(clock2).toISOString());
   assert.equal(claimed2.attempts, 8);
-  // Now in_flight at attempts=8 with an expired lease; reclaim returns it
-  // to pending at the bound, and the next claim dead-letters BEFORE claiming.
+  // Now in_flight at attempts=8 with an expired lease; reclaimExpiredLease
+  // enforces the B-02 bound and dead-letters directly.
   const atBound = store2.reclaimExpiredLease(claimed2.outbox_id, clock2 + 999_999);
-  assert.equal(atBound.state, 'pending');
+  assert.equal(atBound.state, 'dead_letter');
   assert.equal(atBound.attempts, 8);
+  assert.equal(store2.status().dead_letter, 2);
+  assert.equal(store2.status().pending, 0);
+
+  // Pre-claim bound path: a pending entry already at attempts=max on disk is
+  // dead-lettered by claimNext itself before claiming (never returned as work).
+  const preBound = store2.enqueueUnique('webhook', { request_id: 'bound3', execution_id: null });
+  const storeDir = `${file}.d`;
+  const rev1Path = path.join(storeDir, `${preBound.outbox_id}-r000001.json`);
+  const rev1 = JSON.parse(fs.readFileSync(rev1Path, 'utf8'));
+  fs.writeFileSync(
+    path.join(storeDir, `${preBound.outbox_id}-r000002.json`),
+    JSON.stringify({
+      ...rev1,
+      revision: 2,
+      attempts: 8,
+      max_attempts: 8,
+      next_attempt_at: new Date(clock2 + 1_000_000).toISOString(),
+    }),
+  );
   const dead = store2.claimNext(new Date(clock2 + 1_000_000).toISOString());
   // B1: claimNext dead-letters the bound entry and returns null (never the
   // dead_letter entry as claimed work).
   assert.equal(dead, null);
-  assert.equal(store2.status().dead_letter, 2);
+  assert.equal(store2.status().dead_letter, 3);
   assert.equal(store2.status().pending, 0);
 });
 

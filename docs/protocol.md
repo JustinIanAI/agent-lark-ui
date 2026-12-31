@@ -376,14 +376,22 @@ expired variants live in [`card-previews.md`](./card-previews.md).
 inside a Card 2.0 `form` — carries the same object both as `button.value` and
 as `button.behaviors[{ type: "callback", value }]`; Feishu Card 2.0 requires
 `behaviors` to dispatch the callback, otherwise `action.value` arrives empty
-(`protocol: null`). Inside a form the submit button additionally carries
-`name` + `form_action_type: "submit"` and `value` for backward compatibility;
-the selected option arrives in `event.action.form_value.selected_choice` and
-the remark in `event.action.form_value.remark`.
+(`protocol: null`). Inside a `> 4` option `single_choice` form, the submit
+button additionally carries `name` + `form_action_type: "submit"` and embeds
+`select_field` (default `"selected_choice"`) plus optional `kind: "single_choice"`
+instead of `choice_id`, while preserving `protocol`, `request_id`, `source_bot`,
+and optional `item_id` / `goal_id` / `subject_revision`; the selected option
+arrives in `event.action.form_value[select_field]` (default
+`event.action.form_value.selected_choice`) and any remark in
+`event.action.form_value.remark`.
 
 ### Protocol compatibility
 
-`parseActionValue` accepts both:
+`parseActionValue` parses both button payloads (`choice_id`) and `select_static`
+form payloads (`select_field`), preserving `protocol`, `request_id`,
+`source_bot`, `item_id`, `goal_id`, optional `kind`, and trimmed
+`subject_revision`, and returns `null` when both `choice_id` and `select_field`
+are absent or invalid. It accepts both:
 
 - `agent_hitl_v1` — primary protocol version emitted by this release;
 - `orca_hitl_v1` — legacy alias, accepted on inbound callbacks and form
@@ -431,7 +439,7 @@ missing it surfaces as error **`200672`**. The handler therefore uses a
      toast `该决策已失效（对象版本已更新）`.
    - `cancelled` → webhook NOT called; returns locked cancelled card + toast
      `该决策已取消`.
-   - `subject_revision` mismatch between button value and stored request →
+   - `subject_revision` mismatch between button/form action value and stored request →
      fail closed with a locked invalidated card, zero webhook calls.
    - `processing` → evaluated **before** `expires_at` deadline expiry: stale
      reservations (older than `processingLeaseMs`, default

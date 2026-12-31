@@ -5,6 +5,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { FEISHU_CARD_V2_PROFILE } from '../src/im-capability.mjs';
+import { MALFORMED_TABLE_REASONS as ROOT_MALFORMED_TABLE_REASONS } from '../src/index.mjs';
 import { MALFORMED_TABLE_REASONS, normalizeMarkdownForCard, splitTableRow } from '../src/markdown-normalize.mjs';
 import { buildPureReplyPayloads } from '../src/reply/card-builder.mjs';
 import { parseMarkdownSegments } from '../src/reply/markdown.mjs';
@@ -96,12 +97,55 @@ test('normalizeMarkdownForCard is idempotent across tables, fences, GFM, folding
     'w'.repeat(2200),
     '<!-- folded: 77 chars -->\n| A | B |\n| --- | --- |\n| 1 | 2 |',
   ];
+  const mutationCodes = new Set([
+    'BACKTICKED_URL',
+    'EXTERNAL_IMAGE_UNSUPPORTED',
+    'GFM_NORMALIZED',
+    'LONG_REPLY_BLOCK_FOLDED',
+    'OVERSIZED_BLOCK_FOLDED',
+  ]);
   for (const input of corpus) {
     const first = normalizeMarkdownForCard(input, { profile: FEISHU_CARD_V2_PROFILE });
     const second = normalizeMarkdownForCard(first.text, { profile: FEISHU_CARD_V2_PROFILE });
+    const third = normalizeMarkdownForCard(second.text, { profile: FEISHU_CARD_V2_PROFILE });
     assert.equal(second.text, first.text, `not idempotent for:\n${input}`);
+    assert.equal(third.text, second.text, `not stable after second pass for:\n${input}`);
     assert.equal(second.folded.length, 0, `second pass must not re-fold:\n${first.text}`);
+    assert.deepEqual(
+      second.warnings.filter((warning) => mutationCodes.has(warning.code)),
+      [],
+      `second pass must not re-emit mutation warnings for:\n${input}`,
+    );
+    assert.deepEqual(
+      second.warnings,
+      third.warnings,
+      `warning stream must stabilize after the first pass for:\n${input}`,
+    );
   }
+});
+
+test('MALFORMED_TABLE_REASONS is re-exported from the package root', () => {
+  assert.equal(ROOT_MALFORMED_TABLE_REASONS, MALFORMED_TABLE_REASONS);
+  assert.equal(Object.isFrozen(ROOT_MALFORMED_TABLE_REASONS), true);
+  assert.deepEqual(Object.values(ROOT_MALFORMED_TABLE_REASONS), [
+    'missing_delimiter_row',
+    'delimiter_column_mismatch',
+    'missing_data_rows',
+  ]);
+});
+
+test('zero-data pipe-table candidates do not receive table-cell <br> treatment', () => {
+  const input = ['| A<br>B | C |', '| --- | --- |'].join('\n');
+  const result = normalizeMarkdownForCard(input, { profile: FEISHU_CARD_V2_PROFILE });
+  assert.equal(result.text, ['| A', 'B | C |', '| --- | --- |'].join('\n'));
+  const gfm = result.warnings.find((warning) => warning.code === 'GFM_NORMALIZED');
+  assert.ok(gfm, JSON.stringify(result.warnings));
+  assert.match(gfm.message, /newline/);
+  assert.equal(gfm.message.includes('table cell'), false);
+  assert.equal(
+    parseMarkdownSegments(result.text).some((segment) => segment.type === 'table'),
+    false,
+  );
 });
 
 test('fixed-seed property test: table cells with escaped pipes and <br> stay aligned across normalize → parse → card', () => {

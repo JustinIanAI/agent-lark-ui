@@ -293,12 +293,19 @@ function collectPipeTableLineIndexes(lines) {
       index += 1;
       continue;
     }
-    indexes.add(index);
-    indexes.add(index + 1);
     let cursor = index + 2;
+    const bodyIndexes = [];
     while (cursor < lines.length && isTableBodyRow(lines[cursor])) {
-      indexes.add(cursor);
+      bodyIndexes.push(cursor);
       cursor += 1;
+    }
+    // Mirror the renderer's tryParseTable: a header + delimiter row without
+    // at least one data row is not a rendered table, so its <br> tags must
+    // keep the outside-table newline treatment.
+    if (bodyIndexes.length > 0) {
+      indexes.add(index);
+      indexes.add(index + 1);
+      for (const bodyIndex of bodyIndexes) indexes.add(bodyIndex);
     }
     index = cursor;
   }
@@ -388,9 +395,10 @@ function normalizeTables(text, profile, sink) {
       for (let rowIndex = index + 2; rowIndex < cursor; rowIndex += 1) {
         const cells = splitTableRow(lines[rowIndex]);
         if (cells.length !== headerCells.length) {
-          // Non-mutating contract: keep the raw row byte-for-byte intact so
+          // Non-mutating contract: never pad, merge, or rewrite cells, so
           // `\|` escapes and cell boundaries are never destroyed by a repair
-          // rewrite; the renderer owns display-time row normalization.
+          // rewrite; the renderer owns display-time row normalization. Table
+          // cell `<br>` normalization still applies above.
           sink.add(
             'MALFORMED_TABLE',
             `Pipe table row has ${cells.length} cells, header has ${headerCells.length}; left untouched`,
@@ -624,7 +632,7 @@ function splitOutsideFenceBlocks(text) {
       fence = opened;
       continue;
     }
-    if (line === '') {
+    if (line.trim() === '') {
       flushContent();
       const last = segments[segments.length - 1];
       if (last && last.kind === 'gap') {
@@ -645,20 +653,29 @@ function foldOversizedBlocks(text, profile, sink, folded) {
   if (text.length <= limit) return text;
   const segments = splitOutsideFenceBlocks(text);
   const outputLines = [];
-  for (const segment of segments) {
+  for (let segmentIndex = 0; segmentIndex < segments.length; segmentIndex += 1) {
+    const segment = segments[segmentIndex];
     if (segment.kind === 'gap') {
       outputLines.push(...segment.lines);
       continue;
     }
-    const block = segment.lines.join('\n');
+    const rawBlock = segment.lines.join('\n');
+    // In CRLF input the line-ending `\r` of the last content line remains on
+    // that line because lines split on `\n`; keep it on the replacement
+    // placeholder line instead of folding it into the panel content.
+    const nextSegment = segments[segmentIndex + 1];
+    const carriesTrailingCr =
+      rawBlock.endsWith('\r') && nextSegment?.kind === 'gap' && nextSegment.lines.some((line) => line.includes('\r'));
+    const block = carriesTrailingCr ? rawBlock.slice(0, -1) : rawBlock;
     if (block.length <= limit) {
       outputLines.push(...segment.lines);
       continue;
     }
     // P1-1: never fold content around an already folded placeholder — doing
     // so would bury the literal placeholder comment inside the new panel
-    // and orphan the original folded entry.
-    if (segment.lines.some((line) => FOLDED_PLACEHOLDER_RE.test(line.trim()))) {
+    // and orphan the original folded entry. Literal placeholder text inside a
+    // fenced code block is ordinary code content and must not block folding.
+    if (containsFoldedPlaceholder(segment.lines)) {
       outputLines.push(...segment.lines);
       continue;
     }
@@ -669,7 +686,7 @@ function foldOversizedBlocks(text, profile, sink, folded) {
       chars: block.length,
     });
     sink.add('OVERSIZED_BLOCK_FOLDED', `Folded a ${block.length}-character Markdown block`);
-    outputLines.push(placeholder);
+    outputLines.push(carriesTrailingCr ? `${placeholder}\r` : placeholder);
   }
   return outputLines.join('\n');
 }

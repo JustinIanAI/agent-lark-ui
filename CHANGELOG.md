@@ -11,7 +11,7 @@ leads with **Why** the change exists and **What** changed for users.
 
 ### 目的 → 基于该目的修改了什么（What）
 
-- **表格行告警改为非破坏性**：`normalizeTables` 对列数与表头不一致的数据行只发出 `MALFORMED_TABLE` 告警，不再重写原始 Markdown 行，保留 `\|` 转义与单元格边界，渲染期由 `normalizeTableRow` 负责展示层归一化。
+- **表格行告警改为非破坏性**：`normalizeTables` 对列数与表头不一致的数据行只发出 `MALFORMED_TABLE` 告警，不再因列数不匹配补列、合并或重写单元格，保留 `\|` 转义与单元格边界（表格单元格内的 `<br>` 归一化仍按下述规则生效），渲染期由 `normalizeTableRow` 负责展示层归一化。
 - **表格内 `<br>` 不再劈裂表格行**：`normalizeGfm` 先识别有效管道表格区域，表格单元格内的 `<br>`/`<br/>` 归一化为空格，表格外仍归一化为换行，确保表头、分隔行与数据行保持同一原生表格。
 - **统一 `MALFORMED_TABLE` reason 契约**：新增并导出冻结的 `MALFORMED_TABLE_REASONS`，将缺分隔行的 reason 修正为 `missing_delimiter_row`，与 `docs/protocol.md` 及发布说明一致。
 - **围栏感知的超大块折叠**：`foldOversizedBlocks` 仅在围栏代码块之外按空行分块并保留原始分隔字节，小 `max_block_markdown` profile 下围栏代码块（含内部空行）整体折叠为一个占位符，不再产生孤立围栏。

@@ -182,6 +182,40 @@ test('OVERSIZED_BLOCK_FOLDED keeps blank lines inside fenced blocks and folds th
   );
 });
 
+test('OVERSIZED_BLOCK_FOLDED treats CRLF blank lines as separators outside fences', () => {
+  const profile = { ...FEISHU_CARD_V2_PROFILE, max_block_markdown: 50 };
+  const fence = ['```js', 'const a = 1;', 'const b = 2;', 'console.log(a, b);', '```'].join('\r\n');
+  const prose = 'q'.repeat(80);
+  assert.ok(fence.length > profile.max_block_markdown);
+  assert.ok(prose.length > profile.max_block_markdown);
+  const source = `intro\r\n\r\n${fence}\r\n\r\n${prose}`;
+  const result = normalizeMarkdownForCard(source, { profile });
+  assert.deepEqual(codes(result.warnings), ['OVERSIZED_BLOCK_FOLDED']);
+  assert.equal(result.folded.length, 2);
+  assert.equal(result.folded[0].content, fence);
+  assert.equal(result.folded[1].content, prose);
+  assert.equal(result.text, `intro\r\n\r\n${result.folded[0].placeholder}\r\n\r\n${result.folded[1].placeholder}`);
+  const secondPass = normalizeMarkdownForCard(result.text, { profile });
+  assert.equal(secondPass.text, result.text);
+  assert.equal(secondPass.folded.length, 0);
+});
+
+test('OVERSIZED_BLOCK_FOLDED ignores literal placeholders inside fenced blocks', () => {
+  const profile = { ...FEISHU_CARD_V2_PROFILE, max_block_markdown: 50 };
+  const fence = ['```md', '<!-- folded: 5 chars -->', '0123456789'.repeat(4), '```'].join('\n');
+  assert.ok(fence.length > profile.max_block_markdown);
+  const result = normalizeMarkdownForCard(`intro\n\n${fence}\n\noutro`, { profile });
+  assert.deepEqual(codes(result.warnings), ['OVERSIZED_BLOCK_FOLDED']);
+  assert.equal(result.folded.length, 1);
+  assert.equal(result.folded[0].content, fence);
+  assert.equal(result.text, `intro\n\n${result.folded[0].placeholder}\n\noutro`);
+
+  // A real placeholder outside fences still prevents folding the block around it.
+  const outside = ['intro', '<!-- folded: 5 chars -->', 'r'.repeat(80)].join('\n');
+  const outsideResult = normalizeMarkdownForCard(outside, { profile });
+  assert.equal(outsideResult.folded.length, 0);
+});
+
 test('foldedEntriesToPanelElements builds one collapsed panel per entry', () => {
   const { folded } = normalizeMarkdownForCard('x'.repeat(FEISHU_CARD_V2_PROFILE.max_block_markdown + 5), {
     profile: FEISHU_CARD_V2_PROFILE,

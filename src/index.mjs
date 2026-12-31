@@ -500,7 +500,7 @@ export {
   degradeCardBudget,
 } from './card-budget.mjs';
 
-export { normalizeMarkdownForCard } from './markdown-normalize.mjs';
+export { MALFORMED_TABLE_REASONS, normalizeMarkdownForCard } from './markdown-normalize.mjs';
 
 export {
   LAYOUT_HINTS,

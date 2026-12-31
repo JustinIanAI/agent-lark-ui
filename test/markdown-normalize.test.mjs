@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { applyGuardedCardPipeline } from '../src/blocks-guarded.mjs';
 import { FEISHU_CARD_V2_PROFILE } from '../src/im-capability.mjs';
 import { isClosingFence, matchOpeningFence } from '../src/internal/markdown-fence.mjs';
 import {
@@ -18,6 +19,7 @@ import {
 import {
   isClosingFence as replyIsClosingFence,
   matchOpeningFence as replyMatchOpeningFence,
+  parseMarkdownSegments,
 } from '../src/reply/markdown.mjs';
 
 function codes(warnings) {
@@ -47,17 +49,21 @@ test('BACKTICKED_URL unwraps backticked http(s) URLs and warns', () => {
   assert.deepEqual(codes(nonUrl.warnings), []);
 });
 
-test('MALFORMED_TABLE pads short rows and merges surplus cells', () => {
-  const { text, warnings } = normalizeMarkdownForCard('| a | b |\n| - | - |\n| 1 |', {
-    profile: FEISHU_CARD_V2_PROFILE,
-  });
-  assert.equal(text, '| a | b |\n| - | - |\n| 1 |  |');
-  assert.deepEqual(codes(warnings), ['MALFORMED_TABLE']);
+test('MALFORMED_TABLE warns without mutating short or surplus table rows and preserves escaped pipes', () => {
+  const shortInput = '| a | b |\n| - | - |\n| 1 |';
+  const shortResult = normalizeMarkdownForCard(shortInput, { profile: FEISHU_CARD_V2_PROFILE });
+  assert.equal(shortResult.text, shortInput);
+  assert.deepEqual(codes(shortResult.warnings), ['MALFORMED_TABLE']);
+  assert.equal(shortResult.warnings[0].count, 1);
+  assert.equal(shortResult.warnings[0].reason, undefined);
+  assert.match(shortResult.warnings[0].message, /left untouched/);
 
-  const merged = normalizeMarkdownForCard('| a | b |\n| - | - |\n| 1 | 2 | 3 |');
-  assert.equal(merged.text, '| a | b |\n| - | - |\n| 1 | 2 | 3 |');
-  assert.deepEqual(codes(merged.warnings), ['MALFORMED_TABLE']);
-  assert.equal(merged.warnings[0].count, 1);
+  const surplusInput = '| a | b |\n| - | - |\n| x \\| y | 2 | 3 |';
+  const surplusResult = normalizeMarkdownForCard(surplusInput, { profile: FEISHU_CARD_V2_PROFILE });
+  assert.equal(surplusResult.text, surplusInput);
+  assert.equal(surplusResult.text.includes('x \\| y'), true);
+  assert.deepEqual(codes(surplusResult.warnings), ['MALFORMED_TABLE']);
+  assert.equal(surplusResult.warnings[0].count, 1);
 });
 
 test('WIDE_TABLE_DEGRADED keeps wide tables as Markdown and warns', () => {
@@ -105,6 +111,31 @@ test('GFM_NORMALIZED converts <br> and task-list markers', () => {
   assert.equal(warnings[0].count, 4);
 });
 
+test('GFM_NORMALIZED converts <br> inside valid table cells to a space without splitting rows', () => {
+  const input = ['| Key | Value |', '| --- | --- |', '| a | line1<br>line2<br/>line3 |', '| b | plain |'].join('\n');
+  const result = normalizeMarkdownForCard(input, { profile: FEISHU_CARD_V2_PROFILE });
+  assert.equal(
+    result.text,
+    ['| Key | Value |', '| --- | --- |', '| a | line1 line2 line3 |', '| b | plain |'].join('\n'),
+  );
+  assert.deepEqual(codes(result.warnings), ['GFM_NORMALIZED']);
+  assert.equal(result.warnings[0].count, 2);
+  assert.match(result.warnings[0].message, /table cell/);
+
+  const segments = parseMarkdownSegments(result.text);
+  assert.equal(segments.length, 1);
+  assert.equal(segments[0].type, 'table');
+  assert.deepEqual(segments[0].spec.rows, [
+    { col_0: 'a', col_1: 'line1 line2 line3' },
+    { col_0: 'b', col_1: 'plain' },
+  ]);
+
+  // Outside tables, <br> still becomes a newline.
+  const outside = normalizeMarkdownForCard('a<br>b', { profile: FEISHU_CARD_V2_PROFILE });
+  assert.equal(outside.text, 'a\nb');
+  assert.match(outside.warnings[0].message, /newline/);
+});
+
 test('OVERSIZED_BLOCK_FOLDED folds blocks over max_block_markdown', () => {
   const huge = 'x'.repeat(FEISHU_CARD_V2_PROFILE.max_block_markdown + 10);
   const { text, folded, warnings } = normalizeMarkdownForCard(`intro\n\n${huge}\n\noutro`, {
@@ -117,6 +148,105 @@ test('OVERSIZED_BLOCK_FOLDED folds blocks over max_block_markdown', () => {
   assert.equal(folded[0].chars, huge.length);
   assert.equal(text.includes(huge), false);
   assert.equal(text.includes(folded[0].placeholder), true);
+});
+
+test('OVERSIZED_BLOCK_FOLDED keeps blank lines inside fenced blocks and folds the whole fence', () => {
+  const profile = { ...FEISHU_CARD_V2_PROFILE, max_block_markdown: 50 };
+  const fence = ['```js', 'const a = 1;', '', 'const b = 2;', '', 'console.log(a, b);', '```'].join('\n');
+  assert.ok(fence.length > profile.max_block_markdown);
+  const source = `intro\n\n${fence}\n\noutro`;
+  const result = normalizeMarkdownForCard(source, { profile });
+  assert.deepEqual(codes(result.warnings), ['OVERSIZED_BLOCK_FOLDED']);
+  assert.equal(result.folded.length, 1);
+  assert.equal(result.folded[0].content, fence);
+  assert.equal(result.text, `intro\n\n<!-- folded: ${fence.length} chars -->\n\noutro`);
+  assert.equal(result.text.includes('```'), false, 'no stray closing fence may remain after folding');
+  const panels = substituteFoldedMarkdown(result.text, result.folded);
+  assert.equal(panels.length, 3);
+  assert.equal(panels[1].tag, 'collapsible_panel');
+  assert.deepEqual(panels[1].elements, [{ tag: 'markdown', content: fence }]);
+
+  const secondPass = normalizeMarkdownForCard(result.text, { profile });
+  assert.equal(secondPass.text, result.text);
+
+  // A blank line inside a fence is content, not a block separator: an oversized
+  // prose paragraph before the fence and the fence itself fold independently.
+  const prose = 'p'.repeat(200);
+  const mixed = `intro\n\n${prose}\n\n${fence}\n\noutro`;
+  const mixedResult = normalizeMarkdownForCard(mixed, { profile });
+  assert.equal(mixedResult.folded.length, 2);
+  assert.equal(mixedResult.folded[0].content, prose);
+  assert.equal(mixedResult.folded[1].content, fence);
+  assert.deepEqual(
+    mixedResult.folded.map((entry) => entry.placeholder),
+    mixedResult.text.split('\n').filter((line) => line.startsWith('<!-- folded:')),
+  );
+});
+
+test('OVERSIZED_BLOCK_FOLDED treats CRLF blank lines as separators outside fences', () => {
+  const profile = { ...FEISHU_CARD_V2_PROFILE, max_block_markdown: 50 };
+  const fence = ['```js', 'const a = 1;', '', 'const b = 2;', 'console.log(a, b);', '```'].join('\r\n');
+  const prose = 'q'.repeat(80);
+  assert.ok(fence.length > profile.max_block_markdown);
+  assert.ok(prose.length > profile.max_block_markdown);
+  const source = `intro\r\n\r\n${fence}\r\n\r\n${prose}`;
+  const result = normalizeMarkdownForCard(source, { profile });
+  assert.deepEqual(codes(result.warnings), ['OVERSIZED_BLOCK_FOLDED']);
+  assert.equal(result.folded.length, 2);
+  assert.equal(result.folded[0].content, fence);
+  assert.equal(result.folded[1].content, prose);
+  assert.equal(result.text, `intro\r\n\r\n${result.folded[0].placeholder}\r\n\r\n${result.folded[1].placeholder}`);
+  const secondPass = normalizeMarkdownForCard(result.text, { profile });
+  assert.equal(secondPass.text, result.text);
+  assert.equal(secondPass.folded.length, 0);
+});
+
+test('OVERSIZED_BLOCK_FOLDED preserves CRLF on a trailing EOF folded block', () => {
+  const profile = { ...FEISHU_CARD_V2_PROFILE, max_block_markdown: 50 };
+  const block = 'z'.repeat(80);
+  const result = normalizeMarkdownForCard(`${block}\r\n`, { profile });
+  assert.equal(result.folded.length, 1);
+  assert.equal(result.folded[0].content, block);
+  assert.equal(result.text, `${result.folded[0].placeholder}\r\n`);
+  const secondPass = normalizeMarkdownForCard(result.text, { profile });
+  assert.equal(secondPass.text, result.text);
+  assert.equal(secondPass.folded.length, 0);
+});
+
+test('CRLF folded placeholders substitute without leaving literal comment lines', () => {
+  const profile = { ...FEISHU_CARD_V2_PROFILE, max_block_markdown: 50 };
+  const firstBlock = 'x'.repeat(80);
+  const secondBlock = 'y'.repeat(81);
+  const source = `${firstBlock}\r\n\r\n${secondBlock}`;
+
+  const guarded = applyGuardedCardPipeline([{ tag: 'markdown', content: source }], { profile });
+  assert.equal(JSON.stringify(guarded.elements).includes('<!-- folded:'), false);
+  const guardedPanels = guarded.elements.filter((element) => element.tag === 'collapsible_panel');
+  assert.equal(guardedPanels.length, 2);
+  assert.equal(guardedPanels[0].elements[0].content, firstBlock);
+  assert.equal(guardedPanels[1].elements[0].content, secondBlock);
+
+  const normalized = normalizeMarkdownForCard(source, { profile });
+  const substituted = substituteFoldedMarkdown(normalized.text, normalized.folded);
+  const panels = substituted.filter((element) => element.tag === 'collapsible_panel');
+  assert.equal(panels.length, 2);
+  assert.equal(JSON.stringify(substituted).includes('<!-- folded:'), false);
+});
+
+test('OVERSIZED_BLOCK_FOLDED ignores literal placeholders inside fenced blocks', () => {
+  const profile = { ...FEISHU_CARD_V2_PROFILE, max_block_markdown: 50 };
+  const fence = ['```md', '<!-- folded: 5 chars -->', '0123456789'.repeat(4), '```'].join('\n');
+  assert.ok(fence.length > profile.max_block_markdown);
+  const result = normalizeMarkdownForCard(`intro\n\n${fence}\n\noutro`, { profile });
+  assert.deepEqual(codes(result.warnings), ['OVERSIZED_BLOCK_FOLDED']);
+  assert.equal(result.folded.length, 1);
+  assert.equal(result.folded[0].content, fence);
+  assert.equal(result.text, `intro\n\n${result.folded[0].placeholder}\n\noutro`);
+
+  // A real placeholder outside fences still prevents folding the block around it.
+  const outside = ['intro', '<!-- folded: 5 chars -->', 'r'.repeat(80)].join('\n');
+  const outsideResult = normalizeMarkdownForCard(outside, { profile });
+  assert.equal(outsideResult.folded.length, 0);
 });
 
 test('foldedEntriesToPanelElements builds one collapsed panel per entry', () => {
@@ -375,6 +505,8 @@ test('shared markdown-fence primitives match CommonMark rules and are re-exporte
   assert.equal(matchOpeningFence('    ```js'), null);
   assert.equal(matchOpeningFence('```js `inline`'), null);
   assert.deepEqual(matchOpeningFence('~~~js `allowed-in-tilde-info`'), { char: '~', length: 3 });
+  assert.deepEqual(matchOpeningFence('```js\r'), { char: '`', length: 3 });
+  assert.deepEqual(matchOpeningFence('~~~\r'), { char: '~', length: 3 });
 
   assert.equal(isClosingFence('```', { char: '`', length: 3 }), true);
   assert.equal(isClosingFence('````', { char: '`', length: 3 }), true);
@@ -580,7 +712,7 @@ test('MALFORMED_TABLE warns without mutating body for missing delimiter row', ()
     assert.equal(result.text, input, `body must stay untouched for:\n${input}`);
     assert.equal(result.warnings.length, 1, JSON.stringify(result.warnings));
     assert.equal(result.warnings[0].code, 'MALFORMED_TABLE');
-    assert.equal(result.warnings[0].reason, 'missing_delimiter');
+    assert.equal(result.warnings[0].reason, 'missing_delimiter_row');
     assert.equal(result.warnings[0].count, 1);
     assert.equal(typeof result.warnings[0].suggestion, 'string');
     assert.ok(result.warnings[0].suggestion.length > 0);
@@ -647,7 +779,7 @@ test('WarningsSink deduplicates by code + reason while keeping distinct MALFORME
   assert.equal(result.text, input);
   assert.equal(result.warnings.length, 3, JSON.stringify(result.warnings));
   const byReason = new Map(result.warnings.map((w) => [w.reason, w]));
-  assert.equal(byReason.get('missing_delimiter')?.count, 2);
+  assert.equal(byReason.get('missing_delimiter_row')?.count, 2);
   assert.equal(byReason.get('delimiter_column_mismatch')?.count, 1);
   assert.equal(byReason.get('missing_data_rows')?.count, 1);
 });
@@ -790,7 +922,7 @@ test('fixed-seed randomized property test: table scanning never throws, preserve
     for (const warning of result.warnings) {
       assert.equal(warning.code, 'MALFORMED_TABLE');
       assert.ok(
-        warning.reason === 'missing_delimiter' ||
+        warning.reason === 'missing_delimiter_row' ||
           warning.reason === 'delimiter_column_mismatch' ||
           warning.reason === 'missing_data_rows',
         `unexpected reason: ${JSON.stringify(warning)}`,

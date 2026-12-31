@@ -5,6 +5,19 @@ leads with **Why** the change exists and **What** changed for users.
 
 ## Unreleased
 
+## [1.2.2] - 2026-12-31
+
+**本次发版的主要目的（Why）。** `v1.2.1` 在文档契约中承诺格式告警统一为“仅告警、不改写”，但 `normalizeTables` 仍会重写列数不匹配的表格行并在重写时丢失转义管道（`\|`），`<br>` 在表格单元格内会先被 GFM 归一化为换行而把表格行劈成两段，代码中的 `missing_delimiter` reason 与文档/发布说明中的 `missing_delimiter_row` 漂移，且自定义小 `max_block_markdown` profile 下折叠逻辑会按空行切开围栏代码块、留下孤立闭合围栏。`v1.2.2` 以小版本补丁收口这些数据损坏与契约漂移，补齐幂等性与跨阶段性质测试，并保持公共 API、`FEISHU_CARD_V2_PROFILE`、7 个 CLI、14 个 MCP 工具、默认 `ok: true` / exit `0` 与 `--strict` 语义及零新增依赖不变。
+
+### 目的 → 基于该目的修改了什么（What）
+
+- **表格行告警改为非破坏性**：`normalizeTables` 对列数与表头不一致的数据行只发出 `MALFORMED_TABLE` 告警，不再因列数不匹配补列、合并或重写单元格，保留 `\|` 转义与单元格边界（表格单元格内的 `<br>` 归一化仍按下述规则生效），渲染期由 `normalizeTableRow` 负责展示层归一化。
+- **表格内 `<br>` 不再劈裂表格行**：`normalizeGfm` 先识别有效管道表格区域，表格单元格内的 `<br>`/`<br/>` 归一化为空格，表格外仍归一化为换行，确保表头、分隔行与数据行保持同一原生表格。
+- **统一 `MALFORMED_TABLE` reason 契约**：新增并导出冻结的 `MALFORMED_TABLE_REASONS`，将缺分隔行的 reason 修正为 `missing_delimiter_row`，与 `docs/protocol.md` 及发布说明一致。
+- **围栏感知的超大块折叠**：`foldOversizedBlocks` 仅在围栏代码块之外按空行分块并保留原始分隔字节，小 `max_block_markdown` profile 下围栏代码块（含内部空行）整体折叠为一个占位符，不再产生孤立围栏。
+- **幂等性与跨阶段不变量测试**：新增 `test/markdown-pipeline-invariants.test.mjs`，覆盖文档 reason 契约、`normalizeMarkdownForCard` 幂等性、固定种子随机表格性质测试，以及 `resolveCardHeader → normalizeMarkdownForCard → buildPureReplyPayloads` 链路中转义管道、`<br>` 与畸形表格告警的行为；同步更新 `test/markdown-normalize.test.mjs` 的旧“修补”断言。
+- **版本与发布文档收口**：版本号更新至 `1.2.2`，新增 `docs/releases/v1.2.2.md`，同步 `README.md`、`docs/QUICKSTART.md`、`docs/INTEGRATIONS.md`、`docs/AGENT-ONBOARDING.md`、`docs/release-process.md` 与相关版本守卫测试；跨卡片表格分页（表头重复/整表跨 chunk 保持）明确推迟至 `v1.3.0`。
+
 ## [1.2.1] - 2026-12-29
 
 **本次发版的主要目的（Why）。** `v1.2.0` 完成了核心路径收敛与 OIDC 自动发布，但在真实回复卡片与 CLI 使用中，围栏代码块（`` ``` `` 与 `~~~`）内部仍会被规范化器误改，畸形管道表格（缺分隔行/列数不匹配/无数据行）、显式标题与首行 heading 不一致、多个顶级 `#` 标题、内联 `--text` 字面量 `\n` 以及超长无结构散文均会静默透传而缺少告警；同时 outbox 仍存在多通道 ID 校验与 webhook 2xx 后 checkpoint 保留的边界问题。`v1.2.1` 以零静默 warnings 与 CommonMark 围栏隔离为主线完成补丁收口，保持全部既有公共 API、`FEISHU_CARD_V2_PROFILE` schema、默认 `ok: true` / exit `0` 与 `--strict` 语义不变，零新增依赖。

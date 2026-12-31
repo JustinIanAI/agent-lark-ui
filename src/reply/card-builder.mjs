@@ -51,7 +51,8 @@ function splitCardUnits(text, placeholderSet) {
   let index = 0;
   while (index < lines.length) {
     const line = lines[index];
-    if (placeholderSet.has(line)) {
+    const key = line.endsWith('\r') ? line.slice(0, -1) : line;
+    if (placeholderSet.has(key)) {
       units.push({ text: line, kind: 'placeholder' });
       index += 1;
       continue;
@@ -230,9 +231,10 @@ function chunkCardMarkdown(markdown, { maxChars, title, headerTemplate, noHeader
         const subLines = first.text.split('\n');
         for (let index = subLines.length - 1; index >= 0; index -= 1) {
           const text = subLines[index];
+          const key = text.endsWith('\r') ? text.slice(0, -1) : text;
           pending.push({
             text,
-            kind: placeholderSet.has(text) ? 'placeholder' : 'line',
+            kind: placeholderSet.has(key) ? 'placeholder' : 'line',
           });
         }
         continue;
@@ -328,7 +330,10 @@ function degradeOverBudgetCard({ chunk, title, headerTemplate, folded, warnings 
   const byPlaceholder = new Map((Array.isArray(folded) ? folded : []).map((entry) => [entry.placeholder, entry]));
   const visible = String(chunk)
     .split('\n')
-    .map((line) => (byPlaceholder.has(line) ? byPlaceholder.get(line).content : line))
+    .map((line) => {
+      const key = line.endsWith('\r') ? line.slice(0, -1) : line;
+      return byPlaceholder.has(key) ? byPlaceholder.get(key).content : line;
+    })
     .join('\n');
   const plainOptions = {
     title,

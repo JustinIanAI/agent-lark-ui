@@ -1125,8 +1125,8 @@ test('release-docs fails closed on sanitization, changelog, pending-marker and p
   assert.equal(base.status, 'PASS', JSON.stringify(base.failures));
 
   const provenanceTokens =
-    VERSION === '1.2.1'
-      ? ['c67a08b6e9cc189ca59823ae187988b18202a250']
+    VERSION === '1.2.2'
+      ? ['ce8d5edb8a97b72066756ada2132a9176fa57fe9']
       : [
           '478f21394078b4e7cf856a59b7ea1777e9f811ef',
           'ec6efb7c19337e9bda2bcb8fb23c2fd8e43ccead',

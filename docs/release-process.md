@@ -2,7 +2,7 @@
 
 This document defines the exact-HEAD release sequence, the npm publish
 pre-flight checklist, post-publish verification, and rollback protocol for
-`agent-lark-ui` `v1.2.1`. Every command is run from a clean checkout; workers
+`agent-lark-ui` `v1.2.2`. Every command is run from a clean checkout; workers
 never merge, tag, create a GitHub Release, change a live service, or publish.
 The release operator (`bot:发版运维官`) executes only after Human Gate 2
 approval. The earlier `v1.0.0` release-time record remains in
@@ -35,7 +35,7 @@ Run the release gate from a clean checkout of the approved commit:
   scope, and fresh-pack SHA-256 equality.
 - `c10` — host protection snapshot diff, env isolation, host-guard surface
   self-test, worktree cleanliness, and sandbox cleanup.
-- `release-docs` — CHANGELOG Why → What, current `v1.2.1` release notes and
+- `release-docs` — CHANGELOG Why → What, current `v1.2.2` release notes and
   release-process sections, version-contract scope checks, and sanitization
   scan.
 - `all-offline` — `static` + `unit-tests` + `c1`–`c8` (with offline
@@ -72,23 +72,23 @@ insufficient: protected roots under the real home (such as `~/.claude`,
 ## Exact-HEAD release sequence
 
 1. **H1 source commit.** The release-preparation PR branch contains all
-   `v1.2.1` implementation slices, guards, tests, docs, and the initial
-   release notes `docs/releases/v1.2.1.md`; its final PR-branch commit is `H1`.
+   `v1.2.2` implementation slices, guards, tests, docs, and the initial
+   release notes `docs/releases/v1.2.2.md`; its final PR-branch commit is `H1`.
    `H1` is not merged to `main` at this step. Tag, merge, and publish are not
    created by the PR author or worker.
 2. **Owner C9 on H1 tarball.** The owner runs C9 from a clean checkout of
-   `H1`: pack the immutable tarball `agent-lark-ui-1.2.1.tgz` and install it
+   `H1`: pack the immutable tarball `agent-lark-ui-1.2.2.tgz` and install it
    into a fresh `/tmp` directory (never a repo checkout). Execute the four
    owner checkpoints against that installed tarball and record the sanitized
-   sign-off block in `docs/releases/v1.2.1.md`, including the approved
+   sign-off block in `docs/releases/v1.2.2.md`, including the approved
    tarball SHA-256 and `H1` source commit.
-3. **H2 docs-only commit.** Commit only `docs/releases/v1.2.1.md` (with the
+3. **H2 docs-only commit.** Commit only `docs/releases/v1.2.2.md` (with the
    completed C9 block) on the PR branch on top of `H1`; this commit is `H2`.
-   Because `package.json#files` contains `"!docs/releases/v1.2.1.md"`, `H2`
+   Because `package.json#files` contains `"!docs/releases/v1.2.2.md"`, `H2`
    packs byte-identically to `H1`; there is no self-hash loop.
 4. **Re-verify on H2.** Run `node scripts/release-gate/run-gate.mjs --stage
    c9 --check-evidence --final` with the expected tarball SHA-256 and H1
-   commit. `H1..HEAD` must touch only `docs/releases/v1.2.1.md`, and a fresh
+   commit. `H1..HEAD` must touch only `docs/releases/v1.2.2.md`, and a fresh
    pack from `H2` must reproduce the approved tarball SHA-256.
 5. **Human Gate 2 approval.** Record the approval fields in the Human Gate 2
    approval record below: exact `H2` HEAD, `H2` tree SHA, C9 source commit
@@ -98,13 +98,13 @@ insufficient: protected roots under the real home (such as `~/.claude`,
    after Gate 2 approval: verify PR base/HEAD/checks and clean tree; verify a
    fresh pack from approved `H2` produces the approved SHA-256; merge the PR
    into `origin/main` so the resulting `origin/main` tree equals the `H2` tree;
-   push annotated semver tag `v1.2.1` (matching `v*.*.*`) on the merge commit.
+   push annotated semver tag `v1.2.2` (matching `v*.*.*`) on the merge commit.
    Pushing the tag triggers `.github/workflows/release.yml`:
    - `verify-and-pack` (read-only `contents: read`, Node.js 22) verifies
      tag-to-`package.json` version equality, detects whether the tag carries a
      pre-release suffix (`is_prerelease=true|false`), derives the npm dist-tag
      (`npm_tag`), runs `npm run typecheck`, `npm run lint`, `npm run build`,
-     and `npm test`, packs `agent-lark-ui-1.2.1.tgz`, verifies that forbidden
+     and `npm test`, packs `agent-lark-ui-1.2.2.tgz`, verifies that forbidden
      paths (`.github/`, `test/`, `scripts/`, `docs/releases/<tag>.md`, and all
      `!docs/releases/...` exclusions from `package.json#files`) are absent from
      the tarball, generates `SHA256SUMS.txt`, and uploads both under a unique
@@ -113,9 +113,9 @@ insufficient: protected roots under the real home (such as `~/.claude`,
      (`vX.Y.Z-<prerelease>`) set `is_prerelease=true` and derive `npm_tag` from
      the first dot-separated pre-release identifier in lowercase when it starts
      with an ASCII letter, contains only lowercase letters, digits, or hyphens,
-     and is not `latest` (for example, `v1.2.1-rc.1` routes to `rc`); otherwise
-     `npm_tag` falls back to `next` (for example, `v1.2.1-1` or
-     `v1.2.1-latest.1`). Operators can also trigger `workflow_dispatch` on
+     and is not `latest` (for example, `v1.2.2-rc.1` routes to `rc`); otherwise
+     `npm_tag` falls back to `next` (for example, `v1.2.2-1` or
+     `v1.2.2-latest.1`). Operators can also trigger `workflow_dispatch` on
      `.github/workflows/release.yml` for a non-publishing dry run.
    - `release-gate` (read-only `contents: read`, Node.js 22, `fetch-depth: 0`)
      runs in parallel with `verify-and-pack` on a clean checkout using
@@ -134,15 +134,15 @@ insufficient: protected roots under the real home (such as `~/.claude`,
      reviewers to preserve Human Gate 2 approval. After owner approval in
      GitHub Actions, it verifies `npm --version` is at least `11.5.1`, verifies
      `SHA256SUMS.txt`, and runs
-     `npm publish ./dist-release/agent-lark-ui-1.2.1.tgz --tag "${NPM_TAG}" --provenance --access public`
+     `npm publish ./dist-release/agent-lark-ui-1.2.2.tgz --tag "${NPM_TAG}" --provenance --access public`
      using native OIDC trusted publishing with zero stored `NPM_TOKEN` secrets
      (`publishConfig` in `package.json` enforces `access: "public"` and
      `provenance: true`), keeping `agent-lark-ui@latest` pinned to stable
      releases while pre-release tags publish to their derived non-latest
      dist-tag.
    - `github-release` (`contents: write`) creates or updates the GitHub Release
-     whose body is sourced from `docs/releases/v1.2.1.md` and attaches both
-     `agent-lark-ui-1.2.1.tgz` and `SHA256SUMS.txt`, passing
+     whose body is sourced from `docs/releases/v1.2.2.md` and attaches both
+     `agent-lark-ui-1.2.2.tgz` and `SHA256SUMS.txt`, passing
      `--prerelease --latest=false` to `gh release edit` and `gh release create`
      when `is_prerelease=true` and `--prerelease=false --latest` when
      `is_prerelease=false`.
@@ -160,12 +160,12 @@ publishing:
 - [ ] **File list audit.** Inspect `npm pack --dry-run --json`; confirm the
   manifest contains the expected files and excludes `test/`, the internal specification directory,
   `scripts/`, `.env`, `.runtime/`, `.loopx/`, the repository lockfile, logs,
-  tarballs, `docs/releases/v1.0.0.md`, `docs/releases/v1.1.0.md`, `docs/releases/v1.2.0.md`, and `docs/releases/v1.2.1.md`.
+  tarballs, `docs/releases/v1.0.0.md`, `docs/releases/v1.1.0.md`, `docs/releases/v1.2.0.md`, `docs/releases/v1.2.1.md`, and `docs/releases/v1.2.2.md`.
 - [ ] **Unpacked size.** Confirm packed size is within 786432 bytes and
   unpacked size within 3145728 bytes.
 - [ ] **Fresh pack SHA-256 equality.** Pack the current HEAD into a fresh
   temporary directory with `npm pack --json --pack-destination <tmp-dir>`,
-  then run `shasum -a 256 <tmp-dir>/agent-lark-ui-1.2.1.tgz` and confirm the
+  then run `shasum -a 256 <tmp-dir>/agent-lark-ui-1.2.2.tgz` and confirm the
   SHA-256 equals the C9-signed and Gate 2-approved tarball SHA-256 (this
   post-`H1`/pre-publish check proves `H2` packs byte-identically to `H1`).
   `npm pack --dry-run --json` reports only the manifest and does not create a
@@ -173,7 +173,7 @@ publishing:
   `node scripts/release-gate/run-gate.mjs --stage c9 --check-evidence --final
   --expect-tarball-sha256 <approved> --expect-source-commit <H1> --json`.
 - [ ] **Name availability.** Check `npm view agent-lark-ui version` to confirm
-  registry reachability and that `1.2.1` is not already published.
+  registry reachability and that `1.2.2` is not already published.
 - [ ] **Authentication & environment gate.** Confirm the `npm-release` GitHub
   Environment exists with at least one required human reviewer and a `v*.*.*`
   tag deployment restriction (`gh api repos/JustinIanAI/agent-lark-ui/environments`),
@@ -188,20 +188,20 @@ publishing:
   `npm publish --dry-run --access public` (or trigger `workflow_dispatch` on
   `.github/workflows/release.yml`); compare its file manifest with
   `npm pack --dry-run --json` and confirm it contains no `.github/` workflows,
-  no `docs/releases/v1.2.1.md`, and no extra or missing files.
+  no `docs/releases/v1.2.2.md`, and no extra or missing files.
 - [ ] **GitHub Release body.** Confirm the release body is sourced from the
-  repository file `docs/releases/v1.2.1.md` (not packed in the npm tarball).
-- [ ] **Publish via tag-triggered workflow.** Push the annotated tag `v1.2.1`
+  repository file `docs/releases/v1.2.2.md` (not packed in the npm tarball).
+- [ ] **Publish via tag-triggered workflow.** Push the annotated tag `v1.2.2`
   on `main`, wait for `verify-and-pack`, `release-gate`, and `attest` to pass,
   approve the `npm-release` environment gate, and let `publish-npm` run
   `npm publish --provenance --access public` on the verified tarball artifact
   (do not run local `npm publish` during standard releases).
 - [ ] **Post-publish metadata equality.** Run
-  `npm view agent-lark-ui@1.2.1 version dist.tarball dist.integrity dist.shasum`
+  `npm view agent-lark-ui@1.2.2 version dist.tarball dist.integrity dist.shasum`
   and confirm `dist.integrity` and `dist.shasum` equal the approved
   tarball's integrity and SHA-1/shasum.
 - [ ] **Post-publish install smoke.** In a fresh `/tmp` directory install
-  `agent-lark-ui@1.2.1` and verify all 7 bins respond to `--version` and
+  `agent-lark-ui@1.2.2` and verify all 7 bins respond to `--version` and
   `--help`.
 
 The release-prep worker runs only the non-publishing structural `npm publish
@@ -242,30 +242,30 @@ complete these one-time settings outside the git repository:
 
 ## Post-publish verification
 
-1. Confirm `npm view agent-lark-ui@1.2.1 version` prints `1.2.1` and that
+1. Confirm `npm view agent-lark-ui@1.2.2 version` prints `1.2.2` and that
    `dist.tarball`, `dist.integrity`, and `dist.shasum` match the approved
    tarball metadata.
-2. In a clean `/tmp` directory, install `agent-lark-ui@1.2.1` from the npm
+2. In a clean `/tmp` directory, install `agent-lark-ui@1.2.2` from the npm
    registry (not a local tarball) and confirm the package contents exclude
-   `docs/releases/v1.2.1.md`, the internal specification directory, `test/`, and `scripts/`.
-3. Verify all 7 bins report version `1.2.1` and `agent-lark-ui doctor --json`
+   `docs/releases/v1.2.2.md`, the internal specification directory, `test/`, and `scripts/`.
+3. Verify all 7 bins report version `1.2.2` and `agent-lark-ui doctor --json`
    runs offline without writing the store.
 4. Verify npm provenance and registry signatures in that clean `/tmp` install
    directory by running `npm audit signatures` and confirming the package has a
    verified provenance attestation.
-5. Verify the GitHub Release exists for tag `v1.2.1`, its body matches
-   `docs/releases/v1.2.1.md`, the annotated tag points at the merge commit, and
-   both `agent-lark-ui-1.2.1.tgz` and `SHA256SUMS.txt` are attached. Download
+5. Verify the GitHub Release exists for tag `v1.2.2`, its body matches
+   `docs/releases/v1.2.2.md`, the annotated tag points at the merge commit, and
+   both `agent-lark-ui-1.2.2.tgz` and `SHA256SUMS.txt` are attached. Download
    both assets and verify integrity and build provenance:
    ```sh
    shasum -a 256 -c SHA256SUMS.txt
-   gh attestation verify agent-lark-ui-1.2.1.tgz --repo JustinIanAI/agent-lark-ui
+   gh attestation verify agent-lark-ui-1.2.2.tgz --repo JustinIanAI/agent-lark-ui
    ```
 6. Record the published metadata, smoke result, merge commit SHA, tag object
    SHA, and release URL in the release record without secrets.
 7. **Commit finalized sign-off closure.** Immediately after publish, commit the
    finalized Human Gate 2 approval record in `docs/release-process.md` and the
-   completed C9 sign-off block in `docs/releases/v1.2.1.md` (with the shipped
+   completed C9 sign-off block in `docs/releases/v1.2.2.md` (with the shipped
    commit SHA, tree SHA, sign-off date, approved tarball SHA-256, and
    owner-verified checkpoint results) so `main` does not retain `PENDING`
    release sign-off placeholders.
@@ -300,13 +300,13 @@ release is being certified:
 
 ## Rollback and deprecation protocol
 
-- Never reuse version `1.2.1` for different bytes. If a defect is found after
-  publish, publish a fixed `1.1.1` from a new approved commit.
+- Never reuse version `1.2.2` for different bytes. If a defect is found after
+  publish, publish a fixed `1.2.3` from a new approved commit.
 - Prefer deprecation over unpublishing: run
-  `npm deprecate agent-lark-ui@1.2.1 "<sanitized reason>"`, then publish the
-  fixed `1.1.1` release.
+  `npm deprecate agent-lark-ui@1.2.2 "<sanitized reason>"`, then publish the
+  fixed `1.2.3` release.
 - Unpublish only within the registry policy window and only with explicit
-  owner approval: `npm unpublish agent-lark-ui@1.2.1` is a last resort.
+  owner approval: `npm unpublish agent-lark-ui@1.2.2` is a last resort.
 - Update the GitHub Release notes and mark the tag/release as superseded.
 - Roll back the live service by reinstalling the previous owner-approved
   tarball with the owner's existing env file, restarting long-running
@@ -317,22 +317,27 @@ release is being certified:
 
 Complete this record before execution; do not publish without all fields:
 
-- Gate 2 decision: `APPROVED` (shipped `v1.2.1` tag `13db345d5bc1a72def5d0830c3394cc198e02e88`; reconciled post-release)
-- Approved exact HEAD (`H2`): `13db345d5bc1a72def5d0830c3394cc198e02e88`
-- `H2` tree SHA: `b52712723742e45cadbce9f9b9da3a9aa68b0935`
-- C9 source commit (`H1`): `13db345d5bc1a72def5d0830c3394cc198e02e88`
-- Approved immutable tarball SHA-256: `033a4414abf3452a43fefd3eb6dead0a7e772ce23e57a10a1e5fead925661074`
+- Gate 2 decision: `PENDING` (awaiting Human Gate 2 approval for `v1.2.2`)
+- Approved exact HEAD (`H2`): `PENDING`
+- `H2` tree SHA: `PENDING`
+- C9 source commit (`H1`): `PENDING`
+- Approved immutable tarball SHA-256: `PENDING`
 - Approving owner role: `owner`
-- Approval date (UTC): `2026-12-23`
+- Approval date (UTC): `PENDING`
 - Execution owner: `bot:发版运维官`
 
-## Scope boundary (Wave 3.6 shipped; S1/S3 deferred)
+## Scope boundary
 
-`v1.2.1` ships Wave 3.6 (`INB-001` inbound/outbound recall, `INB-002`
-`append_of` follow-up linkage, `INB-003` priority interrupt with S2 Early
-Flush/priority dequeue) and the Layer ② one-step ACK closure. S1
-attribution/header layering, S3 triage rollup/stalled receipt/snooze,
-`--reply-to` thread mounting, message-edit event support
+`v1.2.2` is a minimal backward-compatible format-safety patch on top of the
+`v1.2.1` Wave 3.6 and Layer ② one-step ACK baseline: malformed pipe-table rows
+are warn-only and non-mutating (preserving `\|` escapes), `<br>` inside valid
+table cells becomes a space instead of splitting the row, `MALFORMED_TABLE`
+row reason strings match the documented protocol contract, and oversized-block
+folding respects fenced code blocks under custom `max_block_markdown` profiles.
+Table-aware pagination across multiple card chunks (repeating table headers or
+preserving a single table across chunk boundaries) is explicitly deferred to
+`v1.3.0`. S1 attribution/header layering, S3 triage rollup/stalled
+receipt/snooze, `--reply-to` thread mounting, message-edit event support
 (`im.message.updated_v1`), and implementation of an `agent-lark-ui onboard`
 command remain explicitly out of scope. The verified onboarding QR research
 boundary and residual manual console steps are recorded in the user docs;

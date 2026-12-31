@@ -410,7 +410,7 @@ export function createCardActionHandler({
     const enqueuePostDeliveryReconciliation = () => {
       if (outboxStore && typeof outboxStore.enqueueUnique === 'function') {
         try {
-          outboxStore.enqueueUnique(
+          const entry = outboxStore.enqueueUnique(
             'webhook',
             {
               request_id: payload?.request_id ?? request.request_id,
@@ -419,9 +419,22 @@ export function createCardActionHandler({
             },
             {
               replacePending: true,
+              reconcileDelivered: true,
               webhookDeliveredAt,
             },
           );
+          if (
+            entry?.state !== 'pending' ||
+            typeof entry.webhook_delivered_at !== 'string' ||
+            entry.webhook_delivered_at.trim() === ''
+          ) {
+            logger?.warn?.('Post-delivery webhook reconciliation did not yield a pending delivered outbox entry', {
+              request_id: request.request_id,
+              outbox_id: entry?.outbox_id ?? null,
+              state: entry?.state ?? null,
+              webhook_delivered_at: entry?.webhook_delivered_at ?? null,
+            });
+          }
         } catch (enqueueError) {
           logger?.warn?.('Failed to enqueue post-delivery webhook reconciliation into outbox', {
             request_id: request.request_id,

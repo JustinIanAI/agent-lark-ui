@@ -2076,3 +2076,317 @@ test('markFailed persists opts.webhookDeliveredAt monotonically and worker passe
   assert.equal(observedOpts.length, 1);
   assert.equal(observedOpts[0].webhookDeliveredAt, cp);
 });
+
+test('enqueueUnique with reconcileDelivered supersedes dead_letter, in_flight, and hot terminal webhook entries and fences stale workers', async (t) => {
+  const file = outboxFile(t);
+  let clockMs = NOW_MS;
+  const now = () => new Date(clockMs).toISOString();
+  const store = createOutboxStore({
+    filePath: file,
+    now,
+    maxAttempts: 1,
+    leaseMs: 30_000,
+  });
+
+  // 1. dead_letter -> reconcileDelivered: true reactivates to pending with generation + 1 and webhook_delivered_at
+  const first = store.enqueueUnique('webhook', {
+    request_id: 'req-reconcile-states-1',
+    execution_id: null,
+    payload: { request_id: 'req-reconcile-states-1', choice_id: 'approve' },
+  });
+  const claimed1 = store.claimNext(now());
+  assert.ok(claimed1);
+  const dead = store.markFailed(first.outbox_id, claimed1.lease_id, 'http 503', {
+    generation: claimed1.generation,
+    now: now(),
+  });
+  assert.equal(dead.state, 'dead_letter');
+  assert.equal(dead.attempts, 1);
+
+  // Guardrail: missing or whitespace webhookDeliveredAt must NOT reactivate dead_letter.
+  const noTs = store.enqueueUnique(
+    'webhook',
+    {
+      request_id: 'req-reconcile-states-1',
+      execution_id: null,
+      payload: { request_id: 'req-reconcile-states-1', choice_id: 'reject' },
+    },
+    { replacePending: true, reconcileDelivered: true, webhookDeliveredAt: '   ' },
+  );
+  assert.equal(noTs.state, 'dead_letter');
+  assert.equal(noTs.revision, dead.revision);
+
+  clockMs += 1_000;
+  const deliveredAt1 = now();
+  const fromDead = store.enqueueUnique(
+    'webhook',
+    {
+      request_id: 'req-reconcile-states-1',
+      execution_id: null,
+      payload: { request_id: 'req-reconcile-states-1', choice_id: 'reject' },
+    },
+    { replacePending: true, reconcileDelivered: true, webhookDeliveredAt: deliveredAt1 },
+  );
+  assert.equal(fromDead.replaced, true);
+  assert.equal(fromDead.state, 'pending');
+  assert.equal(fromDead.revision, dead.revision + 1);
+  assert.equal(fromDead.generation, dead.generation + 1);
+  assert.equal(fromDead.attempts, 0);
+  assert.equal(fromDead.defer_count, 0);
+  assert.equal(fromDead.error, null);
+  assert.equal(fromDead.lease_id, null);
+  assert.equal(fromDead.lease_expires_at, null);
+  assert.equal(fromDead.next_attempt_at, deliveredAt1);
+  assert.equal(fromDead.payload.choice_id, 'reject');
+  assert.equal(fromDead.webhook_delivered_at, deliveredAt1);
+
+  // 2. in_flight -> reconcileDelivered: true supersedes active lease and fences stale worker
+  const staleClaim = store.claimNext(now());
+  assert.ok(staleClaim);
+  assert.equal(staleClaim.state, 'in_flight');
+
+  // Guardrail: reconcileDelivered without webhookDeliveredAt must NOT supersede in_flight.
+  const noTsInFlight = store.enqueueUnique(
+    'webhook',
+    {
+      request_id: 'req-reconcile-states-1',
+      execution_id: null,
+      payload: { request_id: 'req-reconcile-states-1', choice_id: 'ignored' },
+    },
+    { reconcileDelivered: true },
+  );
+  assert.equal(noTsInFlight.state, 'in_flight');
+  assert.equal(noTsInFlight.revision, staleClaim.revision);
+
+  clockMs += 1_000;
+  const deliveredAt2 = now();
+  const fromInFlight = store.enqueueUnique(
+    'webhook',
+    {
+      request_id: 'req-reconcile-states-1',
+      execution_id: null,
+      payload: { request_id: 'req-reconcile-states-1', choice_id: 'override_choice' },
+    },
+    { reconcileDelivered: true, webhookDeliveredAt: deliveredAt2 },
+  );
+  assert.equal(fromInFlight.replaced, true);
+  assert.equal(fromInFlight.state, 'pending');
+  assert.equal(fromInFlight.revision, staleClaim.revision + 1);
+  assert.equal(fromInFlight.generation, staleClaim.generation + 1);
+  assert.equal(fromInFlight.lease_id, null);
+  assert.equal(fromInFlight.lease_expires_at, null);
+  assert.equal(fromInFlight.attempts, 0);
+  assert.equal(fromInFlight.defer_count, 0);
+  assert.equal(fromInFlight.next_attempt_at, deliveredAt2);
+  assert.equal(fromInFlight.payload.choice_id, 'override_choice');
+  assert.equal(fromInFlight.webhook_delivered_at, deliveredAt2);
+
+  // Stale worker calling markFailed while entry is pending fails closed with ALREADY_TERMINAL.
+  assert.throws(
+    () =>
+      store.markFailed(staleClaim.outbox_id, staleClaim.lease_id, 'stale failure', {
+        generation: staleClaim.generation,
+        now: now(),
+      }),
+    (err) => /** @type {any} */ (err)?.code === 'ALREADY_TERMINAL',
+  );
+
+  // Fresh worker claims reactivated entry; stale worker still fails closed with STALE_LEASE.
+  const freshClaim = store.claimNext(now());
+  assert.ok(freshClaim);
+  assert.equal(freshClaim.payload.choice_id, 'override_choice');
+  assert.equal(freshClaim.webhook_delivered_at, deliveredAt2);
+  assert.throws(
+    () =>
+      store.markDelivered(staleClaim.outbox_id, staleClaim.lease_id, {
+        generation: staleClaim.generation,
+        now: now(),
+      }),
+    (err) => /** @type {any} */ (err)?.code === 'STALE_LEASE',
+  );
+
+  // 3. Hot terminal (delivered) -> reconcileDelivered: true reactivates to pending
+  const delivered = store.markDelivered(freshClaim.outbox_id, freshClaim.lease_id, {
+    generation: freshClaim.generation,
+    now: now(),
+  });
+  assert.equal(delivered.state, 'delivered');
+
+  clockMs += 1_000;
+  const deliveredAt3 = now();
+  const fromDelivered = store.enqueueUnique(
+    'webhook',
+    {
+      request_id: 'req-reconcile-states-1',
+      execution_id: null,
+      payload: { request_id: 'req-reconcile-states-1', choice_id: 'final_choice' },
+    },
+    { reconcileDelivered: true, webhookDeliveredAt: deliveredAt3 },
+  );
+  assert.equal(fromDelivered.replaced, true);
+  assert.equal(fromDelivered.state, 'pending');
+  assert.equal(fromDelivered.revision, delivered.revision + 1);
+  assert.equal(fromDelivered.generation, delivered.generation + 1);
+  assert.equal(fromDelivered.attempts, 0);
+  assert.equal(fromDelivered.defer_count, 0);
+  assert.equal(fromDelivered.error, null);
+  assert.equal(fromDelivered.payload.choice_id, 'final_choice');
+  assert.equal(fromDelivered.webhook_delivered_at, deliveredAt3);
+});
+
+test('enqueueUnique with reconcileDelivered reactivates archived compacted entries and status()/statusAsync() never double-count', async (t) => {
+  const fsPromises = await import('node:fs/promises');
+  const file = outboxFile(t);
+  const storeDir = `${file}.d`;
+  const archiveDir = path.join(storeDir, 'archive');
+  let clockMs = NOW_MS;
+  const now = () => new Date(clockMs).toISOString();
+  const store = createOutboxStore({
+    filePath: file,
+    now,
+    maxAttempts: 1,
+    tombstoneRetentionMs: null,
+  });
+
+  // Create two entries: one dead_letter (to reactivate after compaction) and one delivered (stays archived).
+  const target = store.enqueueUnique('webhook', {
+    request_id: 'req-archived-reconcile-1',
+    execution_id: null,
+    payload: { request_id: 'req-archived-reconcile-1', choice_id: 'approve' },
+  });
+  const c1 = store.claimNext(now());
+  assert.ok(c1);
+  store.markFailed(target.outbox_id, c1.lease_id, 'http 503', { generation: c1.generation, now: now() });
+
+  const other = store.enqueueUnique('webhook', {
+    request_id: 'req-archived-other-1',
+    execution_id: null,
+    payload: { request_id: 'req-archived-other-1', choice_id: 'approve' },
+  });
+  const c2 = store.claimNext(now());
+  assert.ok(c2);
+  store.markDelivered(other.outbox_id, c2.lease_id, { generation: c2.generation, now: now() });
+
+  clockMs += OUTBOX_COMPACT_AFTER_MS + 1_000;
+  const compactRes = store.compact(clockMs);
+  assert.equal(compactRes.compacted, 2);
+
+  // Wait past STAT_RACY_WINDOW_MS so archive summary fast-path is active.
+  await new Promise((resolve) => setTimeout(resolve, 35));
+
+  // Guardrail: reconcileDelivered without webhookDeliveredAt must NOT reactivate archived entry.
+  const noReactivate = store.enqueueUnique(
+    'webhook',
+    {
+      request_id: 'req-archived-reconcile-1',
+      execution_id: null,
+      payload: { request_id: 'req-archived-reconcile-1', choice_id: 'reject' },
+    },
+    { reconcileDelivered: true, webhookDeliveredAt: '' },
+  );
+  assert.equal(noReactivate.state, 'compacted');
+  assert.equal(noReactivate.revision, 4);
+
+  // Reactivate archived compacted entry with non-empty webhookDeliveredAt.
+  clockMs += 1_000;
+  const deliveredAt = now();
+  const reactivated = store.enqueueUnique(
+    'webhook',
+    {
+      request_id: 'req-archived-reconcile-1',
+      execution_id: null,
+      payload: { request_id: 'req-archived-reconcile-1', choice_id: 'reject' },
+    },
+    { replacePending: true, reconcileDelivered: true, webhookDeliveredAt: deliveredAt },
+  );
+  assert.equal(reactivated.replaced, true);
+  assert.equal(reactivated.state, 'pending');
+  assert.equal(reactivated.revision, 5);
+  assert.equal(reactivated.generation, 1);
+  assert.equal(reactivated.webhook_delivered_at, deliveredAt);
+  assert.equal(reactivated.payload.choice_id, 'reject');
+
+  // Verify cold read-only status() and statusAsync() do not double-count AND do not readdir archiveDir.
+  let syncArchiveReaddirs = 0;
+  let asyncArchiveReaddirs = 0;
+  const origReaddirSync = fs.readdirSync;
+  const origReaddirAsync = fsPromises.default.readdir;
+  /** @type {any} */ (fs).readdirSync = (dirPath, ...args) => {
+    if (path.resolve(String(dirPath)) === path.resolve(archiveDir)) syncArchiveReaddirs += 1;
+    return origReaddirSync.call(fs, dirPath, ...args);
+  };
+  /** @type {any} */ (fsPromises.default).readdir = async (dirPath, ...args) => {
+    if (path.resolve(String(dirPath)) === path.resolve(archiveDir)) asyncArchiveReaddirs += 1;
+    return origReaddirAsync.call(fsPromises.default, dirPath, ...args);
+  };
+  t.after(() => {
+    /** @type {any} */ (fs).readdirSync = origReaddirSync;
+    /** @type {any} */ (fsPromises.default).readdir = origReaddirAsync;
+  });
+
+  const ro = createOutboxStore({ filePath: file, readOnly: true });
+  const pendingStatus = ro.status();
+  assert.deepEqual(pendingStatus, {
+    pending: 1,
+    in_flight: 0,
+    delivered: 0,
+    dead_letter: 0,
+    compacted: 1,
+    corrupt: 0,
+  });
+  assert.deepEqual(await ro.statusAsync(), pendingStatus);
+  assert.equal(syncArchiveReaddirs, 0, 'status() must not readdir archiveDir when deduplicating reactivated entry');
+  assert.equal(
+    asyncArchiveReaddirs,
+    0,
+    'statusAsync() must not readdir archiveDir when deduplicating reactivated entry',
+  );
+
+  // Advance reactivated entry through in_flight (r6) and delivered (r7) and verify counts remain exact.
+  const claimed = store.claimNext(now());
+  assert.ok(claimed);
+  assert.equal(claimed.revision, 6);
+  const inFlightStatus = ro.status();
+  assert.deepEqual(inFlightStatus, {
+    pending: 0,
+    in_flight: 1,
+    delivered: 0,
+    dead_letter: 0,
+    compacted: 1,
+    corrupt: 0,
+  });
+  assert.deepEqual(await ro.statusAsync(), inFlightStatus);
+
+  const done = store.markDelivered(claimed.outbox_id, claimed.lease_id, {
+    generation: claimed.generation,
+    now: now(),
+  });
+  assert.equal(done.revision, 7);
+  const deliveredStatus = ro.status();
+  assert.deepEqual(deliveredStatus, {
+    pending: 0,
+    in_flight: 0,
+    delivered: 1,
+    dead_letter: 0,
+    compacted: 1,
+    corrupt: 0,
+  });
+  assert.deepEqual(await ro.statusAsync(), deliveredStatus);
+  assert.equal(syncArchiveReaddirs, 0);
+  assert.equal(asyncArchiveReaddirs, 0);
+
+  // Re-compacting the reactivated entry must not double-count compacted in archive summary.
+  clockMs += OUTBOX_COMPACT_AFTER_MS + 1_000;
+  assert.equal(store.compact(clockMs).compacted, 1);
+  await new Promise((resolve) => setTimeout(resolve, 35));
+  const recompactedStatus = ro.status();
+  assert.deepEqual(recompactedStatus, {
+    pending: 0,
+    in_flight: 0,
+    delivered: 0,
+    dead_letter: 0,
+    compacted: 2,
+    corrupt: 0,
+  });
+  assert.deepEqual(await ro.statusAsync(), recompactedStatus);
+});

@@ -282,7 +282,7 @@ printf '# Summary\n\n- item 1\n- item 2\n' | agent-lark-reply --chat-id oc_examp
 ```
 
 Each exits 0 and prints JSON with `"ok": true`; the table command also
-reports `"mode": "native_table"`. In `v1.2.1`, Card 2.0 reply normalization
+reports `"mode": "native_table"`. In `v1.2.2`, Card 2.0 reply normalization
 isolates CommonMark fenced code blocks (` ``` ` / `~~~`, including unclosed
 fences at EOF) verbatim and emits non-blocking, non-mutating warnings
 (`MALFORMED_TABLE`, `TITLE_HEADING_MISMATCH`, `MULTIPLE_H1_HEADINGS`,

@@ -250,7 +250,7 @@ whose sanitized warnings propagate and whose stage failures degrade to a valid
 Card 2.0 fallback element (`L4_PIPELINE_FALLBACK`); long card replies fold
 fenced code/appendix sections over 2048 UTF-8 bytes
 (`LONG_REPLY_BLOCK_FOLDED`) and chunk to 28,672 UTF-8 bytes
-(`CARD_PAYLOAD_OVER_BUDGET` degradation never throws). In `v1.2.1`, reply
+(`CARD_PAYLOAD_OVER_BUDGET` degradation never throws). In `v1.2.2`, reply
 normalization preserves CommonMark fenced code blocks (` ``` ` / `~~~`)
 verbatim and emits non-blocking, non-mutating format warnings
 (`MALFORMED_TABLE`, `TITLE_HEADING_MISMATCH`, `MULTIPLE_H1_HEADINGS`,

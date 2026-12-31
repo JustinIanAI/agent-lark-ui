@@ -43,7 +43,10 @@ Content (exactly one):
 
 Options:
   --format <text|card>    text (default) or a Card 2.0 interactive card (Markdown
-                          with auto pipe-table rendering and --- horizontal rules)
+                          with auto pipe-table rendering and --- horizontal rules;
+                          standard GFM pipe tables require ASCII "|" header,
+                          delimiter and data rows, while fullwidth-bar
+                          pseudo-tables emit FULLWIDTH_PIPE_PSEUDO_TABLE warnings)
   --title <string>        Card 2.0 header title (card format only; optional — a
                           leading #/##/### Markdown heading is auto-promoted)
   --template <color>      Card 2.0 header color (card format only; default blue;

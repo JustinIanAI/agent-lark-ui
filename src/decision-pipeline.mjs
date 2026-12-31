@@ -17,6 +17,7 @@ import { headerTemplateForIntent } from './im-capability.mjs';
 import { commitInboundAck, waitForAckablePreflight } from './inbound-ack.mjs';
 import { createConfiguredInbox } from './inbox-consumer.mjs';
 import { isPlainObject } from './internal/utils.mjs';
+import { detectFullwidthPipePseudoTables } from './markdown-normalize.mjs';
 import { completeMessageReaction } from './reactions.mjs';
 import { compileTemplateAsync, getTemplate } from './templates/index.mjs';
 import { isTemplatePayloadSanitized, sanitizeTemplatePayload } from './templates/sanitize.mjs';
@@ -296,6 +297,58 @@ export async function compileDecisionPayload({
   };
 }
 
+const DECISION_PSEUDO_TABLE_SUGGESTION =
+  'Pass tabular data through request.tables[] (TableSpec) so decision and receipt cards render a native Card 2.0 table; in Markdown replies use a standard GFM pipe table (ASCII "|" header, delimiter, and data rows; keep it narrow), and use grouped bullets for long prose.';
+
+/**
+ * Non-blocking warnings for hand-built fullwidth-pipe pseudo-tables embedded
+ * in a decision request's markdown fields. Content is never rewritten; the
+ * warning points callers at request.tables[] and standard GFM tables.
+ *
+ * @param {any} request
+ * @returns {object[]}
+ */
+export function collectDecisionRequestTableWarnings(request) {
+  if (!request || typeof request !== 'object' || Array.isArray(request)) return [];
+  const warnings = [];
+  for (const field of ['summary', 'detail_markdown']) {
+    const value = request[field];
+    if (typeof value !== 'string') continue;
+    const warning = detectFullwidthPipePseudoTables(value, {
+      field,
+      suggestion: DECISION_PSEUDO_TABLE_SUGGESTION,
+    });
+    if (warning) warnings.push(warning);
+  }
+  return warnings;
+}
+
+/**
+ * Merge template-compile warnings with decorated request-field warnings.
+ * When decoration already reported a field-annotated warning for a code, the
+ * unfielded compile-time duplicate for that same code is dropped so callers
+ * see one authoritative warning instead of two; other compile warnings stay.
+ *
+ * @param {unknown} compiledWarnings
+ * @param {unknown} decoratedWarnings
+ * @returns {object[]}
+ */
+export function mergeDecisionWarnings(compiledWarnings, decoratedWarnings) {
+  const compiled = Array.isArray(compiledWarnings) ? compiledWarnings : [];
+  const decorated = Array.isArray(decoratedWarnings) ? decoratedWarnings : [];
+  if (decorated.length === 0) return [...compiled];
+  const decoratedCodes = new Set(
+    decorated
+      .map((warning) => (warning && typeof warning === 'object' ? warning.code : undefined))
+      .filter((code) => typeof code === 'string'),
+  );
+  const remainingCompiled = compiled.filter(
+    (warning) =>
+      !(warning && typeof warning === 'object' && decoratedCodes.has(warning.code) && warning.field === undefined),
+  );
+  return [...remainingCompiled, ...decorated];
+}
+
 /**
  * Decorate a decision request and Card 2.0 payload once with optional
  * `allowed_approvers` and semantic `intent`.
@@ -313,7 +366,7 @@ export async function compileDecisionPayload({
  * @param {string|undefined} [params.intent]
  * @param {any} [params.hooks]
  * @param {((approverId: string) => boolean) | null} [params.validateApproverId]
- * @returns {{ request: any, card: any }}
+ * @returns {{ request: any, card: any, warnings: object[] }}
  */
 export function decorateDecisionCard({
   request,
@@ -357,6 +410,7 @@ export function decorateDecisionCard({
   return {
     request: decoratedRequest,
     card: decoratedCard,
+    warnings: collectDecisionRequestTableWarnings(decoratedRequest),
   };
 }
 

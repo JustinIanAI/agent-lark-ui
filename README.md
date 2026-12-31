@@ -42,6 +42,15 @@ already ships in `v1.2.2`.
   the six entrypoints) and the resident bridge present every decision, status
   and receipt as structured UI.
 
+## Unreleased
+
+- **Fullwidth-pipe table nudge**: Card replies and decision
+  `summary`/`detail_markdown` fields now emit a non-blocking
+  `FULLWIDTH_PIPE_PSEUDO_TABLE` warning for hand-built fullwidth-bar
+  pseudo-tables, pointing to a narrow ASCII GFM pipe table or
+  `request.tables[]` (`TableSpec`); see
+  [`docs/cases/fullwidth-pipe-pseudo-table.md`](docs/cases/fullwidth-pipe-pseudo-table.md).
+
 ## What ships in v1.2.2
 
 - **Card 2.0** decision cards for `approval`, `single_choice` and

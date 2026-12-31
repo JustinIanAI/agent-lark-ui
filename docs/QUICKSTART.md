@@ -288,7 +288,9 @@ fences at EOF) verbatim and emits non-blocking, non-mutating warnings
 (`MALFORMED_TABLE`, `TITLE_HEADING_MISMATCH`, `MULTIPLE_H1_HEADINGS`,
 `LITERAL_ESCAPED_NEWLINE`, `LONG_UNSTRUCTURED_MARKDOWN` over 1800 prose chars)
 to `stderr` and `result.warnings[]` without failing delivery (`ok: true`, exit
-`0`).
+`0`). Upcoming releases additionally emit `FULLWIDTH_PIPE_PSEUDO_TABLE` for
+hand-built fullwidth vertical bar pseudo-tables; use a narrow ASCII GFM pipe
+table in replies or `request.tables[]` in decision/receipt cards.
 
 Card rendering defaults are shared by every emitter (CLI, MCP, bridge and
 templates): Card 2.0 config is `{ width_mode: "fill", update_multi: true }`

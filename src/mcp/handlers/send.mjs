@@ -13,6 +13,7 @@ import {
   buildFeedDedupContext,
   compileDecisionPayload,
   decorateDecisionCard,
+  mergeDecisionWarnings,
   resanitizeCompiledPayloadIfNeeded,
   runInboundAckPreflight,
 } from '../../decision-pipeline.mjs';
@@ -501,11 +502,13 @@ export function createSendHandler(ctx) {
         hooks: pipelineHooks,
         validateApproverId: preRegisteredApproverValidator,
       });
+      const dryWarnings = mergeDecisionWarnings(compileResult.warnings, decoratedDry.warnings);
       /** @type {any} */
       const compiledDry = {
         ...compileResult,
         request: decoratedDry.request,
         card: decoratedDry.card,
+        ...(dryWarnings.length > 0 ? { warnings: dryWarnings } : {}),
       };
       const preview = {
         ok: true,
@@ -624,11 +627,13 @@ export function createSendHandler(ctx) {
       hooks: pipelineHooks,
       validateApproverId,
     });
+    const decoratedWarnings = mergeDecisionWarnings(compileResult.warnings, decorated.warnings);
     /** @type {any} */
     const compiled = {
       ...compileResult,
       request: decorated.request,
       card: decorated.card,
+      ...(decoratedWarnings.length > 0 ? { warnings: decoratedWarnings } : {}),
     };
 
     const resanitized = resanitizeCompiledPayloadIfNeeded({

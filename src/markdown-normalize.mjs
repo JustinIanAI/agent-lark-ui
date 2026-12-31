@@ -21,6 +21,11 @@ import { isHttpUrl } from './internal/utils.mjs';
 export const FOLDED_PLACEHOLDER_RE = /^<!-- folded: (\d+) chars -->$/;
 export const REPLY_FOLD_MIN_BYTES = 2048;
 export const REPLY_UNSTRUCTURED_WARN_CHARS = 1800;
+export const MALFORMED_TABLE_REASONS = Object.freeze({
+  missingDelimiterRow: 'missing_delimiter_row',
+  delimiterColumnMismatch: 'delimiter_column_mismatch',
+  missingDataRows: 'missing_data_rows',
+});
 
 const HEADING_LINE_RE = /^(#{1,6})\s+/;
 const APPENDIX_HEADING_RE = /^#{1,6}\s+(附录|appendix)(?:\b|(?=\s|$))/i;
@@ -259,12 +264,64 @@ function normalizeExternalImages(text, sink) {
   );
 }
 
+/**
+ * Return line indexes that belong to a valid pipe table (header, delimiter,
+ * and data rows) inside an outside-fence chunk. Mirrors the table recognition
+ * used by the renderer so `<br>` normalization keeps table rows intact.
+ *
+ * @param {string[]} lines
+ * @returns {Set<number>}
+ */
+function collectPipeTableLineIndexes(lines) {
+  const indexes = new Set();
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index];
+    const trimmed = line.trim();
+    if (trimmed === '' || isHorizontalRule(trimmed) || FOLDED_PLACEHOLDER_RE.test(trimmed) || !hasUnescapedPipe(line)) {
+      index += 1;
+      continue;
+    }
+    const headerCells = splitTableRow(line);
+    if (headerCells.length === 0) {
+      index += 1;
+      continue;
+    }
+    const next = lines[index + 1];
+    const alignments = next !== undefined ? parseDelimiterRow(next, headerCells.length) : null;
+    if (!alignments) {
+      index += 1;
+      continue;
+    }
+    indexes.add(index);
+    indexes.add(index + 1);
+    let cursor = index + 2;
+    while (cursor < lines.length && isTableBodyRow(lines[cursor])) {
+      indexes.add(cursor);
+      cursor += 1;
+    }
+    index = cursor;
+  }
+  return indexes;
+}
+
 function normalizeGfm(text, sink) {
   return mapOutsideFences(text, (chunk) => {
-    let output = chunk.replace(BR_TAG_RE, () => {
-      sink.add('GFM_NORMALIZED', 'Converted <br> tag to a newline');
-      return '\n';
-    });
+    const lines = chunk.split('\n');
+    const tableRowIndexes = collectPipeTableLineIndexes(lines);
+    let output = lines
+      .map((line, index) => {
+        const inTableRow = tableRowIndexes.has(index);
+        return line.replace(BR_TAG_RE, () => {
+          if (inTableRow) {
+            sink.add('GFM_NORMALIZED', 'Converted <br> tag in a table cell to a space');
+            return ' ';
+          }
+          sink.add('GFM_NORMALIZED', 'Converted <br> tag to a newline');
+          return '\n';
+        });
+      })
+      .join('\n');
     output = output.replace(TASK_DONE_RE, () => {
       sink.add('GFM_NORMALIZED', 'Converted GFM task-list marker to a checkmark');
       return '- ✅ ';
@@ -312,7 +369,7 @@ function normalizeTables(text, profile, sink) {
             'MALFORMED_TABLE',
             `Pipe table has a ${headerCells.length}-column header and delimiter row but no data rows`,
             {
-              reason: 'missing_data_rows',
+              reason: MALFORMED_TABLE_REASONS.missingDataRows,
               suggestion: 'Add at least one data row after the delimiter row, or render the content as plain text.',
             },
           );
@@ -331,13 +388,13 @@ function normalizeTables(text, profile, sink) {
       for (let rowIndex = index + 2; rowIndex < cursor; rowIndex += 1) {
         const cells = splitTableRow(lines[rowIndex]);
         if (cells.length !== headerCells.length) {
-          sink.add('MALFORMED_TABLE', `Pipe table row has ${cells.length} cells, header has ${headerCells.length}`);
-          const repaired = cells.slice(0, headerCells.length);
-          while (repaired.length < headerCells.length) repaired.push('');
-          if (cells.length > headerCells.length) {
-            repaired[headerCells.length - 1] = cells.slice(headerCells.length - 1).join(' | ');
-          }
-          lines[rowIndex] = `| ${repaired.join(' | ')} |`;
+          // Non-mutating contract: keep the raw row byte-for-byte intact so
+          // `\|` escapes and cell boundaries are never destroyed by a repair
+          // rewrite; the renderer owns display-time row normalization.
+          sink.add(
+            'MALFORMED_TABLE',
+            `Pipe table row has ${cells.length} cells, header has ${headerCells.length}; left untouched`,
+          );
         }
       }
       index = cursor - 1;
@@ -354,7 +411,7 @@ function normalizeTables(text, profile, sink) {
         'MALFORMED_TABLE',
         `Pipe table delimiter row has ${mismatchedDelimiter.length} columns, header has ${headerCells.length}`,
         {
-          reason: 'delimiter_column_mismatch',
+          reason: MALFORMED_TABLE_REASONS.delimiterColumnMismatch,
           suggestion: 'Match the pipe-table delimiter row column count to the header row.',
         },
       );
@@ -368,7 +425,7 @@ function normalizeTables(text, profile, sink) {
 
     if (isTableBodyRow(next)) {
       sink.add('MALFORMED_TABLE', `Pipe table header (${headerCells.length} columns) is missing a delimiter row`, {
-        reason: 'missing_delimiter',
+        reason: MALFORMED_TABLE_REASONS.missingDelimiterRow,
         suggestion: 'Add a GFM delimiter row (for example, | --- | --- |) beneath the header row.',
       });
       let cursor = index + 2;
@@ -536,30 +593,85 @@ function containsFoldedPlaceholder(lines) {
   return false;
 }
 
+/**
+ * Split text into content blocks and blank-line gaps without splitting through
+ * fenced code blocks, preserving every byte of the original separators.
+ *
+ * @param {string} text
+ * @returns {Array<{ kind: 'content' | 'gap', lines: string[] }>}
+ */
+function splitOutsideFenceBlocks(text) {
+  const lines = text.split('\n');
+  /** @type {Array<{ kind: 'content' | 'gap', lines: string[] }>} */
+  const segments = [];
+  let fence = null;
+  let current = [];
+  const flushContent = () => {
+    if (current.length > 0) {
+      segments.push({ kind: 'content', lines: current });
+      current = [];
+    }
+  };
+  for (const line of lines) {
+    if (fence) {
+      current.push(line);
+      if (isClosingFence(line, fence)) fence = null;
+      continue;
+    }
+    const opened = matchOpeningFence(line);
+    if (opened) {
+      current.push(line);
+      fence = opened;
+      continue;
+    }
+    if (line === '') {
+      flushContent();
+      const last = segments[segments.length - 1];
+      if (last && last.kind === 'gap') {
+        last.lines.push(line);
+      } else {
+        segments.push({ kind: 'gap', lines: [line] });
+      }
+      continue;
+    }
+    current.push(line);
+  }
+  flushContent();
+  return segments;
+}
+
 function foldOversizedBlocks(text, profile, sink, folded) {
   const limit = profile.max_block_markdown;
   if (text.length <= limit) return text;
-  const blocks = text.split(/\n{2,}/);
-  const output = blocks
-    .map((block) => {
-      if (block.length <= limit) return block;
-      // P1-1: never fold content around an already folded placeholder — doing
-      // so would bury the literal placeholder comment inside the new panel
-      // and orphan the original folded entry.
-      if (block.split('\n').some((line) => FOLDED_PLACEHOLDER_RE.test(line.trim()))) {
-        return block;
-      }
-      const placeholder = `<!-- folded: ${block.length} chars -->`;
-      folded.push({
-        placeholder,
-        content: block,
-        chars: block.length,
-      });
-      sink.add('OVERSIZED_BLOCK_FOLDED', `Folded a ${block.length}-character Markdown block`);
-      return placeholder;
-    })
-    .join('\n\n');
-  return output;
+  const segments = splitOutsideFenceBlocks(text);
+  const outputLines = [];
+  for (const segment of segments) {
+    if (segment.kind === 'gap') {
+      outputLines.push(...segment.lines);
+      continue;
+    }
+    const block = segment.lines.join('\n');
+    if (block.length <= limit) {
+      outputLines.push(...segment.lines);
+      continue;
+    }
+    // P1-1: never fold content around an already folded placeholder — doing
+    // so would bury the literal placeholder comment inside the new panel
+    // and orphan the original folded entry.
+    if (segment.lines.some((line) => FOLDED_PLACEHOLDER_RE.test(line.trim()))) {
+      outputLines.push(...segment.lines);
+      continue;
+    }
+    const placeholder = `<!-- folded: ${block.length} chars -->`;
+    folded.push({
+      placeholder,
+      content: block,
+      chars: block.length,
+    });
+    sink.add('OVERSIZED_BLOCK_FOLDED', `Folded a ${block.length}-character Markdown block`);
+    outputLines.push(placeholder);
+  }
+  return outputLines.join('\n');
 }
 
 /**

@@ -185,7 +185,7 @@ test('OVERSIZED_BLOCK_FOLDED keeps blank lines inside fenced blocks and folds th
 
 test('OVERSIZED_BLOCK_FOLDED treats CRLF blank lines as separators outside fences', () => {
   const profile = { ...FEISHU_CARD_V2_PROFILE, max_block_markdown: 50 };
-  const fence = ['```js', 'const a = 1;', 'const b = 2;', 'console.log(a, b);', '```'].join('\r\n');
+  const fence = ['```js', 'const a = 1;', '', 'const b = 2;', 'console.log(a, b);', '```'].join('\r\n');
   const prose = 'q'.repeat(80);
   assert.ok(fence.length > profile.max_block_markdown);
   assert.ok(prose.length > profile.max_block_markdown);
@@ -505,6 +505,8 @@ test('shared markdown-fence primitives match CommonMark rules and are re-exporte
   assert.equal(matchOpeningFence('    ```js'), null);
   assert.equal(matchOpeningFence('```js `inline`'), null);
   assert.deepEqual(matchOpeningFence('~~~js `allowed-in-tilde-info`'), { char: '~', length: 3 });
+  assert.deepEqual(matchOpeningFence('```js\r'), { char: '`', length: 3 });
+  assert.deepEqual(matchOpeningFence('~~~\r'), { char: '~', length: 3 });
 
   assert.equal(isClosingFence('```', { char: '`', length: 3 }), true);
   assert.equal(isClosingFence('````', { char: '`', length: 3 }), true);

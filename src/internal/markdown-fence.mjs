@@ -15,7 +15,8 @@
  * @returns {{ char: string, length: number } | null}
  */
 export function matchOpeningFence(line) {
-  const match = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
+  const source = typeof line === 'string' && line.endsWith('\r') ? line.slice(0, -1) : line;
+  const match = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(source);
   if (!match) return null;
   const fence = match[2];
   const info = match[3];

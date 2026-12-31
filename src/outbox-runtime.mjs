@@ -778,6 +778,7 @@ export function createOutboxScheduler({
   let compactTimer = null;
   let inFlightDrain = null;
   let inFlightCompact = null;
+  let inFlightRecover = null;
   let pendingTrigger = false;
 
   function logWarn(message, error) {
@@ -787,6 +788,26 @@ export function createOutboxScheduler({
   }
 
   function runRecover() {
+    if (shouldUseAsyncMethod(store, 'recover', 'recoverAsync')) {
+      if (stopped) return Promise.resolve(null);
+      if (inFlightRecover) return inFlightRecover;
+      if (!abortController) {
+        abortController = new AbortController();
+      }
+      const signal = abortController.signal;
+      inFlightRecover = (async () => {
+        try {
+          if (stopped || signal.aborted) return null;
+          return await store.recoverAsync(now(), { signal });
+        } catch (error) {
+          logWarn('outbox recover failed', error);
+          return null;
+        } finally {
+          inFlightRecover = null;
+        }
+      })();
+      return inFlightRecover;
+    }
     if (stopped || typeof store.recover !== 'function') return null;
     try {
       return store.recover(now());
@@ -842,6 +863,8 @@ export function createOutboxScheduler({
         do {
           pendingTrigger = false;
           if (stopped || signal.aborted) break;
+          await runRecover();
+          if (stopped || signal.aborted) break;
           lastSummary = await worker.drainAll({ signal });
         } while (pendingTrigger && !stopped && !signal.aborted);
       } catch (error) {
@@ -860,9 +883,10 @@ export function createOutboxScheduler({
     if (!abortController) {
       abortController = new AbortController();
     }
-    runRecover();
     if (runOnStart) {
       triggerDrain();
+    } else {
+      runRecover();
     }
     if (Number.isFinite(resolvedDrainMs) && resolvedDrainMs > 0) {
       drainTimer = setIntervalImpl(() => {
@@ -900,14 +924,18 @@ export function createOutboxScheduler({
   }
 
   async function waitForIdle() {
-    while (inFlightDrain || inFlightCompact) {
+    while (inFlightDrain || inFlightCompact || inFlightRecover) {
       const currentDrain = inFlightDrain;
       const currentCompact = inFlightCompact;
+      const currentRecover = inFlightRecover;
       const pending = [];
       if (currentDrain) pending.push(currentDrain);
       if (currentCompact) pending.push(currentCompact);
+      if (currentRecover) pending.push(currentRecover);
       await Promise.allSettled(pending);
-      if (inFlightDrain === currentDrain && inFlightCompact === currentCompact) break;
+      if (inFlightDrain === currentDrain && inFlightCompact === currentCompact && inFlightRecover === currentRecover) {
+        break;
+      }
     }
   }
 

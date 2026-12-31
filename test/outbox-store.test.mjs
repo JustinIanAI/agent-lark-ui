@@ -889,8 +889,8 @@ test('statusAsync matches status() across all states, archive, symlinks, dirs, o
   const file = outboxFile(t);
   const store = createOutboxStore({ filePath: file, now: () => NOW_ISO, maxAttempts: 1 });
 
-  // 1. pending (1 rev)
-  store.enqueueUnique('webhook', { request_id: 'sa_pending', execution_id: null });
+  // 1. pending (1 rev; maxAttempts: 2 so reclaimExpiredLease returns to pending)
+  store.enqueueUnique('webhook', { request_id: 'sa_pending', execution_id: null, maxAttempts: 2 });
   // 2. in_flight (2 revs)
   store.enqueueUnique('webhook', { request_id: 'sa_in_flight', execution_id: null });
   // 3. delivered (3 revs: enqueue -> claim -> deliver)
@@ -1228,9 +1228,16 @@ test('async lifecycle: claimNextAsync, markDeliveredAsync, markFailedAsync, and 
 
   // 3. B-02 pre-claim dead-letter enforcement
   const preEntry = store.enqueueUnique('webhook', { request_id: 'async_b02', execution_id: null, maxAttempts: 1 });
-  const cPre = await store.claimNextAsync(new Date(clockMs).toISOString());
-  assert.equal(cPre.outbox_id, preEntry.outbox_id);
-  store.reclaimExpiredLease(preEntry.outbox_id, clockMs + 10_000);
+  const preStoreDir = `${file}.d`;
+  const preRev1 = readEntry(preStoreDir, preEntry.outbox_id, 1);
+  const preRev2 = {
+    ...preRev1,
+    revision: 2,
+    attempts: 1,
+    max_attempts: 1,
+    next_attempt_at: new Date(clockMs).toISOString(),
+  };
+  fs.writeFileSync(entryPath(preStoreDir, preEntry.outbox_id, 2), JSON.stringify(preRev2));
   clockMs += 10_001;
   const stats = { deadLettered: 0, skippedFuture: null };
   const afterBound = await store.claimNextAsync(new Date(clockMs).toISOString(), { stats });
@@ -2389,4 +2396,193 @@ test('enqueueUnique with reconcileDelivered reactivates archived compacted entri
     corrupt: 0,
   });
   assert.deepEqual(await ro.statusAsync(), recompactedStatus);
+});
+
+test('B-02 expired in_flight at attempts >= max_attempts or defer_count >= max_defers dead-letters via recover(), recoverAsync(), and reclaimExpiredLease()', async (t) => {
+  // Helper to seed an expired in_flight entry at either attempts or defer_count bound.
+  function setupBoundCase(mode, boundKind) {
+    const file = outboxFile(t);
+    let clockMs = NOW_MS;
+    const auditEvents = [];
+    const store = createOutboxStore({
+      filePath: file,
+      now: () => new Date(clockMs).toISOString(),
+      maxAttempts: boundKind === 'attempts' ? 1 : 5,
+      maxDefers: boundKind === 'defers' ? 1 : 5,
+      leaseMs: 1_000,
+      auditLog: { record: (ev) => auditEvents.push(ev) },
+    });
+    const reqId = `req_b02_${mode}_${boundKind}`;
+    const enq = store.enqueueUnique('webhook', {
+      request_id: reqId,
+      execution_id: null,
+      payload: { request_id: reqId },
+    });
+    if (boundKind === 'defers') {
+      const c1 = store.claimNext(new Date(clockMs).toISOString());
+      assert.ok(c1);
+      // Seed defer_count = max_defers (1) while in_flight at revision 2.
+      const storeDir = `${file}.d`;
+      const rev2 = readEntry(storeDir, enq.outbox_id, 2);
+      const rev3 = {
+        ...rev2,
+        revision: 3,
+        defer_count: 1,
+        max_defers: 1,
+      };
+      fs.writeFileSync(entryPath(storeDir, enq.outbox_id, 3), JSON.stringify(rev3));
+    } else {
+      const c1 = store.claimNext(new Date(clockMs).toISOString());
+      assert.ok(c1);
+    }
+    clockMs += 5_000;
+    return { store, enq, clockMs, auditEvents, reqId };
+  }
+
+  for (const boundKind of ['attempts', 'defers']) {
+    const expectedReason =
+      boundKind === 'defers' ? 'max_defers_exceeded_after_crash' : 'max_attempts_exceeded_after_crash';
+
+    // 1. recover()
+    {
+      const { store, enq, clockMs, auditEvents, reqId } = setupBoundCase('recover', boundKind);
+      const res = store.recover(new Date(clockMs).toISOString());
+      assert.deepEqual(res, { recovered: 0, dead_lettered: 1 });
+      const dead = store.list({ state: 'dead_letter' }).find((e) => e.outbox_id === enq.outbox_id);
+      assert.ok(dead, `recover() must dead-letter exhausted ${boundKind} entry`);
+      assert.equal(dead.error, expectedReason);
+      const deadEvents = auditEvents.filter((e) => e.event === 'outbox_dead_letter' && e.request_id === reqId);
+      assert.equal(deadEvents.length, 1);
+    }
+
+    // 2. recoverAsync() with zero fs.fsyncSync
+    {
+      const { store, enq, clockMs, auditEvents, reqId } = setupBoundCase('recoverAsync', boundKind);
+      let fsyncSyncCalls = 0;
+      const origFsyncSync = fs.fsyncSync;
+      /** @type {any} */ (fs).fsyncSync = (...args) => {
+        fsyncSyncCalls += 1;
+        return origFsyncSync.apply(fs, args);
+      };
+      let res;
+      try {
+        res = await store.recoverAsync(new Date(clockMs).toISOString());
+      } finally {
+        /** @type {any} */ (fs).fsyncSync = origFsyncSync;
+      }
+      assert.equal(fsyncSyncCalls, 0, 'recoverAsync() must execute zero fs.fsyncSync calls');
+      assert.deepEqual(res, { recovered: 0, dead_lettered: 1 });
+      const dead = store.list({ state: 'dead_letter' }).find((e) => e.outbox_id === enq.outbox_id);
+      assert.ok(dead, `recoverAsync() must dead-letter exhausted ${boundKind} entry`);
+      assert.equal(dead.error, expectedReason);
+      const deadEvents = auditEvents.filter((e) => e.event === 'outbox_dead_letter' && e.request_id === reqId);
+      assert.equal(deadEvents.length, 1);
+    }
+
+    // 3. reclaimExpiredLease()
+    {
+      const { store, enq, clockMs, auditEvents, reqId } = setupBoundCase('reclaim', boundKind);
+      const reclaimed = store.reclaimExpiredLease(enq.outbox_id, new Date(clockMs).toISOString());
+      assert.equal(reclaimed.state, 'dead_letter', `reclaimExpiredLease() must dead-letter exhausted ${boundKind}`);
+      assert.equal(reclaimed.error, expectedReason);
+      const deadEvents = auditEvents.filter((e) => e.event === 'outbox_dead_letter' && e.request_id === reqId);
+      assert.equal(deadEvents.length, 1);
+    }
+  }
+});
+
+test('simulated CAS EEXIST conflict during recover() and recoverAsync() returns zero counts and emits no outbox_dead_letter audit event', async (t) => {
+  // 1. Sync recover() CAS EEXIST conflict on both recoverable and B-02 dead-letter candidates
+  {
+    const file = outboxFile(t);
+    let clockMs = NOW_MS;
+    const auditEvents = [];
+    const store = createOutboxStore({
+      filePath: file,
+      now: () => new Date(clockMs).toISOString(),
+      leaseMs: 1_000,
+      auditLog: { record: (ev) => auditEvents.push(ev) },
+    });
+    store.enqueueUnique('webhook', { request_id: 'req_cas_sync_rec', execution_id: null, maxAttempts: 3 });
+    store.enqueueUnique('webhook', { request_id: 'req_cas_sync_dead', execution_id: null, maxAttempts: 1 });
+    assert.ok(store.claimNext(new Date(clockMs).toISOString()));
+    assert.ok(store.claimNext(new Date(clockMs).toISOString()));
+    clockMs += 5_000;
+
+    const origLinkSync = fs.linkSync;
+    /** @type {any} */ (fs).linkSync = () => {
+      const err = /** @type {any} */ (new Error('simulated CAS EEXIST'));
+      err.code = 'EEXIST';
+      throw err;
+    };
+    let res;
+    try {
+      res = store.recover(new Date(clockMs).toISOString());
+    } finally {
+      /** @type {any} */ (fs).linkSync = origLinkSync;
+    }
+    assert.deepEqual(res, { recovered: 0, dead_lettered: 0 });
+    assert.equal(
+      auditEvents.filter((e) => e.event === 'outbox_dead_letter').length,
+      0,
+      'CAS conflict in recover() must emit zero outbox_dead_letter audit events',
+    );
+  }
+
+  // 2. Async recoverAsync() CAS EEXIST conflict on both recoverable and B-02 dead-letter candidates
+  {
+    const file = outboxFile(t);
+    let clockMs = NOW_MS;
+    const auditEvents = [];
+    const store = createOutboxStore({
+      filePath: file,
+      now: () => new Date(clockMs).toISOString(),
+      leaseMs: 1_000,
+      auditLog: { record: (ev) => auditEvents.push(ev) },
+    });
+    store.enqueueUnique('webhook', { request_id: 'req_cas_async_rec', execution_id: null, maxAttempts: 3 });
+    store.enqueueUnique('webhook', { request_id: 'req_cas_async_dead', execution_id: null, maxAttempts: 1 });
+    assert.ok(await store.claimNextAsync(new Date(clockMs).toISOString()));
+    assert.ok(await store.claimNextAsync(new Date(clockMs).toISOString()));
+    clockMs += 5_000;
+
+    const origLinkAsync = fs.promises.link;
+    /** @type {any} */ (fs.promises).link = async () => {
+      const err = /** @type {any} */ (new Error('simulated CAS EEXIST'));
+      err.code = 'EEXIST';
+      throw err;
+    };
+    let res;
+    try {
+      res = await store.recoverAsync(new Date(clockMs).toISOString());
+    } finally {
+      /** @type {any} */ (fs.promises).link = origLinkAsync;
+    }
+    assert.deepEqual(res, { recovered: 0, dead_lettered: 0 });
+    assert.equal(
+      auditEvents.filter((e) => e.event === 'outbox_dead_letter').length,
+      0,
+      'CAS conflict in recoverAsync() must emit zero outbox_dead_letter audit events',
+    );
+  }
+
+  // 3. recoverAsync() honors pre-aborted AbortSignal without mutating entries
+  {
+    const file = outboxFile(t);
+    let clockMs = NOW_MS;
+    const store = createOutboxStore({
+      filePath: file,
+      now: () => new Date(clockMs).toISOString(),
+      leaseMs: 1_000,
+    });
+    store.enqueueUnique('webhook', { request_id: 'req_abort_rec', execution_id: null, maxAttempts: 3 });
+    assert.ok(store.claimNext(new Date(clockMs).toISOString()));
+    clockMs += 5_000;
+
+    const ac = new AbortController();
+    ac.abort();
+    const res = await store.recoverAsync(new Date(clockMs).toISOString(), { signal: ac.signal });
+    assert.deepEqual(res, { recovered: 0, dead_lettered: 0, cancelled: true });
+    assert.equal(store.status().in_flight, 1);
+  }
 });

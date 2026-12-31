@@ -34,6 +34,7 @@ import {
   readHardenedText,
   readHardenedTextAsync,
   sweepOrphanTemps,
+  sweepOrphanTempsAsync,
   unlinkBestEffort,
   unlinkBestEffortAsync,
   writeFileAtomic,
@@ -2126,6 +2127,46 @@ export function createOutboxStore({
     return fencedMarkAsync(outboxId, leaseId, opts, (entry) => buildDeferEnvelope(outboxId, entry, opts));
   }
 
+  function buildExpiredLeaseEnvelope(outboxId, entry, nowMs) {
+    const deferCount = entryDeferCount(entry);
+    const maxDefersBound = entryMaxDefers(entry);
+    const webhookDeliveredAt = entryWebhookDeliveredAt(entry);
+    if (entry.attempts >= entry.max_attempts || deferCount >= maxDefersBound) {
+      // B-02 lock: expired lease at the bound dead-letters directly.
+      const deadReason =
+        deferCount >= maxDefersBound ? 'max_defers_exceeded_after_crash' : 'max_attempts_exceeded_after_crash';
+      const dead = buildEnvelope(outboxId, entry.kind, 'dead_letter', {
+        attempts: entry.attempts,
+        maxAttempts: entry.max_attempts,
+        deferCount,
+        maxDefers: maxDefersBound,
+        webhookDeliveredAt,
+        error: deadReason,
+        payload: entry.payload,
+        identity: entry.identity,
+        nowMs,
+        createdAt: entry.created_at,
+      });
+      dead.revision = entry.revision + 1;
+      return { next: dead, isDeadLetter: true };
+    }
+    const next = buildEnvelope(outboxId, entry.kind, 'pending', {
+      attempts: entry.attempts,
+      maxAttempts: entry.max_attempts,
+      deferCount,
+      maxDefers: maxDefersBound,
+      webhookDeliveredAt,
+      generation: entry.generation,
+      nextAttemptAt: entry.next_attempt_at,
+      payload: entry.payload,
+      identity: entry.identity,
+      nowMs,
+      createdAt: entry.created_at,
+    });
+    next.revision = entry.revision + 1;
+    return { next, isDeadLetter: false };
+  }
+
   function reclaimExpiredLease(outboxId, nowValue) {
     const current = highestRevision(outboxId);
     const entry = current.entry;
@@ -2133,31 +2174,27 @@ export function createOutboxStore({
       throw new OutboxStoreError(`Outbox entry not found: ${outboxId}`);
     }
     if (entry.state !== 'in_flight') return entry;
-    if (isoMs(entry.lease_expires_at, NaN) > isoMs(nowValue, Date.now())) return entry;
-    const next = buildEnvelope(outboxId, entry.kind, 'pending', {
-      attempts: entry.attempts,
-      maxAttempts: entry.max_attempts,
-      deferCount: entryDeferCount(entry),
-      maxDefers: entryMaxDefers(entry),
-      webhookDeliveredAt: entryWebhookDeliveredAt(entry),
-      generation: entry.generation,
-      nextAttemptAt: entry.next_attempt_at,
-      payload: entry.payload,
-      identity: entry.identity,
-      nowMs: isoMs(nowValue, Date.now()),
-      createdAt: entry.created_at,
-    });
-    next.revision = entry.revision + 1;
+    const nowMs = isoMs(nowValue, Date.now());
+    if (isoMs(entry.lease_expires_at, NaN) > nowMs) return entry;
+    const { next, isDeadLetter } = buildExpiredLeaseEnvelope(outboxId, entry, nowMs);
     const published = publish(next.revision, next);
     if (!published.ok) {
       const fresh = highestRevision(outboxId, { forceScan: true });
       return fresh.entry ?? entry;
     }
+    if (isDeadLetter) {
+      auditEvent('outbox_dead_letter', {
+        outbox_id: outboxId,
+        kind: entry.kind,
+        state: 'dead_letter',
+        request_id: entry.identity?.request_id ?? entry.payload?.request_id ?? null,
+      });
+    }
     return published.entry ?? next;
   }
 
   function recover(nowValue) {
-    if (!storeDir) return { recovered: 0, dead_lettered: 0 };
+    if (!storeDir || readOnly) return { recovered: 0, dead_lettered: 0 };
     const nowMs = isoMs(nowValue, Date.now());
     const { index, names } = syncHotIndex({ withNames: true });
     sweepOrphanTemps(storeDir, names, {
@@ -2167,34 +2204,17 @@ export function createOutboxStore({
     });
     let recovered = 0;
     let deadLettered = 0;
-    for (const outboxId of nonTerminalIds) {
+    for (const outboxId of [...nonTerminalIds]) {
       const record = index.get(outboxId);
       const entry = record?.entry;
       if (!entry || record.corrupt) continue;
       if (TERMINAL_STATES.has(entry.state)) continue;
       if (entry.state !== 'in_flight') continue;
       if (isoMs(entry.lease_expires_at, NaN) <= nowMs) {
-        const deferCount = entryDeferCount(entry);
-        const maxDefersBound = entryMaxDefers(entry);
-        const webhookDeliveredAt = entryWebhookDeliveredAt(entry);
-        if (entry.attempts >= entry.max_attempts || deferCount >= maxDefersBound) {
-          // B-02 lock: expired lease at the bound dead-letters directly.
-          const deadReason =
-            deferCount >= maxDefersBound ? 'max_defers_exceeded_after_crash' : 'max_attempts_exceeded_after_crash';
-          const dead = buildEnvelope(outboxId, entry.kind, 'dead_letter', {
-            attempts: entry.attempts,
-            maxAttempts: entry.max_attempts,
-            deferCount,
-            maxDefers: maxDefersBound,
-            webhookDeliveredAt,
-            error: deadReason,
-            payload: entry.payload,
-            identity: entry.identity,
-            nowMs,
-            createdAt: entry.created_at,
-          });
-          dead.revision = entry.revision + 1;
-          publish(dead.revision, dead);
+        const { next, isDeadLetter } = buildExpiredLeaseEnvelope(outboxId, entry, nowMs);
+        const published = publish(next.revision, next);
+        if (!published.ok) continue;
+        if (isDeadLetter) {
           auditEvent('outbox_dead_letter', {
             outbox_id: outboxId,
             kind: entry.kind,
@@ -2203,26 +2223,73 @@ export function createOutboxStore({
           });
           deadLettered += 1;
         } else {
-          const next = buildEnvelope(outboxId, entry.kind, 'pending', {
-            attempts: entry.attempts,
-            maxAttempts: entry.max_attempts,
-            deferCount,
-            maxDefers: maxDefersBound,
-            webhookDeliveredAt,
-            generation: entry.generation,
-            nextAttemptAt: entry.next_attempt_at,
-            payload: entry.payload,
-            identity: entry.identity,
-            nowMs,
-            createdAt: entry.created_at,
-          });
-          next.revision = entry.revision + 1;
-          publish(next.revision, next);
           recovered += 1;
         }
       }
     }
     return { recovered, dead_lettered: deadLettered };
+  }
+
+  /**
+   * Async non-blocking variant of `recover`. Uses `syncHotIndexAsync`,
+   * `sweepOrphanTempsAsync`, `publishAsync`, and `inFlightClaimIds` guards
+   * with `AbortSignal` support.
+   * @param {any} [nowValue]
+   * @param {{ signal?: AbortSignal }} [opts]
+   */
+  async function recoverAsync(nowValue, opts = {}) {
+    const signal = opts?.signal;
+    if (!storeDir || readOnly) return { recovered: 0, dead_lettered: 0 };
+    if (signal?.aborted) return { recovered: 0, dead_lettered: 0, cancelled: true };
+    const nowMs = isoMs(nowValue, Date.now());
+    const { index, names } = await syncHotIndexAsync({ withNames: true });
+    if (signal?.aborted) return { recovered: 0, dead_lettered: 0, cancelled: true };
+    await sweepOrphanTempsAsync(storeDir, names, {
+      prefixes: [TMP_FILE_PREFIX],
+      nowMs,
+      maxAgeMs: ORPHAN_TMP_MAX_AGE_MS,
+    });
+    if (signal?.aborted) return { recovered: 0, dead_lettered: 0, cancelled: true };
+    let recovered = 0;
+    let deadLettered = 0;
+    let cancelled = false;
+    for (const outboxId of [...nonTerminalIds]) {
+      if (signal?.aborted) {
+        cancelled = true;
+        break;
+      }
+      if (inFlightClaimIds.has(outboxId)) continue;
+      const record = index.get(outboxId);
+      const entry = record?.entry;
+      if (!entry || record.corrupt) continue;
+      if (TERMINAL_STATES.has(entry.state)) continue;
+      if (entry.state !== 'in_flight') continue;
+      if (isoMs(entry.lease_expires_at, NaN) > nowMs) continue;
+      const { next, isDeadLetter } = buildExpiredLeaseEnvelope(outboxId, entry, nowMs);
+      if (inFlightClaimIds.has(outboxId)) continue;
+      inFlightClaimIds.add(outboxId);
+      let published;
+      try {
+        published = await publishAsync(next.revision, next);
+      } finally {
+        inFlightClaimIds.delete(outboxId);
+      }
+      if (!published.ok) continue;
+      if (isDeadLetter) {
+        auditEvent('outbox_dead_letter', {
+          outbox_id: outboxId,
+          kind: entry.kind,
+          state: 'dead_letter',
+          request_id: entry.identity?.request_id ?? entry.payload?.request_id ?? null,
+        });
+        deadLettered += 1;
+      } else {
+        recovered += 1;
+      }
+    }
+    return cancelled
+      ? { recovered, dead_lettered: deadLettered, cancelled: true }
+      : { recovered, dead_lettered: deadLettered };
   }
 
   function archiveTombstone(outboxId, revision, envelope) {
@@ -2840,7 +2907,7 @@ export function createOutboxStore({
 
   // Tag built-in synchronous methods so worker/scheduler can prefer async
   // counterparts while still honoring monkey-patched sync overrides in tests.
-  for (const fn of [claimNext, markDelivered, markFailed, defer, compact]) {
+  for (const fn of [claimNext, markDelivered, markFailed, defer, compact, recover]) {
     Object.defineProperty(fn, DEFAULT_SYNC_METHOD_SYMBOL, { value: true });
   }
 
@@ -2864,6 +2931,7 @@ export function createOutboxStore({
     compact,
     compactAsync,
     recover,
+    recoverAsync,
     status,
     statusAsync,
     list,

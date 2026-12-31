@@ -789,15 +789,23 @@ test('drainAll executes zero store.status() calls and reports exact claimed/deli
     leaseMs: 1_000,
   });
 
-  // Seed pre-claim dead-letter entry first so it is claimed & reclaimed at attempts=1/1.
+  // Seed pre-claim dead-letter entry at attempts=1/1 in pending state.
   const preEntry = store.enqueueUnique('webhook', {
     request_id: 'pre-bound',
     execution_id: null,
     maxAttempts: 1,
   });
-  const cPre = store.claimNext(NOW_ISO);
-  assert.equal(cPre.outbox_id, preEntry.outbox_id);
-  store.reclaimExpiredLease(preEntry.outbox_id, NOW_MS + 5_000);
+  const preStoreDir = `${file}.d`;
+  const preRev1Path = path.join(preStoreDir, `${preEntry.outbox_id}-r000001.json`);
+  const preRev1 = JSON.parse(fs.readFileSync(preRev1Path, 'utf8'));
+  const preRev2 = {
+    ...preRev1,
+    revision: 2,
+    attempts: 1,
+    max_attempts: 1,
+    next_attempt_at: NOW_ISO,
+  };
+  fs.writeFileSync(path.join(preStoreDir, `${preEntry.outbox_id}-r000002.json`), JSON.stringify(preRev2));
 
   // Now enqueue the remaining active entries.
   store.enqueueUnique('webhook', { request_id: 'deliver-ok', execution_id: null });
@@ -1243,4 +1251,38 @@ test('pre-delivery deferrals increment defer_count without setting webhook_deliv
   assert.equal(second.delivered, 1);
   assert.equal(webhookPosts, 1);
   assert.equal(hitlStore.get('req_contention_1').status, 'resolved');
+});
+
+test('drainAll reports fenced counts when deliveries hit STALE_LEASE', async (t) => {
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  let clockMs = NOW_MS;
+  const store = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now: () => new Date(clockMs).toISOString(),
+    leaseMs: 1_000,
+    maxAttempts: 3,
+  });
+
+  store.enqueueUnique('webhook', { request_id: 'req_fenced_summary_1', execution_id: null });
+  store.enqueueUnique('webhook', { request_id: 'req_ok_summary_2', execution_id: null });
+
+  const worker = createOutboxWorker({
+    store,
+    now: () => new Date(clockMs).toISOString(),
+    leaseMs: 1_000,
+    concurrency: 1,
+    deliver: async (entry) => {
+      if (entry.identity?.request_id === 'req_fenced_summary_1') {
+        clockMs += 5_000;
+      }
+      return { ok: true };
+    },
+  });
+
+  const summary = await worker.drainAll();
+  assert.equal(summary.claimed, 2);
+  assert.equal(summary.delivered, 1);
+  assert.equal(summary.failed, 0);
+  assert.equal(summary.fenced, 1);
 });

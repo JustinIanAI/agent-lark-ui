@@ -247,3 +247,252 @@ test('createInboxDispatcher dispatches claimed batches and handles recalls witho
   assert.equal(recallResult.recalled_after_dispatch, true);
   dispatcher.stop();
 });
+
+test('dispatcher.tick isolates orphaned active/ files and concurrent ack across chats on first tick', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-dispatch-tick-iso-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  let nowValue = 1_700_000_000_000;
+  const inbox = createInboundInbox({
+    dir,
+    now: () => nowValue,
+    scrubber: (text) => text,
+    coalesceMs: 0,
+    maxRetries: 1,
+    ackTimeoutMs: 1_000,
+  });
+
+  const events = [];
+  const logger = {
+    debug() {},
+    info(msg, meta) {
+      events.push({ level: 'info', msg, meta });
+    },
+    warn(msg, meta) {
+      events.push({ level: 'warn', msg, meta });
+    },
+    error(msg, meta) {
+      events.push({ level: 'error', msg, meta });
+    },
+  };
+
+  const postedChats = [];
+  const config = makeConfig({ inboundCoalesceMs: 0, inboundAckTimeoutMs: 1_000, inboundMaxRetries: 1 });
+  const { redactError } = createBridgeRedactors(config);
+
+  const seedDispatched = (messageId, chatId, { exhaust = false } = {}) => {
+    inbox.enqueue({
+      message_id: messageId,
+      chat_id: chatId,
+      chat_type: 'p2p',
+      sender_open_id: 'ou_allowed',
+      message_type: 'text',
+      text: `msg ${messageId}`,
+      root_id: '',
+      parent_id: '',
+      raw_content: '{}',
+      mentions: [],
+    });
+    inbox.claimEnrichment(messageId, { at: nowValue });
+    inbox.completeEnrichment(messageId, { text: `msg ${messageId}`, attachments: [], at: nowValue });
+    inbox.claimBatch(chatId, { at: nowValue });
+    let dispatched = inbox.markDispatched([messageId], { at: nowValue });
+    if (exhaust) {
+      inbox.requeueUnacked([messageId], { at: nowValue });
+      inbox.claimBatch(chatId, { at: nowValue });
+      dispatched = inbox.markDispatched([messageId], { at: nowValue });
+    }
+    return dispatched;
+  };
+
+  // 1. Orphaned active/ files in oc_orphan_requeue and oc_orphan_dead alongside healthy oc_healthy_requeue and oc_healthy_dead.
+  const orphanRequeueDisp = seedDispatched('om_orphan_req', 'oc_orphan_requeue');
+  inbox.ack(['om_orphan_req'], { at: nowValue + 10 });
+  const activeDir = path.join(dir, 'active');
+  const staleReqFile = fs
+    .readdirSync(path.join(dir, 'terminal'))
+    .find((name) => name.includes('.r000006.json'))
+    .replace('.r000006.json', `.r${String(orphanRequeueDisp.state_version).padStart(6, '0')}.json`);
+  fs.writeFileSync(path.join(activeDir, staleReqFile), JSON.stringify(orphanRequeueDisp), { mode: 0o600 });
+
+  const orphanDeadDisp = seedDispatched('om_orphan_dead', 'oc_orphan_dead', { exhaust: true });
+  inbox.ack(['om_orphan_dead'], { at: nowValue + 10 });
+  const orphanDeadTerminal = fs
+    .readdirSync(path.join(dir, 'terminal'))
+    .find((name) => name.includes(`.r${String(orphanDeadDisp.state_version + 1).padStart(6, '0')}.json`));
+  const staleDeadFile = orphanDeadTerminal.replace(
+    `.r${String(orphanDeadDisp.state_version + 1).padStart(6, '0')}.json`,
+    `.r${String(orphanDeadDisp.state_version).padStart(6, '0')}.json`,
+  );
+  fs.writeFileSync(path.join(activeDir, staleDeadFile), JSON.stringify(orphanDeadDisp), { mode: 0o600 });
+
+  seedDispatched('om_healthy_req', 'oc_healthy_requeue');
+  seedDispatched('om_healthy_dead', 'oc_healthy_dead', { exhaust: true });
+
+  // Also seed a message that will be concurrently acked right after snapshot() during tick().
+  seedDispatched('om_concurrent_ack', 'oc_concurrent_ack');
+  let concurrentAckDone = false;
+  const racingInbox = new Proxy(inbox, {
+    get(target, prop, receiver) {
+      if (prop === 'snapshot') {
+        return () => {
+          const snap = target.snapshot();
+          if (!concurrentAckDone) {
+            concurrentAckDone = true;
+            target.ack(['om_concurrent_ack'], { at: nowValue + 50 });
+          }
+          return snap;
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+
+  const dispatcher = createInboxDispatcher({
+    config,
+    logger,
+    inbox: racingInbox,
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init.body));
+      postedChats.push(body.chat_id);
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    },
+    nowMs: () => nowValue,
+    startEnrichment: async () => {},
+    redactError,
+  });
+
+  nowValue += 10_000;
+  dispatcher.tick({ at: nowValue });
+  await dispatcher.flush();
+
+  assert.equal(fs.existsSync(path.join(activeDir, staleReqFile)), false, 'orphaned requeue active/ file self-healed');
+  assert.equal(
+    fs.existsSync(path.join(activeDir, staleDeadFile)),
+    false,
+    'orphaned dead-letter active/ file self-healed',
+  );
+  assert.equal(inbox.recordFor('om_orphan_req').state, 'acked');
+  assert.equal(inbox.recordFor('om_orphan_dead').state, 'acked');
+  assert.equal(inbox.recordFor('om_concurrent_ack').state, 'acked');
+  assert.equal(inbox.recordFor('om_healthy_dead').state, 'dead_letter');
+  assert.equal(inbox.recordFor('om_healthy_req').state, 'dispatched');
+  assert.deepEqual(postedChats, ['oc_healthy_requeue'], 'only healthy requeued chat is notified and dispatched');
+
+  const deadLetterLogs = events.filter((e) => e.meta?.event === 'inbound_dead_letter');
+  assert.equal(deadLetterLogs.length, 1);
+  assert.equal(deadLetterLogs[0].meta.chat_id, 'oc_healthy_dead');
+  assert.deepEqual(deadLetterLogs[0].meta.message_ids, ['om_healthy_dead']);
+  dispatcher.stop();
+});
+
+test('dispatcher.tick catches per-group inbox errors with redacted warnings and recovers remaining chats', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-dispatch-tick-throw-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  let nowValue = 1_700_000_000_000;
+  const inbox = createInboundInbox({
+    dir,
+    now: () => nowValue,
+    scrubber: (text) => text,
+    coalesceMs: 0,
+    maxRetries: 1,
+    ackTimeoutMs: 1_000,
+  });
+
+  const events = [];
+  const logger = {
+    debug() {},
+    info(msg, meta) {
+      events.push({ level: 'info', msg, meta });
+    },
+    warn(msg, meta) {
+      events.push({ level: 'warn', msg, meta });
+    },
+    error(msg, meta) {
+      events.push({ level: 'error', msg, meta });
+    },
+  };
+
+  const seedDispatched = (messageId, chatId, { exhaust = false } = {}) => {
+    inbox.enqueue({
+      message_id: messageId,
+      chat_id: chatId,
+      chat_type: 'p2p',
+      sender_open_id: 'ou_allowed',
+      message_type: 'text',
+      text: `msg ${messageId}`,
+      root_id: '',
+      parent_id: '',
+      raw_content: '{}',
+      mentions: [],
+    });
+    inbox.claimEnrichment(messageId, { at: nowValue });
+    inbox.completeEnrichment(messageId, { text: `msg ${messageId}`, attachments: [], at: nowValue });
+    inbox.claimBatch(chatId, { at: nowValue });
+    inbox.markDispatched([messageId], { at: nowValue });
+    if (exhaust) {
+      inbox.requeueUnacked([messageId], { at: nowValue });
+      inbox.claimBatch(chatId, { at: nowValue });
+      inbox.markDispatched([messageId], { at: nowValue });
+    }
+  };
+
+  seedDispatched('om_throw_dl', 'oc_throw_dl', { exhaust: true });
+  seedDispatched('om_ok_dl', 'oc_ok_dl', { exhaust: true });
+  seedDispatched('om_throw_req', 'oc_throw_req');
+  seedDispatched('om_ok_req', 'oc_ok_req');
+
+  const failingInbox = new Proxy(inbox, {
+    get(target, prop, receiver) {
+      if (prop === 'markDeadLetter') {
+        return (ids, opts) => {
+          if (ids.includes('om_throw_dl')) {
+            throw new Error('boom with secret-token-value');
+          }
+          return target.markDeadLetter(ids, opts);
+        };
+      }
+      if (prop === 'requeueUnacked') {
+        return (ids, opts) => {
+          if (ids.includes('om_throw_req')) {
+            throw new Error('requeue boom secret-token-value');
+          }
+          return target.requeueUnacked(ids, opts);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+
+  const postedChats = [];
+  const config = makeConfig({ inboundCoalesceMs: 0, inboundAckTimeoutMs: 1_000, inboundMaxRetries: 1 });
+  const { redactError } = createBridgeRedactors(config);
+  const dispatcher = createInboxDispatcher({
+    config,
+    logger,
+    inbox: failingInbox,
+    fetchImpl: async (_url, init) => {
+      postedChats.push(JSON.parse(String(init.body)).chat_id);
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    },
+    nowMs: () => nowValue,
+    startEnrichment: async () => {},
+    redactError,
+  });
+
+  nowValue += 10_000;
+  assert.doesNotThrow(() => dispatcher.tick({ at: nowValue }));
+  await dispatcher.flush();
+
+  assert.equal(inbox.recordFor('om_ok_dl').state, 'dead_letter');
+  assert.equal(inbox.recordFor('om_ok_req').state, 'dispatched');
+  assert.deepEqual(postedChats, ['oc_ok_req']);
+
+  const warns = events.filter((e) => e.level === 'warn');
+  assert.equal(warns.length, 2);
+  assert.equal(JSON.stringify(warns).includes('secret-token-value'), false, 'logged warning errors must be redacted');
+  dispatcher.stop();
+});

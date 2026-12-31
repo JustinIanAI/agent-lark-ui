@@ -1584,3 +1584,222 @@ test('regression: late-writer ABA linking active/rN after terminal/rN promotion 
   assert.equal(fs.existsSync(path.join(terminalDir, hashedName('om_aba', 4))), true);
   assert.equal(inbox.recordFor('om_aba').state, 'recalled');
 });
+
+test('regression: terminal publish unlinks superseded active/legacy revisions before activeTarget fence', (t) => {
+  const dir = inboxDir(t);
+  const terminalDir = path.join(dir, 'terminal');
+  let armed = false;
+  /** @type {string[]} */
+  const unlinkedPaths = [];
+  /** @type {number[]} */
+  const liveCountsAfterTerminalLink = [];
+
+  const inbox = createInboundInbox({
+    dir,
+    now: fixedNow(),
+    coalesceMs: 0,
+    scrubber,
+    linkSync: (src, dest) => {
+      fs.linkSync(src, dest);
+      if (armed && dest.startsWith(terminalDir)) {
+        // Simulate a crash right after linkSync(activeTarget, terminalTarget) and before any unlink.
+        liveCountsAfterTerminalLink.push(
+          inbox.snapshot().filter((entry) => entry.message_id === 'om_unlink_order').length,
+        );
+      }
+    },
+    unlinkSync: (target) => {
+      if (armed && !path.basename(String(target)).startsWith('.tmp-')) {
+        // Simulate a crash right before each unlink completes.
+        liveCountsAfterTerminalLink.push(
+          inbox.snapshot().filter((entry) => entry.message_id === 'om_unlink_order').length,
+        );
+        unlinkedPaths.push(path.relative(dir, String(target)));
+      }
+      return fs.unlinkSync(target);
+    },
+  });
+
+  inbox.enqueue(baseRecord({ message_id: 'om_unlink_order', chat_id: 'oc_unlink' }));
+  markReady(inbox, 'om_unlink_order');
+  inbox.claimBatch('oc_unlink');
+  inbox.markDispatched(['om_unlink_order']);
+
+  const expectedFence = path.join('active', hashedName('om_unlink_order', 6));
+  armed = true;
+  const acked = inbox.ack(['om_unlink_order']);
+  armed = false;
+
+  assert.equal(acked.state, 'acked');
+  assert.equal(acked.state_version, 6);
+  assert.ok(unlinkedPaths.length >= 2, 'should unlink superseded revisions and the active fence');
+  assert.equal(
+    unlinkedPaths[unlinkedPaths.length - 1],
+    expectedFence,
+    'activeTarget terminal fence must be unlinked last after all lower revisions',
+  );
+  assert.ok(
+    liveCountsAfterTerminalLink.length >= 2 && liveCountsAfterTerminalLink.every((count) => count === 0),
+    'liveRecords() must return zero records for the terminal message at every point after terminal link',
+  );
+  assert.deepEqual(
+    inbox.snapshot().filter((entry) => entry.message_id === 'om_unlink_order'),
+    [],
+  );
+});
+
+test('regression: selfHealStaleActiveFiles promotes terminal active/ file and unlinks lower revisions before it', (t) => {
+  const dir = inboxDir(t);
+  const activeDir = path.join(dir, 'active');
+  const terminalDir = path.join(dir, 'terminal');
+  let armed = false;
+  /** @type {string[]} */
+  const unlinkedPaths = [];
+
+  const inbox = createInboundInbox({
+    dir,
+    now: fixedNow(),
+    coalesceMs: 0,
+    scrubber,
+    unlinkSync: (target) => {
+      if (armed && !path.basename(String(target)).startsWith('.tmp-')) {
+        unlinkedPaths.push(path.relative(dir, String(target)));
+      }
+      return fs.unlinkSync(target);
+    },
+  });
+
+  inbox.enqueue(baseRecord({ message_id: 'om_promote_order', chat_id: 'oc_promote' }));
+  markReady(inbox, 'om_promote_order');
+  inbox.claimBatch('oc_promote');
+  const dispatched = inbox.markDispatched(['om_promote_order']);
+
+  // Simulate a crash after writing terminal rev 6 to active/ and before linking into terminal/.
+  const promotedName = hashedName('om_promote_order', 6);
+  const promotedActivePath = path.join(activeDir, promotedName);
+  fs.writeFileSync(
+    promotedActivePath,
+    JSON.stringify({ ...dispatched, state: 'acked', acked_at: 1_700_000_000_999, state_version: 6 }),
+    { mode: 0o600 },
+  );
+
+  armed = true;
+  const result = inbox.requeueUnacked(['om_promote_order'], { skipTerminal: true });
+  armed = false;
+
+  assert.deepEqual(result, []);
+  assert.equal(fs.existsSync(path.join(terminalDir, promotedName)), true);
+  assert.equal(fs.existsSync(promotedActivePath), false);
+  assert.ok(unlinkedPaths.length >= 2);
+  assert.equal(
+    unlinkedPaths[unlinkedPaths.length - 1],
+    path.join('active', promotedName),
+    'promoted active terminal file must be unlinked after all lower active revisions',
+  );
+  assert.deepEqual(
+    inbox.snapshot().filter((entry) => entry.message_id === 'om_promote_order'),
+    [],
+  );
+});
+
+test('regression: requeueUnacked and markDeadLetter self-heal stale active/ files and honor skipTerminal', (t) => {
+  const { dir, inbox } = makeInbox(t);
+  const activeDir = path.join(dir, 'active');
+
+  const seedStaleAcked = (messageId, chatId) => {
+    inbox.enqueue(baseRecord({ message_id: messageId, chat_id: chatId }));
+    markReady(inbox, messageId);
+    inbox.claimBatch(chatId);
+    const dispatched = inbox.markDispatched([messageId]);
+    inbox.ack([messageId]);
+    const stalePath = path.join(activeDir, hashedName(messageId, dispatched.state_version));
+    fs.writeFileSync(stalePath, JSON.stringify(dispatched), { mode: 0o600 });
+    return stalePath;
+  };
+
+  // 1. skipTerminal: true self-heals and returns [] without throwing.
+  const staleReqSkip = seedStaleAcked('om_stale_req_skip', 'oc_1');
+  assert.equal(fs.existsSync(staleReqSkip), true);
+  assert.deepEqual(inbox.requeueUnacked(['om_stale_req_skip'], { skipTerminal: true }), []);
+  assert.equal(fs.existsSync(staleReqSkip), false);
+
+  const staleDlSkip = seedStaleAcked('om_stale_dl_skip', 'oc_2');
+  assert.equal(fs.existsSync(staleDlSkip), true);
+  assert.deepEqual(inbox.markDeadLetter(['om_stale_dl_skip'], { error: 'ack timeout', skipTerminal: true }), []);
+  assert.equal(fs.existsSync(staleDlSkip), false);
+
+  // 2. Default (skipTerminal: false) still throws INBOX_INVALID_TRANSITION while cleaning stale active/ files.
+  const staleReqThrow = seedStaleAcked('om_stale_req_throw', 'oc_3');
+  assert.throws(
+    () => inbox.requeueUnacked(['om_stale_req_throw']),
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_TRANSITION',
+  );
+  assert.equal(fs.existsSync(staleReqThrow), false);
+
+  const staleDlThrow = seedStaleAcked('om_stale_dl_throw', 'oc_4');
+  assert.throws(
+    () => inbox.markDeadLetter(['om_stale_dl_throw'], { error: 'late' }),
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_INVALID_TRANSITION',
+  );
+  assert.equal(fs.existsSync(staleDlThrow), false);
+
+  // 3. Mixed batch with skipTerminal: true skips terminal record and transitions live peer.
+  const staleMixed = seedStaleAcked('om_mixed_acked', 'oc_5');
+  inbox.enqueue(baseRecord({ message_id: 'om_mixed_live', chat_id: 'oc_5' }));
+  markReady(inbox, 'om_mixed_live');
+  inbox.claimBatch('oc_5');
+  inbox.markDispatched(['om_mixed_live']);
+  const requeued = inbox.requeueUnacked(['om_mixed_acked', 'om_mixed_live'], { skipTerminal: true });
+  assert.equal(Array.isArray(requeued), true);
+  assert.equal(requeued.length, 1);
+  assert.equal(requeued[0].message_id, 'om_mixed_live');
+  assert.equal(requeued[0].state, 'received');
+  assert.equal(fs.existsSync(staleMixed), false);
+});
+
+test('regression: requeueUnacked and markDeadLetter skip and self-heal on CAS loss to concurrent terminal revision', (t) => {
+  const dir = inboxDir(t);
+  const activeDir = path.join(dir, 'active');
+  let ackOnNextPublishFor = null;
+  let injectedStalePath = null;
+
+  const inbox = createInboundInbox({
+    dir,
+    now: fixedNow(),
+    coalesceMs: 0,
+    scrubber,
+    linkSync: (src, dest) => {
+      if (ackOnNextPublishFor && dest === path.join(activeDir, hashedName(ackOnNextPublishFor.id, 6))) {
+        const target = ackOnNextPublishFor;
+        ackOnNextPublishFor = null;
+        inbox.ack([target.id]);
+        // Re-inject a stale lower active/ file to verify CAS-conflict self-healing removes it.
+        injectedStalePath = path.join(activeDir, hashedName(target.id, target.dispatched.state_version));
+        fs.writeFileSync(injectedStalePath, JSON.stringify(target.dispatched), { mode: 0o600 });
+      }
+      return fs.linkSync(src, dest);
+    },
+  });
+
+  // Case A: requeueUnacked CAS loss to ack()
+  inbox.enqueue(baseRecord({ message_id: 'om_cas_req', chat_id: 'oc_cas_1' }));
+  markReady(inbox, 'om_cas_req');
+  inbox.claimBatch('oc_cas_1');
+  const dispReq = inbox.markDispatched(['om_cas_req']);
+  ackOnNextPublishFor = { id: 'om_cas_req', dispatched: dispReq };
+  const reqRes = inbox.requeueUnacked(['om_cas_req'], { skipTerminal: true });
+  assert.deepEqual(reqRes, []);
+  assert.equal(inbox.recordFor('om_cas_req').state, 'acked');
+  assert.equal(fs.existsSync(injectedStalePath), false);
+
+  // Case B: markDeadLetter CAS loss to ack()
+  inbox.enqueue(baseRecord({ message_id: 'om_cas_dl', chat_id: 'oc_cas_2' }));
+  markReady(inbox, 'om_cas_dl');
+  inbox.claimBatch('oc_cas_2');
+  const dispDl = inbox.markDispatched(['om_cas_dl']);
+  ackOnNextPublishFor = { id: 'om_cas_dl', dispatched: dispDl };
+  const dlRes = inbox.markDeadLetter(['om_cas_dl'], { error: 'ack timeout', skipTerminal: true });
+  assert.deepEqual(dlRes, []);
+  assert.equal(inbox.recordFor('om_cas_dl').state, 'acked');
+  assert.equal(fs.existsSync(injectedStalePath), false);
+});

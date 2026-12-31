@@ -1633,10 +1633,11 @@ of `--json` and included in `result.warnings[]` for JSON output.
 | `TITLE_HEADING_MISMATCH` | — | Explicit `--title` differs from leading Markdown heading | Keeps body heading untouched |
 | `MULTIPLE_H1_HEADINGS` | — | ≥ 2 top-level `#` headings outside fences, or header present with residual `#` heading | Keeps body headings untouched |
 | `LITERAL_ESCAPED_NEWLINE` | — | Inline `--text` contains odd-backslash `\n` / `\r\n` | CLI-only (`opts.text !== undefined`); never triggers for `--text-file` or stdin `-` |
-| `LONG_UNSTRUCTURED_MARKDOWN` | — | Contiguous outside-fence prose block > `REPLY_UNSTRUCTURED_WARN_CHARS` (`1800`) chars | Readability hint only (distinct from 20000-char limit); skips code fences, headings, lists, tables, blockquotes, HRs, and folded placeholders |
+| `LONG_UNSTRUCTURED_MARKDOWN` | — | Contiguous outside-fence prose block > `REPLY_UNSTRUCTURED_WARN_CHARS` (`1800`) chars (evaluated after folding) | Readability hint only (distinct from 20000-char limit); skips code fences, headings, lists, tables, blockquotes, HRs, and folded placeholders |
 
 Fenced code blocks (` ``` ` and `~~~`, matching CommonMark length/character
-rules via `src/internal/markdown-fence.mjs`) are preserved verbatim across
+rules — including unclosed fences extending to EOF — via
+`src/internal/markdown-fence.mjs`) are preserved verbatim across
 `normalizeBacktickedUrls`, `normalizeExternalImages`, `normalizeGfm`,
 `normalizeTables`, `foldLongReplyBlocks`, `containsFoldedPlaceholder`,
 `resolveCardHeader`, and `warnUnstructuredLongBlocks`.

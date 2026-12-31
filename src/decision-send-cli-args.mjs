@@ -24,7 +24,10 @@ Required:
   --request <path|->       DecisionRequest JSON file, or "-" for stdin
                            (not required with --schema, --blocks-schema,
                             --invalidate, --cancel, --apply, --fail or
-                            --status)
+                            --status). Put comparison matrices in
+                           request.tables[] (TableSpec); fullwidth vertical
+                           bars in summary/detail_markdown emit non-blocking
+                           FULLWIDTH_PIPE_PSEUDO_TABLE warnings.
 
 Send target:
   --chat-id <oc_...>       Feishu chat to send the card to (required unless --dry-run)

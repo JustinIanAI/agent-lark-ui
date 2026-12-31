@@ -254,7 +254,9 @@ fenced code/appendix sections over 2048 UTF-8 bytes
 normalization preserves CommonMark fenced code blocks (` ``` ` / `~~~`)
 verbatim and emits non-blocking, non-mutating format warnings
 (`MALFORMED_TABLE`, `TITLE_HEADING_MISMATCH`, `MULTIPLE_H1_HEADINGS`,
-`LITERAL_ESCAPED_NEWLINE`, `LONG_UNSTRUCTURED_MARKDOWN`); prefer
+`LITERAL_ESCAPED_NEWLINE`, `LONG_UNSTRUCTURED_MARKDOWN`); unreleased builds
+additionally emit `FULLWIDTH_PIPE_PSEUDO_TABLE` for hand-built fullwidth
+vertical bar pseudo-tables. Prefer
 `--text-file <path>` or stdin `--text-file -` for multi-line `agent-lark-reply`
 messages.
 

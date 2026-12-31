@@ -49,6 +49,14 @@ working; new cards, action values and forwarded events emit `agent_hitl_v1`.
 | `subject_id` | no | Optional trimmed non-empty single-line string (≤ 200 chars) identifying the logical subject/object being decided on (e.g. a PR or release identifier); used for subject-scoped superseding/invalidation and forwarded on webhooks. |
 | `subject_revision` | no | Optional trimmed non-empty single-line string (≤ 200 chars) identifying the specific revision/version of `subject_id`; embedded in button `action.value` and forwarded on webhooks so upstream agents can correlate decisions with a revision. |
 | `allowed_approvers` | no | Optional `Array<approver_id>` (max 32, non-blank, control-character-free, trimmed + deduped). Validated by the active channel adapter's `validateApproverId(id)` hook when provided, defaulting to Feishu `open_id` (`^ou_[A-Za-z0-9_-]{6,64}$`); target `chat_id` validation is likewise channel-scoped via `validateChatId(chatId)` with Feishu `oc_...` (`^oc_[A-Za-z0-9_-]{3,}$`) as the default. Only `undefined`/omitted means open-chat approval; explicit `null`, non-arrays, and empty `[]` are rejected fail-closed. When present, ONLY listed users may act on the card. Attached orthogonally post-compilation (CLI `--allowed-approvers`, MCP `send_decision_card.allowed_approvers`, `sendDecisionRequest({ allowedApprovers })`) before rendering/persistence; every revision declares its own value and a superseding card that omits it reverts to open-chat (no silent inheritance). |
+Tabular comparisons belong in `tables[]` (`TableSpec`) in decision and receipt
+cards, or in a standard GFM pipe table in Markdown replies; do not hand-build
+single-line matrices with fullwidth vertical bars (`｜`, U+FF5C) or box-drawing
+verticals (`│`, U+2502). Raw and template decision sends emit a non-blocking
+`FULLWIDTH_PIPE_PSEUDO_TABLE` warning when `summary` or `detail_markdown`
+contains such lines, while keeping the request and card content untouched; see
+[the fullwidth-pipe pseudo-table case study](./cases/fullwidth-pipe-pseudo-table.md).
+
 Compile-context knobs (NOT request JSON fields — BLOCK-4 lock):
 `layout_hint` (`compact` \| `executive` \| `detailed`, default `detailed`)
 arrives via CLI `--layout-hint` / MCP `send_decision_card.layout_hint` and
@@ -1561,6 +1569,11 @@ Segmenter rules (pure, zero I/O):
   `native_table_supported: false`).
 - Malformed pipe blocks (missing delimiter, zero body rows, mismatched column
   counts) stay untouched as Markdown. Empty chunks are never emitted.
+- Pipe-table recognition requires ASCII `|`. Single-line matrices built with
+  fullwidth (`｜`, U+FF5C) or box-drawing (`│`, U+2502) vertical bars stay
+  Markdown and emit a non-blocking `FULLWIDTH_PIPE_PSEUDO_TABLE` warning so
+  callers can switch to a narrow GFM table, a grouped bullet list, or
+  `tables[]` when the data belongs in a decision card.
 - `format: "text"` keeps the 8,000-character default split (`MAX_MESSAGE_CHARS
   = 8000`). `format: "card"` does not apply that default char limit: before
   rendering, fenced code blocks and appendix heading sections (`附录` /
@@ -1634,6 +1647,7 @@ of `--json` and included in `result.warnings[]` for JSON output.
 | `MULTIPLE_H1_HEADINGS` | — | ≥ 2 top-level `#` headings outside fences, or header present with residual `#` heading | Keeps body headings untouched |
 | `LITERAL_ESCAPED_NEWLINE` | — | Inline `--text` contains odd-backslash `\n` / `\r\n` | CLI-only (`opts.text !== undefined`); never triggers for `--text-file` or stdin `-` |
 | `LONG_UNSTRUCTURED_MARKDOWN` | — | Contiguous outside-fence prose block > `REPLY_UNSTRUCTURED_WARN_CHARS` (`1800`) chars (evaluated after folding) | Readability hint only (distinct from 20000-char limit); skips code fences, headings, lists, tables, blockquotes, HRs, and folded placeholders |
+| `FULLWIDTH_PIPE_PSEUDO_TABLE` | — (decision-card warnings include `field`: `summary` \| `detail_markdown`) | Outside-fence line with ≥ 2 fullwidth (`｜`, U+FF5C) or box-drawing (`│`, U+2502) vertical bars forming ≥ 3 non-empty cells, excluding inline code and ASCII pipe rows | Non-mutating; reply cards surface it via `normalizeMarkdownForCard` / `agent-lark-reply`, decision sends surface it in `agent-lark-send --dry-run` / live JSON and MCP `send_decision_card` `warnings[]`; suggestion points to a narrow GFM table in Markdown replies or `tables[]` (`TableSpec`) in decision/receipt cards |
 
 Fenced code blocks (` ``` ` and `~~~`, matching CommonMark length/character
 rules — including unclosed fences extending to EOF — via
@@ -1644,7 +1658,11 @@ rules — including unclosed fences extending to EOF — via
 
 > Coverage note: the structured template rendering path (`renderBlockMarkdown`)
 > discards normalizer `warnings[]` by design; warnings surface on reply CLI,
-> `buildReplyPayloads`, and `normalizeMarkdownForCard`.
+> `buildReplyPayloads`, and `normalizeMarkdownForCard`. Decision-card request
+> warnings (`FULLWIDTH_PIPE_PSEUDO_TABLE` on `summary` / `detail_markdown`) are
+> computed during card decoration and surfaced by `agent-lark-send` (raw and
+> template dry-run/live JSON plus non-JSON stderr) and MCP `send_decision_card`
+> (dry-run preview and live result); text-format replies are unaffected.
 
 ### Sending images (`agent-lark-image`)
 

@@ -38,11 +38,12 @@ export const SEND_DECISION_CARD_SCHEMA = Object.freeze({
     input: {
       type: 'object',
       description:
-        'Template input JSON (or raw DecisionRequest when template is omitted). Provide exactly one of input/request.',
+        'Template input JSON (or raw DecisionRequest when template is omitted). Provide exactly one of input/request. For raw DecisionRequests, put comparison data in tables[] (TableSpec) rather than hand-built fullwidth-pipe rows in summary/detail_markdown.',
     },
     request: {
       type: 'object',
-      description: 'Alias for input. Provide exactly one of input/request.',
+      description:
+        'Alias for input. Provide exactly one of input/request. For raw DecisionRequests, prefer tables[] (TableSpec) for tabular comparisons.',
     },
     chat_id: {
       type: 'string',
@@ -397,7 +398,7 @@ export const MCP_TOOLS = Object.freeze([
   Object.freeze({
     name: 'send_decision_card',
     description:
-      'Compile a template input (or raw agent_hitl_v1 DecisionRequest) into a Card 2.0 and send it, or preview with dry_run:true without credentials. Missing template evidence returns structured MISSING_REQUIRED_EVIDENCE. Optional ack_message_id (+ ack_lease_id for in_flight) closes the inbound inbox record and its reaction in one step after the card is sent and persisted; already-acked targets return an idempotent no-op.',
+      'Compile a template input (or raw agent_hitl_v1 DecisionRequest) into a Card 2.0 and send it, or preview with dry_run:true without credentials. Missing template evidence returns structured MISSING_REQUIRED_EVIDENCE. Put comparison matrices in the DecisionRequest tables[] field (TableSpec) so Card 2.0 renders a native table; hand-built fullwidth vertical bars in summary/detail_markdown emit non-blocking FULLWIDTH_PIPE_PSEUDO_TABLE warnings. Optional ack_message_id (+ ack_lease_id for in_flight) closes the inbound inbox record and its reaction in one step after the card is sent and persisted; already-acked targets return an idempotent no-op.',
     inputSchema: SEND_DECISION_CARD_SCHEMA,
   }),
   Object.freeze({

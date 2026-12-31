@@ -21,12 +21,14 @@ import { isHttpUrl } from './internal/utils.mjs';
 export const FOLDED_PLACEHOLDER_RE = /^<!-- folded: (\d+) chars -->$/;
 export const REPLY_FOLD_MIN_BYTES = 2048;
 export const REPLY_UNSTRUCTURED_WARN_CHARS = 1800;
+export const FULLWIDTH_PIPE_PSEUDO_TABLE_CODE = 'FULLWIDTH_PIPE_PSEUDO_TABLE';
 export const MALFORMED_TABLE_REASONS = Object.freeze({
   missingDelimiterRow: 'missing_delimiter_row',
   delimiterColumnMismatch: 'delimiter_column_mismatch',
   missingDataRows: 'missing_data_rows',
 });
 
+const PSEUDO_TABLE_SEPARATORS = new Set(['｜', '│']);
 const HEADING_LINE_RE = /^(#{1,6})\s+/;
 const APPENDIX_HEADING_RE = /^#{1,6}\s+(附录|appendix)(?:\b|(?=\s|$))/i;
 const LIST_ITEM_LINE_RE = /^\s*(?:[-*+]|\d+\.)\s+/;
@@ -49,6 +51,8 @@ const WARNING_SUGGESTIONS = Object.freeze({
   OVERSIZED_BLOCK_FOLDED: 'Oversized Markdown block folded into a collapsible panel.',
   LONG_UNSTRUCTURED_MARKDOWN:
     'Break long prose blocks (>1800 chars) with blank lines, headings (##/###), bullet lists, or tables for readability.',
+  FULLWIDTH_PIPE_PSEUDO_TABLE:
+    'Replace hand-built fullwidth vertical bars with a standard GFM pipe table (ASCII "|" header, delimiter, and data rows; keep it narrow, ideally 3 columns or fewer) or a grouped bullet list.',
 });
 
 const DELIMITER_CELL_RE = /^(:?)(-+)(:?)$/;
@@ -63,6 +67,100 @@ export function hasUnescapedPipe(line) {
     if (char === '|') return true;
   }
   return false;
+}
+
+/**
+ * Replace inline code spans with spaces so pipe detection only sees prose.
+ * Unpaired trailing backticks are preserved as ordinary text.
+ *
+ * @param {string} line
+ * @returns {string}
+ */
+function maskInlineCodeSpans(line) {
+  let output = '';
+  let index = 0;
+  while (index < line.length) {
+    if (line[index] !== '`') {
+      output += line[index];
+      index += 1;
+      continue;
+    }
+    let ticks = 0;
+    while (index + ticks < line.length && line[index + ticks] === '`') ticks += 1;
+    const close = line.indexOf('`'.repeat(ticks), index + ticks);
+    if (close === -1) {
+      output += line.slice(index);
+      break;
+    }
+    output += ' '.repeat(close + ticks - index);
+    index = close + ticks;
+  }
+  return output;
+}
+
+function isFullwidthPipePseudoTableLine(line) {
+  const trimmed = line.trim();
+  if (trimmed === '') return false;
+  if (isHorizontalRule(trimmed) || FOLDED_PLACEHOLDER_RE.test(trimmed)) return false;
+  const masked = maskInlineCodeSpans(line);
+  // ASCII pipe rows belong to GFM table parsing / MALFORMED_TABLE warnings.
+  if (hasUnescapedPipe(masked)) return false;
+  let separators = 0;
+  const cells = [];
+  let current = '';
+  for (const char of masked) {
+    if (PSEUDO_TABLE_SEPARATORS.has(char)) {
+      separators += 1;
+      cells.push(current.trim());
+      current = '';
+    } else {
+      current += char;
+    }
+  }
+  cells.push(current.trim());
+  if (separators < 2) return false;
+  return cells.filter((cell) => cell !== '').length >= 3;
+}
+
+function findFullwidthPipePseudoTableLines(markdown) {
+  const lines = String(markdown ?? '').split('\n');
+  let fence = null;
+  let count = 0;
+  for (const line of lines) {
+    if (fence) {
+      if (isClosingFence(line, fence)) fence = null;
+      continue;
+    }
+    const opened = matchOpeningFence(line);
+    if (opened) {
+      fence = opened;
+      continue;
+    }
+    if (isFullwidthPipePseudoTableLine(line)) count += 1;
+  }
+  return count;
+}
+
+/**
+ * Detect single-line pseudo-tables built with fullwidth `｜` (U+FF5C) or
+ * box-drawing `│` (U+2502) separators outside fences and inline code. A line
+ * qualifies only with >= 2 separators and >= 3 non-empty cells, and lines that
+ * already use ASCII pipes are left to GFM table validation. Never mutates.
+ *
+ * @param {unknown} markdown
+ * @param {{ field?: string, suggestion?: string }} [options]
+ * @returns {{ code: string, message: string, suggestion: string, count: number, field?: string } | null}
+ */
+export function detectFullwidthPipePseudoTables(markdown, { field = undefined, suggestion = undefined } = {}) {
+  const count = findFullwidthPipePseudoTableLines(markdown);
+  if (count === 0) return null;
+  return {
+    code: FULLWIDTH_PIPE_PSEUDO_TABLE_CODE,
+    ...(field !== undefined ? { field } : {}),
+    message: `Detected ${count} line(s) using 2+ fullwidth or box-drawing vertical bars as pseudo-table separators; content left untouched.`,
+    suggestion: suggestion ?? WARNING_SUGGESTIONS.FULLWIDTH_PIPE_PSEUDO_TABLE,
+    count,
+  };
 }
 
 /**
@@ -184,9 +282,10 @@ class WarningsSink {
   /**
    * @param {string} code
    * @param {string} message
-   * @param {{ reason?: string, suggestion?: string }} [options]
+   * @param {{ reason?: string, suggestion?: string, count?: number }} [options]
    */
-  add(code, message, { reason = undefined, suggestion = undefined } = {}) {
+  add(code, message, { reason = undefined, suggestion = undefined, count = 1 } = {}) {
+    const increment = Number.isInteger(count) && count > 0 ? count : 1;
     const key = reason !== undefined ? `${code}\0${reason}` : code;
     const existing = this.entries.get(key);
     if (!existing) {
@@ -195,12 +294,12 @@ class WarningsSink {
         ...(reason !== undefined ? { reason } : {}),
         message,
         suggestion: suggestion ?? WARNING_SUGGESTIONS[code] ?? 'Adjust the Markdown construct.',
-        count: 1,
+        count: Math.min(increment, MAX_WARNINGS_PER_CODE),
       };
       this.entries.set(key, entry);
       this.sink.push(entry);
     } else {
-      existing.count = Math.min(existing.count + 1, MAX_WARNINGS_PER_CODE);
+      existing.count = Math.min(existing.count + increment, MAX_WARNINGS_PER_CODE);
     }
   }
 }
@@ -444,6 +543,16 @@ function normalizeTables(text, profile, sink) {
     }
   }
   return lines.join('\n');
+}
+
+function warnFullwidthPipePseudoTables(text, sink) {
+  const count = findFullwidthPipePseudoTableLines(text);
+  if (count === 0) return;
+  sink.add(
+    FULLWIDTH_PIPE_PSEUDO_TABLE_CODE,
+    `Detected ${count} line(s) using 2+ fullwidth or box-drawing vertical bars as pseudo-table separators; content left untouched.`,
+    { count },
+  );
 }
 
 /**
@@ -769,6 +878,7 @@ export function normalizeMarkdownForCard(
     text = normalizeExternalImages(text, sink);
     text = normalizeGfm(text, sink);
     text = normalizeTables(text, activeProfile, sink);
+    warnFullwidthPipePseudoTables(text, sink);
     text = foldLongReplyBlocks(text, {
       warnings: sink.sink,
       folded,

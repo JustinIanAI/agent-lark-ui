@@ -500,7 +500,12 @@ export {
   degradeCardBudget,
 } from './card-budget.mjs';
 
-export { MALFORMED_TABLE_REASONS, normalizeMarkdownForCard } from './markdown-normalize.mjs';
+export {
+  FULLWIDTH_PIPE_PSEUDO_TABLE_CODE,
+  MALFORMED_TABLE_REASONS,
+  detectFullwidthPipePseudoTables,
+  normalizeMarkdownForCard,
+} from './markdown-normalize.mjs';
 
 export {
   LAYOUT_HINTS,

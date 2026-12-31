@@ -5,6 +5,17 @@ leads with **Why** the change exists and **What** changed for users.
 
 ## Unreleased
 
+### 表格倒推：全角竖线伪表格告警与结构化表格引导
+
+**本次改动的主要目的（Why）。** 一个 8 行 × 3–4 列的对比矩阵在回复草稿中被写成 8 条含 24 个全角竖线（`｜`，U+FF5C）的单行要点，Card 2.0 中只有单个 Markdown 元素而没有任何 `table` 元素；上游“禁止宽表格”的措辞被过度泛化为“禁止一切表格”，而媒介层也没有识别全角竖线伪表格的告警，导致 `warnings: []` 无法把作者倒推到正确表格。本改动在不改写任何内容、不阻断投递、保持既有公共 API 与默认行为的前提下补齐媒介层检测与 schema/CLI 引导，并把这次前后对比沉淀为仓内进化案例。
+
+### 目的 → 基于该目的修改了什么（What）
+
+- **媒介层伪表格检测**：在 `normalizeMarkdownForCard` 中新增非阻断、非破坏性的 `FULLWIDTH_PIPE_PSEUDO_TABLE` 告警，识别围栏外使用 ≥ 2 个全角 `｜`/盒线 `│` 分隔出 ≥ 3 个非空单元格的单行伪表格；忽略内联代码与既有 ASCII 管道行，`count` 统计命中行数，原文不做任何改写。告警建议指向标准 ASCII GFM 表格、分组列表或决策卡 `tables[]`。
+- **决策卡/回执卡路径引导**：`decorateDecisionCard` 对 `summary` 与 `detail_markdown` 运行同一检测并附加 `field` 标记，`agent-lark-send`（原始与模板请求的 dry-run/live JSON/stderr）及 MCP `send_decision_card`（dry-run preview 与 live 结果）透出 `FULLWIDTH_PIPE_PSEUDO_TABLE` 告警；卡片与存储内容保持不变，回执/锁定视图继续复用 `request.tables[]` 渲染原生表格。
+- **Schema / CLI / 文档同步**：更新 MCP `send_decision_card` schema 描述、`agent-lark-send` 与 `agent-lark-reply` 帮助文案，在 `docs/protocol.md`、`skills/agent-lark-ui/SKILL.md`、`README.md`、`docs/QUICKSTART.md`、`docs/INTEGRATIONS.md`、`docs/AGENT-ONBOARDING.md` 补充表格与告警契约，并新增仓内进化案例 [`docs/cases/fullwidth-pipe-pseudo-table.md`](docs/cases/fullwidth-pipe-pseudo-table.md)，记录“24 个全角竖线伪表格 → 3 列 × 8 行原生 table”的前后对比与调用侧/媒介层/schema 三层倒推方案。
+- **回归测试**：新增覆盖正例、计数、非破坏性、围栏/内联代码/ASCII 管道排除、幂等性、回复路径 native table 对照、决策卡 CLI/MCP 告警透出与文档契约的测试。
+
 ## [1.2.2] - 2026-12-31
 
 **本次发版的主要目的（Why）。** `v1.2.1` 在文档契约中承诺格式告警统一为“仅告警、不改写”，但 `normalizeTables` 仍会重写列数不匹配的表格行并在重写时丢失转义管道（`\|`），`<br>` 在表格单元格内会先被 GFM 归一化为换行而把表格行劈成两段，代码中的 `missing_delimiter` reason 与文档/发布说明中的 `missing_delimiter_row` 漂移，且自定义小 `max_block_markdown` profile 下折叠逻辑会按空行切开围栏代码块、留下孤立闭合围栏。`v1.2.2` 以小版本补丁收口这些数据损坏与契约漂移，补齐幂等性与跨阶段性质测试，并保持公共 API、`FEISHU_CARD_V2_PROFILE`、7 个 CLI、14 个 MCP 工具、默认 `ok: true` / exit `0` 与 `--strict` 语义及零新增依赖不变。

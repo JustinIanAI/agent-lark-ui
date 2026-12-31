@@ -156,7 +156,10 @@ Follow these steps in order:
    `--text-file <path>` or stdin `--text-file -`; v1.2.2 isolates fenced code
    blocks and surfaces non-blocking `MALFORMED_TABLE`,
    `TITLE_HEADING_MISMATCH`, `MULTIPLE_H1_HEADINGS`,
-   `LITERAL_ESCAPED_NEWLINE`, and `LONG_UNSTRUCTURED_MARKDOWN` warnings). Live sends read back the persisted store and fail closed with
+   `LITERAL_ESCAPED_NEWLINE`, and `LONG_UNSTRUCTURED_MARKDOWN` warnings, while
+   unreleased builds additionally emit `FULLWIDTH_PIPE_PSEUDO_TABLE`; put
+   comparison matrices in `request.tables[]` for decision/receipt cards or a
+   narrow ASCII GFM table for Markdown replies). Live sends read back the persisted store and fail closed with
    `STORE_PERSIST_FAILED` / `STORE_READBACK_FAILED` orphan-card locking. Set
    `FEISHU_DOMAIN=lark` for the international Lark domain; the default `feishu`
    uses `open.feishu.cn`. When the inbox is enabled, subscribe the bot to

@@ -16,6 +16,7 @@ import {
   buildFeedDedupContext,
   compileDecisionPayload,
   decorateDecisionCard,
+  mergeDecisionWarnings,
   resanitizeCompiledPayloadIfNeeded,
   runInboundAckPreflight,
 } from './decision-pipeline.mjs';
@@ -39,6 +40,7 @@ import { createFeedDedup } from './feed-dedup.mjs';
 import { assertValidDecisionRequest } from './hitl-protocol.mjs';
 import { HitlRequestStore } from './hitl-store.mjs';
 import { createLogger } from './logger.mjs';
+import { FULLWIDTH_PIPE_PSEUDO_TABLE_CODE } from './markdown-normalize.mjs';
 import { createOutboxStore } from './outbox-store.mjs';
 import { scrubConfiguredSecrets } from './security/redact.mjs';
 import { loadExternalTemplates } from './templates/external-loader.mjs';
@@ -749,6 +751,7 @@ export async function runDecisionSendMode({
     allowedApprovers: options.allowedApprovers,
     intent: options.intent,
   });
+  const preSendWarnings = mergeDecisionWarnings(compiled?.warnings, decorated.warnings);
   const card = decorated.card;
   if (options.dryRun) {
     const result = {
@@ -760,17 +763,17 @@ export async function runDecisionSendMode({
     if (compiled) {
       result.template = options.template;
       result.blocks = compiled.blocks;
-      if (Array.isArray(compiled.warnings) && compiled.warnings.length > 0) {
-        result.warnings = compiled.warnings;
-      }
+    }
+    if (preSendWarnings.length > 0) {
+      result.warnings = preSendWarnings;
     }
     result.card = card;
     const outputResult = templateMode ? sanitizeTemplatePayload(result, templateSecrets) : result;
     if (options.json) stdout.write(`${JSON.stringify(outputResult)}\n`);
     else {
       for (const warning of outputResult.warnings ?? []) {
-        if (warning.code === 'LOW_SIGNAL_SUMMARY') {
-          stderrWrite(`[warn] LOW_SIGNAL_SUMMARY: ${warning.message}`);
+        if (warning.code === 'LOW_SIGNAL_SUMMARY' || warning.code === FULLWIDTH_PIPE_PSEUDO_TABLE_CODE) {
+          stderrWrite(`[warn] ${warning.code}: ${warning.message}`);
         }
       }
       stdout.write(
@@ -890,7 +893,7 @@ export async function runDecisionSendMode({
       intent: options.intent,
       auditStore,
       feedContext,
-      compiledWarnings: compiled?.warnings,
+      compiledWarnings: preSendWarnings,
       ackMessageId,
       ackLeaseId,
       ackInbox,
@@ -934,8 +937,8 @@ export async function runDecisionSendMode({
 
     if (!options.json) {
       for (const warning of outwardResult.warnings ?? []) {
-        if (warning.code === 'LOW_SIGNAL_SUMMARY') {
-          stderrWrite(`[warn] LOW_SIGNAL_SUMMARY: ${warning.message}`);
+        if (warning.code === 'LOW_SIGNAL_SUMMARY' || warning.code === FULLWIDTH_PIPE_PSEUDO_TABLE_CODE) {
+          stderrWrite(`[warn] ${warning.code}: ${warning.message}`);
         }
       }
     }

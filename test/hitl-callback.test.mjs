@@ -2448,3 +2448,119 @@ test('regression: non-terminal commitResolved refusal reconciles dead_letter ent
     'must log structured warning when reconciliation returns non-pending entry',
   );
 });
+
+test('in-flight approval webhook commits as resolved and patches resolved card when a newer subject revision arrives during processing', async (t) => {
+  const dir = tmpDir(t);
+  let nowMs = Date.parse('2026-12-15T14:30:00.000Z');
+  const now = () => new Date(nowMs).toISOString();
+  const store = new HitlRequestStore({
+    filePath: path.join(dir, 'hitl-supersede-race.json'),
+    processingLeaseMs: 60_000,
+    now,
+  });
+
+  const reqV1 = normalizeDecisionRequest({
+    request_id: 'req_deploy_v1',
+    source_bot: 'deploy-bot',
+    kind: 'approval',
+    title: 'Deploy v1',
+    summary: 'Approve deployment of v1.',
+    subject_id: 'deploy:prod',
+    subject_revision: 'v1',
+  });
+  const reg1 = store.registerAndSupersede(reqV1, { message_id: 'om_deploy_v1', chat_id: 'oc_1' }, { now: now() });
+  assert.equal(reg1.ok, true);
+  assert.equal(reg1.record.subject_generation, 1);
+
+  /** @type {(() => void)|null} */
+  let releaseWebhook = null;
+  /** @type {(() => void)|null} */
+  let markWebhookStarted = null;
+  const webhookStarted = new Promise((resolve) => {
+    markWebhookStarted = () => resolve(undefined);
+  });
+  const webhookGate = new Promise((resolve) => {
+    releaseWebhook = () => resolve(undefined);
+  });
+
+  let webhookDeliveredCount = 0;
+  /** @type {Array<{ messageId: string, card: any }>} */
+  const patched = [];
+  const { logger } = captureLogger();
+
+  const handler = createCardActionHandler({
+    config: makeConfig({ webhookUrl: 'https://agent.example.com/hook' }),
+    hitlStore: store,
+    logger,
+    forwardToWebhook: async () => {
+      markWebhookStarted?.();
+      await webhookGate;
+      webhookDeliveredCount += 1;
+      return { ok: true, status: 200 };
+    },
+    patchCard: async (args) => {
+      patched.push(args);
+    },
+    now,
+  });
+
+  // Operator clicks Approve on Deploy v1.
+  const ack = await handler(
+    cardActionEvent({
+      requestId: 'req_deploy_v1',
+      choiceId: 'approve',
+      eventId: 'evt_deploy_v1_approve',
+      messageId: 'om_deploy_v1',
+      chatId: 'oc_1',
+      valueOverrides: {
+        source_bot: 'deploy-bot',
+        subject_id: 'deploy:prod',
+        subject_revision: 'v1',
+      },
+    }),
+  );
+  assertStrictFeishuResponse(ack);
+  await webhookStarted;
+
+  const processingRecord = store.get('req_deploy_v1');
+  assert.equal(processingRecord.status, 'processing');
+  const activeLeaseId = processingRecord.processing?.lease_id;
+  assert.ok(activeLeaseId);
+
+  // While the approval webhook is in-flight, Deploy v2 arrives for the same subject_id.
+  nowMs += 5_000;
+  const reqV2 = normalizeDecisionRequest({
+    request_id: 'req_deploy_v2',
+    source_bot: 'deploy-bot',
+    kind: 'approval',
+    title: 'Deploy v2',
+    summary: 'Approve deployment of v2.',
+    subject_id: 'deploy:prod',
+    subject_revision: 'v2',
+  });
+  const reg2 = store.registerAndSupersede(reqV2, { message_id: 'om_deploy_v2', chat_id: 'oc_1' }, { now: now() });
+  assert.equal(reg2.ok, true);
+  assert.equal(reg2.record.status, 'pending');
+  assert.equal(reg2.record.subject_generation, 2);
+  assert.deepEqual(reg2.superseded, [], 'v1 active processing lease must not be returned in superseded');
+  assert.equal(store.get('req_deploy_v1').status, 'processing');
+  assert.equal(store.get('req_deploy_v1').processing?.lease_id, activeLeaseId);
+
+  // Upstream agent accepts the approval webhook with 200 OK.
+  nowMs += 2_000;
+  releaseWebhook?.();
+  await handler.waitForIdle();
+
+  assert.equal(webhookDeliveredCount, 1);
+  const finalV1 = store.get('req_deploy_v1');
+  assert.equal(finalV1.status, 'resolved');
+  assert.equal(finalV1.resolution?.choice_id, 'approve');
+  assert.equal(store.get('req_deploy_v2').status, 'pending');
+
+  const v1Patches = patched.filter((entry) => entry.messageId === 'om_deploy_v1');
+  assert.ok(v1Patches.length >= 1, 'Feishu card for v1 should be patched after commitResolved');
+  const finalPatch = v1Patches.at(-1);
+  const headerTitle = finalPatch.card?.header?.title?.content ?? '';
+  assert.equal(headerTitle.includes('已失效'), false, `expected resolved card, got header: ${headerTitle}`);
+  assert.equal(hasInteractive(finalPatch.card), false, 'resolved card must not contain interactive controls');
+});

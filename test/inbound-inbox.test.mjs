@@ -1803,3 +1803,133 @@ test('regression: requeueUnacked and markDeadLetter skip and self-heal on CAS lo
   assert.equal(inbox.recordFor('om_cas_dl').state, 'acked');
   assert.equal(fs.existsSync(injectedStalePath), false);
 });
+
+test('regression: enrichment lease fencing blocks stale worker INBOX_LEASE_MISMATCH and preserves successor attachments', (t) => {
+  let nowValue = 1_700_000_000_000;
+  const inbox = createInboundInbox({
+    dir: inboxDir(t),
+    now: () => nowValue,
+    coalesceMs: 0,
+    ackTimeoutMs: 5_000,
+    scrubber,
+  });
+  inbox.enqueue(
+    baseRecord({
+      message_id: 'om_race',
+      message_type: 'image',
+      raw_content: JSON.stringify({ image_key: 'img_race_key' }),
+    }),
+  );
+
+  // Worker A claims enrichment at t0.
+  const claimA = inbox.claimEnrichment('om_race', { at: nowValue });
+  assert.equal(claimA.enrichment, 'claimed');
+  assert.ok(claimA.enrichment_lease_id);
+
+  // Lease expires; reclaim returns the record to pending and Worker B claims a fresh lease.
+  nowValue += 6_000;
+  const reclaimed = inbox.reclaimExpiredEnrichment({ at: nowValue });
+  assert.equal(reclaimed.length, 1);
+  assert.equal(reclaimed[0].enrichment, 'pending');
+
+  const claimB = inbox.claimEnrichment('om_race', { at: nowValue });
+  assert.equal(claimB.enrichment, 'claimed');
+  assert.notEqual(claimB.enrichment_lease_id, claimA.enrichment_lease_id);
+
+  // Stale Worker A's late failEnrichment and completeEnrichment must fail with INBOX_LEASE_MISMATCH.
+  assert.throws(
+    () =>
+      inbox.failEnrichment('om_race', {
+        error: 'worker A timed out',
+        at: nowValue + 10,
+        leaseId: claimA.enrichment_lease_id,
+      }),
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_LEASE_MISMATCH',
+  );
+  assert.throws(
+    () =>
+      inbox.completeEnrichment('om_race', {
+        text: 'stale text',
+        attachments: [],
+        at: nowValue + 10,
+        leaseId: claimA.enrichment_lease_id,
+      }),
+    (error) => error instanceof InboundInboxError && error.code === 'INBOX_LEASE_MISMATCH',
+  );
+
+  // Worker B's lease is untouched and succeeds with attachments intact.
+  const beforeB = inbox.recordFor('om_race');
+  assert.equal(beforeB.enrichment, 'claimed');
+  assert.equal(beforeB.enrichment_lease_id, claimB.enrichment_lease_id);
+
+  const completedB = inbox.completeEnrichment('om_race', {
+    text: '[image: /tmp/race.png]',
+    attachments: [{ type: 'image', image_key: 'img_race_key', path: '/tmp/race.png' }],
+    at: nowValue + 20,
+    leaseId: claimB.enrichment_lease_id,
+  });
+  assert.equal(completedB.enrichment, 'done');
+  assert.equal(completedB.attachments.length, 1);
+  assert.equal(completedB.attachments[0].path, '/tmp/race.png');
+});
+
+test('regression: enrichment lease fencing rejects malformed INBOX_LEASE_REQUIRED and expired INBOX_LEASE_EXPIRED', (t) => {
+  const t0 = 1_700_000_000_000;
+  const inbox = createInboundInbox({
+    dir: inboxDir(t),
+    now: () => t0,
+    coalesceMs: 0,
+    ackTimeoutMs: 5_000,
+    scrubber,
+  });
+  inbox.enqueue(baseRecord({ message_id: 'om_fence_checks' }));
+  const claimed = inbox.claimEnrichment('om_fence_checks', { at: t0 });
+  const expiresAt = claimed.enrichment_lease_expires_at;
+
+  for (const badLease of ['', '   ', 'bad\nlease', 123, 'x'.repeat(129)]) {
+    assert.throws(
+      () => inbox.completeEnrichment('om_fence_checks', { text: 'ok', at: t0 + 1, leaseId: badLease }),
+      (error) => error instanceof InboundInboxError && error.code === 'INBOX_LEASE_REQUIRED',
+    );
+    assert.throws(
+      () => inbox.failEnrichment('om_fence_checks', { error: 'boom', at: t0 + 1, leaseId: badLease }),
+      (error) => error instanceof InboundInboxError && error.code === 'INBOX_LEASE_REQUIRED',
+    );
+  }
+
+  for (const expiredAt of [expiresAt, expiresAt + 1]) {
+    assert.throws(
+      () =>
+        inbox.completeEnrichment('om_fence_checks', {
+          text: 'late',
+          at: expiredAt,
+          leaseId: claimed.enrichment_lease_id,
+        }),
+      (error) => error instanceof InboundInboxError && error.code === 'INBOX_LEASE_EXPIRED',
+    );
+    assert.throws(
+      () =>
+        inbox.failEnrichment('om_fence_checks', {
+          error: 'late',
+          at: expiredAt,
+          leaseId: claimed.enrichment_lease_id,
+        }),
+      (error) => error instanceof InboundInboxError && error.code === 'INBOX_LEASE_EXPIRED',
+    );
+  }
+
+  // Recalled-record no-op behavior is preserved before lease validation.
+  inbox.markRecalled('om_fence_checks', { at: t0 + 10 });
+  const recalledComplete = inbox.completeEnrichment('om_fence_checks', {
+    text: 'ignored',
+    at: expiresAt + 100,
+    leaseId: '',
+  });
+  assert.equal(recalledComplete.state, 'recalled');
+  const recalledFail = inbox.failEnrichment('om_fence_checks', {
+    error: 'ignored',
+    at: expiresAt + 100,
+    leaseId: 'stale-lease',
+  });
+  assert.equal(recalledFail.state, 'recalled');
+});

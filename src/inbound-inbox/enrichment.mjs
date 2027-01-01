@@ -6,10 +6,22 @@
 
 import { randomUUID } from 'node:crypto';
 import { isRecalledRecord } from '../internal/inbound-validation.mjs';
-import { ENRICHMENT_STATES, inboxError, isTerminalState } from './policy.mjs';
+import { assetLeaseOrThrow, ENRICHMENT_STATES, inboxError, isTerminalState } from './policy.mjs';
 
 export function createInboxEnrichment({ storage, clock, leaseMs }) {
   const { readRecord, selfHealStaleActiveFiles, publish, scrubEnvelope, liveRecords } = storage;
+
+  function assertEnrichmentLease(action, messageId, current, leaseId, nowMs) {
+    if (leaseId === undefined || leaseId === null) return;
+    const explicitLease = assetLeaseOrThrow(leaseId);
+    if (current.enrichment_lease_id !== explicitLease) {
+      throw inboxError('INBOX_LEASE_MISMATCH', `${action} for ${messageId} enrichment_lease_id does not match.`);
+    }
+    const expiresAt = current.enrichment_lease_expires_at;
+    if (!(typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt > nowMs)) {
+      throw inboxError('INBOX_LEASE_EXPIRED', `${action} for ${messageId} enrichment lease has expired.`);
+    }
+  }
 
   function claimEnrichment(messageId, { at = undefined } = {}) {
     const nowMs = at ?? clock();
@@ -48,13 +60,17 @@ export function createInboxEnrichment({ storage, clock, leaseMs }) {
     return { ...(published.entry ?? next), state_version: published.revision };
   }
 
-  function completeEnrichment(messageId, { text = undefined, attachments = undefined, at = undefined } = {}) {
+  function completeEnrichment(
+    messageId,
+    { text = undefined, attachments = undefined, at = undefined, leaseId = undefined } = {},
+  ) {
     const nowMs = at ?? clock();
     const current = readRecord(messageId);
     if (isRecalledRecord(current)) return current;
     if (current.enrichment !== 'claimed') {
       throw inboxError('INBOX_INVALID_TRANSITION', `Cannot completeEnrichment: enrichment is ${current.enrichment}.`);
     }
+    assertEnrichmentLease('completeEnrichment', messageId, current, leaseId, nowMs);
     const next = {
       ...current,
       enrichment: 'done',
@@ -81,12 +97,14 @@ export function createInboxEnrichment({ storage, clock, leaseMs }) {
    * retry) vs terminal (>= max_retries → failed; the record still dispatches
    * with the raw text + failure note).
    */
-  function failEnrichment(messageId, { error = undefined, at: _at = undefined } = {}) {
+  function failEnrichment(messageId, { error = undefined, at = undefined, leaseId = undefined } = {}) {
+    const nowMs = at ?? clock();
     const current = readRecord(messageId);
     if (isRecalledRecord(current)) return current;
     if (current.enrichment !== 'claimed') {
       throw inboxError('INBOX_INVALID_TRANSITION', `Cannot failEnrichment: enrichment is ${current.enrichment}.`);
     }
+    assertEnrichmentLease('failEnrichment', messageId, current, leaseId, nowMs);
     const errorText = error === undefined || error === null ? null : String(error);
     const terminal = current.enrichment_attempts >= current.max_retries;
     const next = {

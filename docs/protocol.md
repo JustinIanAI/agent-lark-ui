@@ -1110,6 +1110,19 @@ paths resolve config with `requireCredentials: false` and fail
   `InboundInboxError` codes are `INBOX_RECORD_NOT_FOUND`,
   `INBOX_INVALID_TRANSITION`, `INBOX_LEASE_REQUIRED`,
   `INBOX_LEASE_MISMATCH`, `INBOX_LEASE_EXPIRED` and `INBOX_CAS_CONFLICT`.
+- `completeEnrichment` and `failEnrichment` accept an optional `leaseId`
+  fencing token matching the `enrichment_lease_id` minted by
+  `claimEnrichment`. Recalled records still return as a no-op before lease
+  checks, and omitting `leaseId` (`undefined`/`null`) preserves backward
+  compatibility for legacy callers. When `leaseId` is provided, transitions
+  validate token format (`INBOX_LEASE_REQUIRED`), verify
+  `current.enrichment_lease_id === leaseId` (`INBOX_LEASE_MISMATCH`), and
+  require a finite `enrichment_lease_expires_at > nowMs`
+  (`INBOX_LEASE_EXPIRED`). The bridge enricher (`enrichRecord`) forwards
+  `enrichment_lease_id` to both transitions and skips `failEnrichment` when
+  `completeEnrichment` fails with a lease-fencing or conflict error
+  (`INBOX_LEASE_MISMATCH`, `INBOX_LEASE_EXPIRED`, `INBOX_CAS_CONFLICT`,
+  `INBOX_INVALID_TRANSITION`).
 - `ackInboundMessages` / `ack_inbound_messages` / CLI `inbox ack` deduplicates
   ids in order and returns `{ok, acked, already_acked, received, in_flight,
   dead_letter, recalled, unknown, errors}` (plus `mode:'ack'` on CLI/MCP). Repeat calls

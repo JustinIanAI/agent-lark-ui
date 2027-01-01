@@ -17,6 +17,13 @@ import { mergeForwardSecrets } from './gating.mjs';
 
 export const DEFAULT_MEDIA_DOWNLOAD_CONCURRENCY = 4;
 
+const ENRICHMENT_FENCE_ERROR_CODES = new Set([
+  'INBOX_LEASE_MISMATCH',
+  'INBOX_LEASE_EXPIRED',
+  'INBOX_CAS_CONFLICT',
+  'INBOX_INVALID_TRANSITION',
+]);
+
 /**
  * Build inbound media and `merge_forward` enrichment helpers for both
  * direct-forward and durable-inbox paths.
@@ -163,11 +170,10 @@ export function createInboundEnricher({
       return null;
     }
     if (live.enrichment === 'done' || live.enrichment === 'failed') return live;
-    let claimed = false;
+    let claimedRecord = null;
     try {
-      inbox.claimEnrichment(live.message_id, { at: nowMs() });
-      claimed = true;
-      live = inbox.recordFor(live.message_id);
+      claimedRecord = inbox.claimEnrichment(live.message_id, { at: nowMs() });
+      live = claimedRecord;
       const rawMessage = {
         message_id: live.message_id,
         chat_id: live.chat_id,
@@ -201,17 +207,28 @@ export function createInboundEnricher({
       if (resolvedImages.notes.length > 0) {
         text = text ? `${text}\n${resolvedImages.notes.join('\n')}` : resolvedImages.notes.join('\n');
       }
-      return inbox.completeEnrichment(live.message_id, {
-        text,
-        attachments,
-        at: nowMs(),
-      });
+      try {
+        return inbox.completeEnrichment(live.message_id, {
+          text,
+          attachments,
+          at: nowMs(),
+          leaseId: claimedRecord.enrichment_lease_id,
+        });
+      } catch (completeError) {
+        const code =
+          completeError && typeof completeError === 'object' && 'code' in completeError ? completeError.code : null;
+        if (typeof code === 'string' && ENRICHMENT_FENCE_ERROR_CODES.has(code)) {
+          return null;
+        }
+        throw completeError;
+      }
     } catch (error) {
-      if (!claimed) return null;
+      if (!claimedRecord) return null;
       try {
         return inbox.failEnrichment(record.message_id, {
           error: sanitizeFailureReason(error),
           at: nowMs(),
+          leaseId: claimedRecord.enrichment_lease_id,
         });
       } catch {
         return null;

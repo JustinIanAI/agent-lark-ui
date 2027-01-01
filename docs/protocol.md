@@ -762,9 +762,12 @@ Requests may carry `subject_id` and `subject_revision` (for example
    unbound/missing request or a mismatched generation, e.g. crash between
    generation allocation and bind) are ignored for `Gmax`.
 4. If `Gmax > chosen`, the chosen record self-invalidates (a later generation
-   is bound). Otherwise invalidate every same-subject pending/processing record
-   bound to a generation strictly `< threshold` (`Gmax` or `chosen`; unbound
-   `null`/missing generation treated as `0`). Never invalidate a record bound
+   is bound), unless it holds a non-stale `processing` lease. Otherwise
+   invalidate every same-subject `pending` or stale `processing` record bound
+   to a generation strictly `< threshold` (`Gmax` or `chosen`; unbound
+   `null`/missing generation treated as `0`), skipping any record with a
+   non-stale `processing` lease (matching `invalidateSuperseded`) and omitting
+   skipped records from `superseded`. Never invalidate a record bound
    `>= Gmax`; superseded entries report
    `{ request_id, message_id, chat_id, request, record }`.
 5. **Active bound `Gmax` and crash-window orphan generation files at or above

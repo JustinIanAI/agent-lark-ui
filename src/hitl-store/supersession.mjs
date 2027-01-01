@@ -12,6 +12,7 @@ import {
   HitlStoreError,
   buildInitialRecord,
   cleanSingleLine,
+  isStaleProcessingRecord,
   normalizeRecord,
   prepareUnboundBindRecord,
 } from './policy.mjs';
@@ -113,6 +114,9 @@ export function createHitlSupersession(ctx, storage, generations, maintenance) {
         const recordSubject = record.subject_id ?? record.request?.subject_id;
         if (recordSubject !== subject) break;
         if (record.status !== 'pending' && record.status !== 'processing') break;
+        if (record.status === 'processing' && !isStaleProcessingRecord(record, atIso, ctx.processingLeaseMs)) {
+          break;
+        }
         const bound = Number.isInteger(record.subject_generation) ? record.subject_generation : null;
         if (bound === null && (allocatedByRequest.get(id) ?? allocatedByRequest.get(record.request_id) ?? 0) >= gmax) {
           break;
@@ -156,6 +160,9 @@ export function createHitlSupersession(ctx, storage, generations, maintenance) {
       const recordSubject = record.subject_id ?? record.request?.subject_id;
       if (recordSubject !== subject) continue;
       if (record.status !== 'pending' && record.status !== 'processing') continue;
+      if (record.status === 'processing' && !isStaleProcessingRecord(record, atIso, ctx.processingLeaseMs)) {
+        continue;
+      }
       const bound = Number.isInteger(record.subject_generation) ? record.subject_generation : null;
       if (bound === null) {
         const allocations = ctx.memoryAllocations.get(subject);
@@ -243,7 +250,12 @@ export function createHitlSupersession(ctx, storage, generations, maintenance) {
     let finalRec = bound;
     if (gmax > G) {
       const current = readMemoryState(requestId);
-      if (current.found && (current.record.status === 'pending' || current.record.status === 'processing')) {
+      if (
+        current.found &&
+        (current.record.status === 'pending' ||
+          (current.record.status === 'processing' &&
+            isStaleProcessingRecord(current.record, atIso, ctx.processingLeaseMs)))
+      ) {
         const next = structuredClone(current.record);
         next.status = 'invalidated';
         next.processing = null;
@@ -449,7 +461,9 @@ export function createHitlSupersession(ctx, storage, generations, maintenance) {
       if (
         selfState.found &&
         !selfState.compacted &&
-        (selfState.record.status === 'pending' || selfState.record.status === 'processing')
+        (selfState.record.status === 'pending' ||
+          (selfState.record.status === 'processing' &&
+            isStaleProcessingRecord(selfState.record, atIso, ctx.processingLeaseMs)))
       ) {
         const nextSelf = structuredClone(selfState.record);
         nextSelf.status = 'invalidated';

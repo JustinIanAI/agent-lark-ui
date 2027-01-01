@@ -17,6 +17,10 @@ import {
   isDecisionResolved,
   normalizeDecisionRequest,
 } from '../src/index.mjs';
+import { createHitlGenerations } from '../src/hitl-store/generations.mjs';
+import { createHitlMaintenance } from '../src/hitl-store/maintenance.mjs';
+import { createHitlStorage } from '../src/hitl-store/storage.mjs';
+import { createHitlSupersession } from '../src/hitl-store/supersession.mjs';
 
 const STORE_MODULE_URL = new URL('../src/hitl-store.mjs', import.meta.url).href;
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
@@ -2807,4 +2811,257 @@ test('messages/ sharded index: pre-upgrade store falls back safely until maintai
   legacyStore.migrate();
   assert.equal(fs.existsSync(path.join(storeDir(legacyFile), MESSAGE_INDEX_MARKER)), true);
   assert.equal(legacyStore.findRequestIdByMessageId('om_leg_1'), 'req_leg_1');
+});
+
+test('registerAndSupersede preserves non-stale processing leases and omits them from superseded (disk and memory)', (t) => {
+  const leaseMs = 60_000;
+  const t0 = new Date(NOW_MS).toISOString();
+  const tActive = new Date(NOW_MS + 10_000).toISOString();
+  const tCommit = new Date(NOW_MS + 15_000).toISOString();
+
+  for (const mode of ['disk', 'memory']) {
+    const filePath = mode === 'disk' ? path.join(tmpDir(t), 'requests.json') : null;
+    const store = new HitlRequestStore({
+      filePath,
+      processingLeaseMs: leaseMs,
+      now: () => new Date(t0),
+    });
+    const subject = `deploy:prod-${mode}`;
+    const v1 = store.registerAndSupersede(
+      normalized({ request_id: 'req_v1', subject_id: subject, subject_revision: 'v1' }),
+      { message_id: 'om_v1', chat_id: 'oc_1' },
+      { now: t0 },
+    );
+    assert.equal(v1.ok, true);
+    assert.equal(v1.record.subject_generation, 1);
+
+    const begun = store.beginProcessing(
+      'req_v1',
+      { operator_id: 'ou_owner', event_id: 'evt_v1', choice_id: 'approve', choice_label: 'Approve' },
+      t0,
+    );
+    assert.equal(begun.ok, true);
+    const leaseId = begun.record.processing?.lease_id;
+    assert.ok(leaseId);
+
+    const v2 = store.registerAndSupersede(
+      normalized({ request_id: 'req_v2', subject_id: subject, subject_revision: 'v2' }),
+      { message_id: 'om_v2', chat_id: 'oc_1' },
+      { now: tActive },
+    );
+    assert.equal(v2.ok, true);
+    assert.equal(v2.record.status, 'pending');
+    assert.equal(v2.record.subject_generation, 2);
+    assert.deepEqual(v2.superseded, [], `${mode}: active processing lease must be omitted from superseded`);
+
+    const v1After = store.get('req_v1');
+    assert.equal(v1After.status, 'processing', `${mode}: active processing lease must not be clobbered`);
+    assert.equal(v1After.processing?.lease_id, leaseId);
+
+    const committed = store.commitResolved(
+      'req_v1',
+      {
+        choice_id: 'approve',
+        choice_label: 'Approve',
+        operator_id: 'ou_owner',
+        resolved_at: tCommit,
+      },
+      { lease_id: leaseId, now: tCommit },
+    );
+    assert.equal(committed.ok, true, `${mode}: commitResolved must succeed with preserved lease_id`);
+    assert.equal(committed.record.status, 'resolved');
+    assert.equal(store.get('req_v1').status, 'resolved');
+    assert.equal(store.get('req_v2').status, 'pending');
+  }
+});
+
+test('registerAndSupersede invalidates stale processing leases once lease_expires_at has elapsed (disk and memory)', (t) => {
+  const leaseMs = 60_000;
+  const t0 = new Date(NOW_MS).toISOString();
+  const tStale = new Date(NOW_MS + leaseMs).toISOString();
+
+  for (const mode of ['disk', 'memory']) {
+    const filePath = mode === 'disk' ? path.join(tmpDir(t), 'requests.json') : null;
+    const store = new HitlRequestStore({
+      filePath,
+      processingLeaseMs: leaseMs,
+      now: () => new Date(t0),
+    });
+    const subject = `deploy:stale-${mode}`;
+    store.registerAndSupersede(
+      normalized({ request_id: 'req_stale_v1', subject_id: subject, subject_revision: 'v1' }),
+      { message_id: 'om_stale_v1', chat_id: 'oc_1' },
+      { now: t0 },
+    );
+    const begun = store.beginProcessing(
+      'req_stale_v1',
+      { operator_id: 'ou_owner', event_id: 'evt_stale_v1', choice_id: 'approve' },
+      t0,
+    );
+    assert.equal(begun.ok, true);
+
+    const v2 = store.registerAndSupersede(
+      normalized({ request_id: 'req_stale_v2', subject_id: subject, subject_revision: 'v2' }),
+      { message_id: 'om_stale_v2', chat_id: 'oc_1' },
+      { now: tStale },
+    );
+    assert.equal(v2.ok, true);
+    assert.deepEqual(
+      v2.superseded.map((entry) => entry.request_id),
+      ['req_stale_v1'],
+      `${mode}: stale processing lease must be returned in superseded`,
+    );
+    assert.equal(v2.superseded[0].record.status, 'invalidated');
+    assert.equal(v2.superseded[0].record.processing, null);
+    assert.equal(v2.superseded[0].record.superseded_by, 'req_stale_v2');
+
+    const v1After = store.get('req_stale_v1');
+    assert.equal(v1After.status, 'invalidated');
+    assert.equal(v1After.processing, null);
+    assert.equal(v1After.superseded_by, 'req_stale_v2');
+  }
+});
+
+test('registerAndSupersede self-invalidation (Gmax > chosen) fences non-stale processing leases and invalidates stale ones (disk and memory)', (t) => {
+  const leaseMs = 60_000;
+  const t0 = new Date(NOW_MS).toISOString();
+  const tActive = new Date(NOW_MS + 10_000).toISOString();
+  const tStale = new Date(NOW_MS + leaseMs).toISOString();
+
+  // Disk self-invalidation: active lease preserved vs stale lease invalidated.
+  for (const scenario of [
+    { name: 'active', callNow: tActive, expectStatus: 'processing' },
+    { name: 'stale', callNow: tStale, expectStatus: 'invalidated' },
+  ]) {
+    const file = path.join(tmpDir(t), `self-${scenario.name}.json`);
+    const subject = `deploy:self-disk-${scenario.name}`;
+    const processing = {
+      lease_id: `lease-disk-${scenario.name}`,
+      operator_id: 'ou_owner',
+      event_id: `evt-${scenario.name}`,
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      input_text: '',
+      started_at: t0,
+      lease_expires_at: tStale,
+    };
+    writeRawRevision(
+      file,
+      'req_older',
+      1,
+      rawSubjectRecord('req_older', 'processing', subject, 'rev1', null, { processing }),
+    );
+    const ctx = {
+      filePath: file,
+      storeDirPath: storeDir(file),
+      now: () => new Date(scenario.callNow),
+      processingLeaseMs: leaseMs,
+      scrubber: null,
+      memory: new Map(),
+      memoryByMessageId: new Map(),
+      memoryGeneration: new Map(),
+      memoryAllocations: new Map(),
+      knownCompactedHashes: new Set(),
+      maxKnownCompactedHashes: 10_000,
+      legacyAbsent: true,
+    };
+    const storage = createHitlStorage(ctx);
+    const baseGenerations = createHitlGenerations(ctx, storage);
+    storage.setAfterWrite(baseGenerations.afterWrite);
+    const generations = {
+      ...baseGenerations,
+      allocateSubjectGeneration(subj, reqId, rev, atIso) {
+        const g = baseGenerations.allocateSubjectGeneration(subj, reqId, rev, atIso);
+        // Simulate a faster concurrent binder completing a higher generation G+1 before req_older checks Gmax.
+        writeRawSubjectGeneration(file, subj, g + 1, 'req_newer', 'rev2');
+        writeRawRevision(file, 'req_newer', 1, rawSubjectRecord('req_newer', 'pending', subj, 'rev2', g + 1));
+        return g;
+      },
+    };
+    const maintenance = createHitlMaintenance(ctx, storage, generations);
+    const supersession = createHitlSupersession(ctx, storage, generations, maintenance);
+
+    const res = supersession.registerAndSupersede(
+      normalized({ request_id: 'req_older', subject_id: subject, subject_revision: 'rev1' }),
+      { message_id: 'om_older', chat_id: 'oc_1' },
+      { now: scenario.callNow },
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.record.subject_generation, 1);
+    assert.deepEqual(res.superseded, []);
+    assert.equal(res.record.status, scenario.expectStatus, `disk self-invalidation (${scenario.name})`);
+    const stored = storage.get('req_older');
+    assert.equal(stored.status, scenario.expectStatus);
+    if (scenario.expectStatus === 'processing') {
+      assert.equal(stored.processing?.lease_id, processing.lease_id);
+    } else {
+      assert.equal(stored.processing, null);
+      assert.equal(stored.superseded_by, 'req_newer');
+    }
+  }
+
+  // Memory self-invalidation: active lease preserved vs stale lease invalidated.
+  for (const scenario of [
+    { name: 'active', callNow: tActive, expectStatus: 'processing' },
+    { name: 'stale', callNow: tStale, expectStatus: 'invalidated' },
+  ]) {
+    const subject = `deploy:self-mem-${scenario.name}`;
+    const processing = {
+      lease_id: `lease-mem-${scenario.name}`,
+      operator_id: 'ou_owner',
+      event_id: `evt-mem-${scenario.name}`,
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      input_text: '',
+      started_at: t0,
+      lease_expires_at: tStale,
+    };
+    const ctx = {
+      filePath: null,
+      storeDirPath: null,
+      now: () => new Date(scenario.callNow),
+      processingLeaseMs: leaseMs,
+      scrubber: null,
+      memory: new Map(),
+      memoryByMessageId: new Map(),
+      memoryGeneration: new Map(),
+      memoryAllocations: new Map(),
+      knownCompactedHashes: new Set(),
+      maxKnownCompactedHashes: 10_000,
+      legacyAbsent: true,
+    };
+    const storage = createHitlStorage(ctx);
+    const generations = createHitlGenerations(ctx, storage);
+    storage.setAfterWrite(generations.afterWrite);
+    const maintenance = createHitlMaintenance(ctx, storage, generations);
+    const supersession = createHitlSupersession(ctx, storage, generations, maintenance);
+
+    // Seed a higher bound generation (Gmax = 5) alongside an unbound processing req_older (will bind G = 1).
+    ctx.memory.set('req_newer', {
+      revision: 1,
+      record: rawSubjectRecord('req_newer', 'pending', subject, 'rev2', 5),
+    });
+    ctx.memory.set('req_older', {
+      revision: 1,
+      record: rawSubjectRecord('req_older', 'processing', subject, 'rev1', null, { processing }),
+    });
+
+    const res = supersession.registerAndSupersede(
+      normalized({ request_id: 'req_older', subject_id: subject, subject_revision: 'rev1' }),
+      { message_id: 'om_older', chat_id: 'oc_1' },
+      { now: scenario.callNow },
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.record.subject_generation, 1);
+    assert.deepEqual(res.superseded, []);
+    assert.equal(res.record.status, scenario.expectStatus, `memory self-invalidation (${scenario.name})`);
+    const stored = storage.get('req_older');
+    assert.equal(stored.status, scenario.expectStatus);
+    if (scenario.expectStatus === 'processing') {
+      assert.equal(stored.processing?.lease_id, processing.lease_id);
+    } else {
+      assert.equal(stored.processing, null);
+      assert.equal(stored.superseded_by, 'req_newer');
+    }
+  }
 });

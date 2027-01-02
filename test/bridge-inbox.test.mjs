@@ -11,6 +11,7 @@ import {
   runInboundSweep,
   startBridge,
 } from '../src/bridge.mjs';
+import { DedupeCache } from '../src/dedupe.mjs';
 import { createInboundInbox } from '../src/inbound-inbox.mjs';
 import { createLogger } from '../src/logger.mjs';
 
@@ -2544,4 +2545,181 @@ test('regression: dispatchChat() reuses snapshot across groupIndex >= 1 without 
   assert.equal(inbox.recordFor('om_multi_1').state, 'dispatched');
   assert.equal(inbox.recordFor('om_multi_2').state, 'dispatched');
   assert.equal(inbox.recordFor('om_multi_3').state, 'dispatched');
+});
+
+test('regression: transient INBOX_IO_ERROR and INBOX_CAS_CONFLICT on inbox.enqueue leave DedupeCache clean for WS retry', async (t) => {
+  const inbox = makeInbox(t);
+  const dedupe = new DedupeCache({ now: () => 1_700_000_000_000 });
+  const { logger } = captureLogger();
+
+  let enqueueCalls = 0;
+  const origEnqueue = inbox.enqueue.bind(inbox);
+  const flakyInbox = {
+    ...inbox,
+    enqueue(input) {
+      enqueueCalls += 1;
+      if (enqueueCalls === 1) {
+        const err = new Error('transient disk error');
+        /** @type {any} */ (err).code = 'INBOX_IO_ERROR';
+        throw err;
+      }
+      if (enqueueCalls === 2) {
+        const err = new Error('transient cas conflict');
+        /** @type {any} */ (err).code = 'INBOX_CAS_CONFLICT';
+        /** @type {any} */ (err).conflict = true;
+        throw err;
+      }
+      return origEnqueue(input);
+    },
+  };
+
+  const handler = createIncomingHandler({
+    config: makeConfig(),
+    logger,
+    dedupe,
+    inbox: flakyInbox,
+    fetchImpl: async () => ({ ok: true, status: 202, text: async () => '' }),
+    sleep: async () => {},
+  });
+
+  const makeWsEvent = (eventId) => ({
+    event_id: eventId,
+    sender: { sender_type: 'user', sender_id: { open_id: 'ou_user' } },
+    message: {
+      message_id: 'om_retry_1',
+      chat_id: 'oc_1',
+      chat_type: 'p2p',
+      message_type: 'text',
+      content: JSON.stringify({ text: 'hello durable retry' }),
+    },
+  });
+
+  await assert.rejects(() => handler(makeWsEvent('evt_io_1')), { code: 'INBOX_IO_ERROR' });
+  assert.equal(dedupe.size, 0, 'failed INBOX_IO_ERROR must not poison DedupeCache');
+  assert.equal(inbox.snapshot().length, 0);
+
+  await assert.rejects(() => handler(makeWsEvent('evt_cas_2')), { code: 'INBOX_CAS_CONFLICT' });
+  assert.equal(dedupe.size, 0, 'failed INBOX_CAS_CONFLICT must not poison DedupeCache');
+  assert.equal(inbox.snapshot().length, 0);
+
+  const persisted = await handler(makeWsEvent('evt_ok_3'));
+  assert.equal(persisted.status, 'persisted');
+  assert.equal(persisted.record.message_id, 'om_retry_1');
+  assert.equal(inbox.recordFor('om_retry_1').state, 'received');
+  assert.equal(dedupe.has('event:evt_ok_3'), true);
+  assert.equal(dedupe.has('message:om_retry_1'), true);
+  assert.equal(enqueueCalls, 3);
+
+  // Subsequent duplicate deliveries hit DedupeCache without touching inbox.enqueue.
+  const dupNewEvent = await handler(makeWsEvent('evt_dup_4'));
+  assert.equal(dupNewEvent.status, 'duplicate');
+  const dupSameEvent = await handler(makeWsEvent('evt_ok_3'));
+  assert.equal(dupSameEvent.status, 'duplicate');
+  assert.equal(enqueueCalls, 3);
+});
+
+test('regression: runInboundSweep recovers missed message after failed live enqueue and does not advance sweepCursor on sweep error', async (t) => {
+  const inbox = makeInbox(t);
+  const dedupe = new DedupeCache({ now: () => 1_700_000_000_000 });
+  const { logger } = captureLogger();
+
+  let enqueueCalls = 0;
+  const origEnqueue = inbox.enqueue.bind(inbox);
+  const flakyInbox = {
+    ...inbox,
+    enqueue(input) {
+      enqueueCalls += 1;
+      if (enqueueCalls <= 2) {
+        const err = new Error(`simulated io failure #${enqueueCalls}`);
+        /** @type {any} */ (err).code = 'INBOX_IO_ERROR';
+        throw err;
+      }
+      return origEnqueue(input);
+    },
+  };
+
+  const handler = createIncomingHandler({
+    config: makeConfig(),
+    logger,
+    dedupe,
+    inbox: flakyInbox,
+    fetchImpl: async () => ({ ok: true, status: 202, text: async () => '' }),
+    sleep: async () => {},
+  });
+
+  // 1. Live WebSocket delivery fails on inbox.enqueue.
+  await assert.rejects(
+    () =>
+      handler({
+        event_id: 'evt_live_fail',
+        sender: { sender_type: 'user', sender_id: { open_id: 'ou_user' } },
+        message: {
+          message_id: 'om_sweep_recover',
+          chat_id: 'oc_1',
+          chat_type: 'group',
+          message_type: 'text',
+          content: JSON.stringify({ text: 'recover me' }),
+          mentions: [{ key: '@_bot', id: 'ou_bot', id_type: 'open_id', name: 'bot' }],
+        },
+      }),
+    { code: 'INBOX_IO_ERROR' },
+  );
+  assert.equal(dedupe.size, 0);
+  assert.equal(inbox.snapshot().length, 0);
+
+  const client = {
+    im: {
+      message: {
+        list: async () => ({
+          data: {
+            has_more: false,
+            items: [listItem({ message_id: 'om_sweep_recover', create_time: 1_700_000_000_500 })],
+          },
+        }),
+      },
+    },
+  };
+
+  // 2. First sweep also hits INBOX_IO_ERROR: cursor must NOT advance and DedupeCache must remain clean.
+  await runInboundSweep({
+    inbox: flakyInbox,
+    config: makeConfig(),
+    client,
+    logger,
+    handler,
+    nowMs: () => 1_700_000_100_000,
+  });
+  assert.equal(inbox.snapshot().length, 0);
+  assert.equal(inbox.sweepCursor('oc_1'), 0, 'sweepCursor must not advance when inbox.enqueue throws');
+  assert.equal(dedupe.size, 0);
+
+  // 3. Second sweep succeeds: message is persisted and cursor advances.
+  await runInboundSweep({
+    inbox: flakyInbox,
+    config: makeConfig(),
+    client,
+    logger,
+    handler,
+    nowMs: () => 1_700_000_200_000,
+  });
+  assert.equal(inbox.recordFor('om_sweep_recover').state, 'received');
+  assert.equal(inbox.sweepCursor('oc_1'), 1_700_000_000_500);
+  assert.equal(dedupe.has('message:om_sweep_recover'), true);
+  assert.equal(enqueueCalls, 3);
+
+  // 4. Late duplicate WS delivery returns duplicate via DedupeCache.
+  const lateDup = await handler({
+    event_id: 'evt_late_dup',
+    sender: { sender_type: 'user', sender_id: { open_id: 'ou_user' } },
+    message: {
+      message_id: 'om_sweep_recover',
+      chat_id: 'oc_1',
+      chat_type: 'group',
+      message_type: 'text',
+      content: JSON.stringify({ text: 'recover me' }),
+      mentions: [{ key: '@_bot', id: 'ou_bot', id_type: 'open_id', name: 'bot' }],
+    },
+  });
+  assert.equal(lateDup.status, 'duplicate');
+  assert.equal(enqueueCalls, 3);
 });

@@ -57,6 +57,27 @@ export class DedupeCache {
   }
 
   /**
+   * Read-only check for whether any non-empty key is currently remembered.
+   * Prunes expired entries without inserting or refreshing keys.
+   *
+   * @param {Array<string|undefined|null>} keys
+   * @returns {boolean}
+   */
+  hasAny(keys) {
+    const now = this.#now();
+    this.#prune(now);
+    if (!Array.isArray(keys)) return false;
+
+    for (const key of keys) {
+      if (typeof key !== 'string' || key.length === 0) continue;
+      const expiresAt = this.#entries.get(key);
+      if (expiresAt !== undefined && expiresAt > now) return true;
+      if (expiresAt !== undefined) this.#entries.delete(key);
+    }
+    return false;
+  }
+
+  /**
    * Remember a key. Returns false when it was already present.
    */
   add(key) {

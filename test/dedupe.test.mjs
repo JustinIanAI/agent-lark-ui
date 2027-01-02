@@ -81,3 +81,26 @@ test('remove and deleteMany release recorded keys without touching others', () =
   // Unrelated keys remain deduplicated.
   assert.equal(dedupe.checkAndAddMany(['event:evt_2', 'message:om_2']), false);
 });
+
+test('hasAny checks active keys read-only, ignores empty inputs, and prunes expired entries', () => {
+  let now = 1_000;
+  const dedupe = new DedupeCache({ ttlMs: 500, now: () => now });
+
+  assert.equal(dedupe.hasAny([]), false);
+  assert.equal(dedupe.hasAny([undefined, null, '']), false);
+  assert.equal(dedupe.hasAny(/** @type {any} */ (null)), false);
+  assert.equal(dedupe.hasAny(['event:evt_1', 'message:om_1']), false);
+  assert.equal(dedupe.size, 0);
+
+  assert.equal(dedupe.checkAndAddMany(['event:evt_1', 'message:om_1']), true);
+  now = 1_499;
+  assert.equal(dedupe.hasAny(['event:evt_2', 'message:om_1']), true);
+  // Read-only check must not insert unseen sibling keys or extend TTL.
+  assert.equal(dedupe.has('event:evt_2'), false);
+  assert.equal(dedupe.hasAny(['event:evt_1']), true);
+  assert.equal(dedupe.hasAny(['event:evt_2', 'message:om_2']), false);
+
+  now = 1_500; // expiresAt <= now
+  assert.equal(dedupe.hasAny(['event:evt_1', 'message:om_1']), false);
+  assert.equal(dedupe.size, 0);
+});

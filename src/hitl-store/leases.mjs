@@ -1,6 +1,6 @@
 /**
  * Decision processing leases and terminal transitions (`resolve`,
- * `beginProcessing`, `commitResolved`, `rollbackPending`,
+ * `beginProcessing`, `commitResolved`, `reconcileDelivered`, `rollbackPending`,
  * `reclaimStaleProcessing`, `invalidate`, `cancel`, `invalidateSuperseded`,
  * `markExpired`) for `src/hitl-store/`.
  */
@@ -369,6 +369,47 @@ export function createHitlLeases(ctx, storage, generations, maintenance) {
   }
 
   /**
+   * Atomically reconcile a decision whose upstream webhook was already
+   * delivered (HTTP 2xx) before `expires_at`. Transitions `pending` or stale
+   * `processing` records directly to `resolved` without evaluating
+   * `isExpiredRecord` against the live clock.
+   *
+   * @param {string} requestId
+   * @param {any} resolution
+   * @param {Record<string, any>} [options]
+   */
+  function reconcileDelivered(requestId, resolution, options = {}) {
+    const optionNow = options && typeof options === 'object' ? options.now : undefined;
+    return runWrite(optionNow, (opNow) =>
+      mutateRequest(requestId, opNow, (state) => {
+        if (!state.found) {
+          return { result: { ok: false, reason: 'not_found', record: null } };
+        }
+        const terminal = terminalGuard('reconcileDelivered', state.record);
+        if (terminal) return { result: terminal };
+        if (
+          state.record.status === 'processing' &&
+          !isStaleProcessingRecord(state.record, opNow, ctx.processingLeaseMs)
+        ) {
+          return {
+            result: {
+              ok: false,
+              reason: 'already_processing',
+              record: normalizeRecord(state.record),
+            },
+          };
+        }
+        const next = structuredClone(state.record);
+        next.status = 'resolved';
+        next.resolution = resolution ?? null;
+        next.processing = null;
+        next.updated_at = nowIso(optionNow ?? opNow);
+        return { nextRecord: next };
+      }),
+    );
+  }
+
+  /**
    * @param {string} requestId
    * @param {Record<string, any> | string} [options]
    * @param {Record<string, any> | string} [extra]
@@ -467,6 +508,7 @@ export function createHitlLeases(ctx, storage, generations, maintenance) {
     invalidateSuperseded,
     beginProcessing,
     commitResolved,
+    reconcileDelivered,
     rollbackPending,
     markExpired,
   };

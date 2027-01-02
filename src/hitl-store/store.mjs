@@ -237,6 +237,15 @@ export class HitlRequestStore {
 
   /**
    * @param {string} requestId
+   * @param {any} resolution
+   * @param {Record<string, any>} [options]
+   */
+  reconcileDelivered(requestId, resolution, options = {}) {
+    return this.#leases.reconcileDelivered(requestId, resolution, options);
+  }
+
+  /**
+   * @param {string} requestId
    * @param {Record<string, any> | string} [options]
    * @param {Record<string, any> | string} [extra]
    */

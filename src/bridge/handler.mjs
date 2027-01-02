@@ -105,25 +105,33 @@ export function createIncomingHandler({
     );
   }
 
+  function isDuplicateReadOnly(keys) {
+    if (typeof dedupe?.hasAny === 'function') {
+      return dedupe.hasAny(keys);
+    }
+    if (typeof dedupe?.has === 'function') {
+      return keys.some((key) => dedupe.has(key));
+    }
+    return false;
+  }
+
   async function handleFeishuEvent(data) {
     const gate = evaluateInboundGate({ data, config, logger, inboundDisabled });
     if (!gate.ok) return gate.result;
 
     const { message, senderOpenId } = gate;
     const dedupeKeys = dedupeKeysForEvent(data);
-    if (!dedupe.checkAndAddMany(dedupeKeys)) {
-      logger.info('Duplicate Feishu delivery ignored', {
-        event_id: data?.event_id,
-        message_id: message.message_id,
-      });
-      return { status: 'duplicate' };
-    }
-
-    const extracted = extractMessageText(message);
-    let text = extracted.text;
-    const attachments = [];
 
     if (inbox) {
+      if (isDuplicateReadOnly(dedupeKeys)) {
+        logger.info('Duplicate Feishu delivery ignored', {
+          event_id: data?.event_id,
+          message_id: message.message_id,
+        });
+        return { status: 'duplicate' };
+      }
+
+      const extracted = extractMessageText(message);
       const record = inbox.enqueue({
         message_id: message.message_id,
         chat_id: message.chat_id ?? '',
@@ -137,10 +145,25 @@ export function createIncomingHandler({
         mentions: Array.isArray(message.mentions) ? message.mentions : [],
         context_hint: deriveContextHint({ message, store: hitlStore }),
       });
+      if (typeof dedupe?.checkAndAddMany === 'function') {
+        dedupe.checkAndAddMany(dedupeKeys);
+      }
       scheduleAckReaction(message.message_id, { defer: true });
       dispatcher.schedule(record);
       return { status: 'persisted', record };
     }
+
+    if (!dedupe.checkAndAddMany(dedupeKeys)) {
+      logger.info('Duplicate Feishu delivery ignored', {
+        event_id: data?.event_id,
+        message_id: message.message_id,
+      });
+      return { status: 'duplicate' };
+    }
+
+    const extracted = extractMessageText(message);
+    let text = extracted.text;
+    const attachments = [];
 
     if (!extracted.supported) {
       logger.warn('Forwarding unsupported Feishu message type as a placeholder', {

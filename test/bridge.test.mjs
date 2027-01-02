@@ -2572,3 +2572,53 @@ test('startBridge schedules periodic hitlStore.maintain() outside callbacks and 
 
   bridge.stopBackgroundTimers();
 });
+
+test('incoming handler with inbox falls back to dedupe.has for custom stubs without hasAny and commits after enqueue', async () => {
+  const { logger } = captureLogger();
+  const seen = new Set();
+  const dedupeStub = {
+    has: (key) => seen.has(key),
+    checkAndAddMany: (keys) => {
+      if (keys.some((key) => seen.has(key))) return false;
+      for (const key of keys) seen.add(key);
+      return true;
+    },
+  };
+
+  let enqueueCalls = 0;
+  const inboxStub = {
+    enqueue(input) {
+      enqueueCalls += 1;
+      if (enqueueCalls === 1) {
+        const err = new Error('disk full');
+        /** @type {any} */ (err).code = 'INBOX_IO_ERROR';
+        throw err;
+      }
+      return { ...input, state: 'received', enrichment: 'not_needed' };
+    },
+    claimBatch: () => null,
+    snapshot: () => [],
+  };
+
+  const handler = createIncomingHandler({
+    config: makeConfig(),
+    logger,
+    dedupe: dedupeStub,
+    inbox: inboxStub,
+    fetchImpl: async () => ({ ok: true, status: 202, text: async () => '' }),
+    sleep: async () => {},
+  });
+
+  await assert.rejects(() => handler(makeEvent({ event_id: 'evt_stub_1' })), { code: 'INBOX_IO_ERROR' });
+  assert.equal(seen.size, 0, 'failed enqueue must not commit keys to custom dedupe stub');
+
+  const persisted = await handler(makeEvent({ event_id: 'evt_stub_2' }));
+  assert.equal(persisted.status, 'persisted');
+  assert.equal(seen.has('event:evt_stub_2'), true);
+  assert.equal(seen.has('message:om_1'), true);
+  assert.equal(enqueueCalls, 2);
+
+  const duplicate = await handler(makeEvent({ event_id: 'evt_stub_3' }));
+  assert.equal(duplicate.status, 'duplicate');
+  assert.equal(enqueueCalls, 2);
+});

@@ -628,3 +628,152 @@ test('stale processing lease clears processing when transitioning to expired or 
   assert.equal(resolved.record.status, 'resolved');
   assert.equal(resolved.record.processing, null);
 });
+
+test('reconcileDelivered transitions pending and stale processing records past expires_at directly to resolved', (t) => {
+  const dir = tmpDir(t);
+  let clock = '2026-12-15T10:00:00.000Z';
+  const store = new HitlRequestStore({
+    filePath: path.join(dir, 'reconcile-delivered.json'),
+    now: () => new Date(clock),
+    processingLeaseMs: 10_000,
+  });
+
+  // 1. Pending record past expires_at transitions directly to resolved.
+  store.register(request({ request_id: 'req_reconcile_pending', expires_at: '2026-12-15T10:01:00.000Z' }), {
+    message_id: 'om_rec_1',
+    chat_id: 'oc_1',
+  });
+  clock = '2026-12-15T10:01:02.000Z';
+  assert.equal(store.isExpired(store.get('req_reconcile_pending'), clock), true);
+
+  const resolution = {
+    choice_id: 'approve',
+    choice_label: 'Approve',
+    input_text: '',
+    operator_id: 'ou_owner',
+    resolved_at: '2026-12-15T10:00:55.000Z',
+    event_id: 'evt_rec_1',
+  };
+  const pendingRes = store.reconcileDelivered('req_reconcile_pending', resolution);
+  assert.equal(pendingRes.ok, true);
+  assert.equal(pendingRes.record.status, 'resolved');
+  assert.deepEqual(pendingRes.record.resolution, resolution);
+  assert.equal(pendingRes.record.processing, null);
+  assert.equal(pendingRes.record.updated_at, clock);
+  assert.equal(store.get('req_reconcile_pending').status, 'resolved');
+
+  // 2. Stale processing record past expires_at transitions directly to resolved and clears processing.
+  clock = '2026-12-15T10:00:00.000Z';
+  store.register(request({ request_id: 'req_reconcile_stale', expires_at: '2026-12-15T10:01:00.000Z' }), {
+    message_id: 'om_rec_2',
+    chat_id: 'oc_1',
+  });
+  const begun = store.beginProcessing(
+    'req_reconcile_stale',
+    { operator_id: 'ou_owner', event_id: 'evt_rec_2', choice_id: 'approve', started_at: '2026-12-15T10:00:55.000Z' },
+    '2026-12-15T10:00:55.000Z',
+  );
+  assert.equal(begun.ok, true);
+
+  // Advance past both expires_at (10:01:00Z) and lease_expires_at (10:01:05Z).
+  clock = '2026-12-15T10:01:10.000Z';
+  const staleRes = store.reconcileDelivered('req_reconcile_stale', resolution, { now: clock });
+  assert.equal(staleRes.ok, true);
+  assert.equal(staleRes.record.status, 'resolved');
+  assert.deepEqual(staleRes.record.resolution, resolution);
+  assert.equal(staleRes.record.processing, null);
+  assert.equal(staleRes.record.updated_at, clock);
+  assert.equal(store.get('req_reconcile_stale').status, 'resolved');
+});
+
+test('reconcileDelivered defers on active processing lease and returns terminal reasons on terminal records', (t) => {
+  const dir = tmpDir(t);
+  let clock = '2026-12-15T10:00:00.000Z';
+  const store = new HitlRequestStore({
+    filePath: path.join(dir, 'reconcile-guards.json'),
+    now: () => new Date(clock),
+    processingLeaseMs: 60_000,
+  });
+
+  // Unknown request -> not_found
+  const missing = store.reconcileDelivered('req_unknown', { choice_id: 'approve' });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.reason, 'not_found');
+  assert.equal(missing.record, null);
+
+  // Active non-stale processing lease (even past expires_at) -> already_processing without mutating
+  store.register(request({ request_id: 'req_active_proc', expires_at: '2026-12-15T10:01:00.000Z' }), {
+    message_id: 'om_active',
+    chat_id: 'oc_1',
+  });
+  const begun = store.beginProcessing(
+    'req_active_proc',
+    { operator_id: 'ou_owner', event_id: 'evt_act', choice_id: 'approve', started_at: '2026-12-15T10:00:50.000Z' },
+    '2026-12-15T10:00:50.000Z',
+  );
+  assert.equal(begun.ok, true);
+  clock = '2026-12-15T10:01:05.000Z'; // past expires_at, inside 60s lease
+  const activeRes = store.reconcileDelivered('req_active_proc', { choice_id: 'approve' });
+  assert.equal(activeRes.ok, false);
+  assert.equal(activeRes.reason, 'already_processing');
+  assert.equal(activeRes.record.status, 'processing');
+  assert.equal(activeRes.record.processing.lease_id, begun.record.processing.lease_id);
+  assert.equal(store.get('req_active_proc').status, 'processing');
+
+  // Terminal states return standard terminalGuard reasons without mutating.
+  const terminalCases = [
+    {
+      id: 'req_term_resolved',
+      setup: () => store.resolve('req_term_resolved', { choice_id: 'approve' }, '2026-12-15T10:00:10.000Z'),
+      expectedReason: 'already_resolved',
+      expectedStatus: 'resolved',
+    },
+    {
+      id: 'req_term_applied',
+      setup: () => {
+        store.resolve('req_term_applied', { choice_id: 'approve' }, '2026-12-15T10:00:10.000Z');
+        store.markApplied('req_term_applied', { summary: 'done' }, { now: '2026-12-15T10:00:11.000Z' });
+      },
+      expectedReason: 'already_applied',
+      expectedStatus: 'applied',
+    },
+    {
+      id: 'req_term_failed',
+      setup: () => {
+        store.resolve('req_term_failed', { choice_id: 'approve' }, '2026-12-15T10:00:10.000Z');
+        store.markFailed('req_term_failed', { summary: 'boom' }, { now: '2026-12-15T10:00:11.000Z' });
+      },
+      expectedReason: 'already_failed',
+      expectedStatus: 'failed',
+    },
+    {
+      id: 'req_term_expired',
+      setup: () => store.markExpired('req_term_expired', 'timeout', '2026-12-15T10:00:10.000Z'),
+      expectedReason: 'expired',
+      expectedStatus: 'expired',
+    },
+    {
+      id: 'req_term_invalidated',
+      setup: () => store.invalidate('req_term_invalidated', { reason: 'superseded', now: '2026-12-15T10:00:10.000Z' }),
+      expectedReason: 'invalidated',
+      expectedStatus: 'invalidated',
+    },
+    {
+      id: 'req_term_cancelled',
+      setup: () => store.cancel('req_term_cancelled', { reason: 'user cancelled', now: '2026-12-15T10:00:10.000Z' }),
+      expectedReason: 'cancelled',
+      expectedStatus: 'cancelled',
+    },
+  ];
+
+  for (const tc of terminalCases) {
+    clock = '2026-12-15T10:00:00.000Z';
+    store.register(request({ request_id: tc.id }), { message_id: `om_${tc.id}`, chat_id: 'oc_1' });
+    tc.setup();
+    const res = store.reconcileDelivered(tc.id, { choice_id: 'reject' }, { now: '2026-12-15T10:02:00.000Z' });
+    assert.equal(res.ok, false, tc.id);
+    assert.equal(res.reason, tc.expectedReason, tc.id);
+    assert.equal(res.record.status, tc.expectedStatus, tc.id);
+    assert.equal(store.get(tc.id).status, tc.expectedStatus, tc.id);
+  }
+});

@@ -26,7 +26,7 @@ function shouldUseAsyncMethod(store, syncName, asyncName) {
 }
 
 // Reasons from HitlRequestStore lease/commit calls that represent a durable
-// terminal decision (safe to skip outbox delivery/reconciliation) versus
+// terminal decision (safe to skip pre-delivery outbox webhook replay) versus
 // transient contention that must be retried.
 const TERMINAL_HITL_REASONS = new Set([
   'already_resolved',
@@ -42,6 +42,20 @@ const TERMINAL_HITL_REASONS = new Set([
   'failed',
   'not_found',
 ]);
+// Post-2xx terminal reasons that represent an already-resolved decision
+// (safe idempotent skip after upstream webhook HTTP 2xx).
+const POST_2XX_IDEMPOTENT_REASONS = new Set([
+  'already_resolved',
+  'already_applied',
+  'already_failed',
+  'resolved',
+  'applied',
+  'failed',
+  'compacted',
+]);
+// Post-2xx terminal reasons that conflict with an already-delivered upstream
+// HTTP 2xx approval and must fail loudly rather than silently skipping.
+const POST_2XX_CONFLICT_TERMINAL_REASONS = new Set(['expired', 'already_expired', 'invalidated', 'cancelled']);
 const TRANSIENT_HITL_CONFLICT_REASONS = new Set(['conflict', 'revision_conflict']);
 
 // Monotonic state rank for card_patch replay checks. Higher ranks must never
@@ -312,6 +326,56 @@ export function createOutboxDeliverer({
     }
   }
 
+  async function lockResolvedCard(resolvedRecord, requestId, resolution) {
+    if (!resolvedRecord?.message_id || !resolvedRecord?.request) return;
+    const expectedRevision = readExpectedRevision(hitlStore, requestId);
+    let lockedCard = null;
+    try {
+      lockedCard = renderResolvedDecisionCard(resolvedRecord.request, resolution, cardRenderOptions);
+      if (typeof patchCard === 'function') {
+        await patchCard({ messageId: resolvedRecord.message_id, card: lockedCard });
+      } else {
+        const resolved = await resolveFeishuClient();
+        if (!resolved.ok) {
+          throw new Error(resolved.error);
+        }
+        const response = await resolved.client.im.message.patch({
+          path: { message_id: resolvedRecord.message_id },
+          data: { content: JSON.stringify(lockedCard) },
+        });
+        if (response && typeof response.code === 'number' && response.code !== 0) {
+          throw new Error(`message patch API returned code ${response.code}`);
+        }
+      }
+    } catch (patchError) {
+      logger?.warn?.('Outbox webhook reconciled store, but failed to lock card', {
+        request_id: requestId,
+        error: sanitizeError(patchError, { secrets: delivererSecrets }),
+      });
+      if (lockedCard && outboxStore && typeof outboxStore.enqueueUnique === 'function') {
+        try {
+          outboxStore.enqueueUnique('card_patch', {
+            request_id: requestId,
+            message_id: resolvedRecord.message_id,
+            target_state: 'resolved',
+            card_revision: resolution.event_id ?? resolution.resolved_at,
+            payload: {
+              messageId: resolvedRecord.message_id,
+              card: lockedCard,
+              ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
+            },
+          });
+        } catch (enqueueError) {
+          logger?.warn?.('Outbox webhook reconciled store, but failed to enqueue card_patch retry', {
+            request_id: requestId,
+            message_id: resolvedRecord.message_id,
+            error: sanitizeError(enqueueError, { secrets: delivererSecrets }),
+          });
+        }
+      }
+    }
+  }
+
   /**
    * @param {any} entry
    * @param {{ signal?: AbortSignal }} [options]
@@ -342,6 +406,262 @@ export function createOutboxDeliverer({
               event_id: payload.event_id ?? null,
             }
           : null;
+
+      // Post-2xx reconciliation path: the upstream webhook already succeeded
+      // before expires_at. Bypass beginProcessing (which would expire pending
+      // records against the live clock) and reconcile atomically.
+      if (existingWebhookDeliveredAt) {
+        const webhookDeliveredAt = existingWebhookDeliveredAt;
+        logger?.info?.(
+          'Skipping duplicate webhook POST for already-delivered outbox entry; reconciling HITL store directly',
+          {
+            request_id: requestId,
+            webhook_delivered_at: webhookDeliveredAt,
+          },
+        );
+        if (!hitlStore || !requestId || !resolution) {
+          return { ok: true };
+        }
+        if (typeof hitlStore.reconcileDelivered === 'function') {
+          let reconciled;
+          try {
+            reconciled = hitlStore.reconcileDelivered(requestId, resolution);
+          } catch (reconcileError) {
+            const safeErr = sanitizeError(reconcileError, { secrets: delivererSecrets });
+            logger?.warn?.('Outbox webhook delivered, but store reconciliation failed', {
+              request_id: requestId,
+              webhook_delivered_at: webhookDeliveredAt,
+              error: safeErr,
+            });
+            return {
+              ok: false,
+              deferred: true,
+              webhookDeliveredAt,
+              error: safeErr.message,
+            };
+          }
+          if (reconciled?.ok === true) {
+            const resolvedRecord =
+              reconciled.record ?? (typeof hitlStore.get === 'function' ? hitlStore.get(requestId) : null);
+            await lockResolvedCard(resolvedRecord, requestId, resolution);
+            return { ok: true };
+          }
+          const reason = reconciled?.reason ?? 'unknown';
+          if (reason === 'already_processing') {
+            logger?.info?.('Deferring post-2xx outbox reconciliation while decision processing lease is active', {
+              request_id: requestId,
+              status: reconciled?.record?.status ?? 'processing',
+              webhook_delivered_at: webhookDeliveredAt,
+            });
+            return {
+              ok: false,
+              deferred: true,
+              webhookDeliveredAt,
+              error: 'decision processing lease active',
+            };
+          }
+          if (reason === 'not_found') {
+            return { ok: true };
+          }
+          if (POST_2XX_IDEMPOTENT_REASONS.has(reason)) {
+            const status = reconciled?.record?.status ?? reason;
+            logger?.info?.('Skipping post-2xx outbox reconciliation for already-resolved decision', {
+              request_id: requestId,
+              status,
+              reason,
+              webhook_delivered_at: webhookDeliveredAt,
+            });
+            return { ok: true, skipped: true, reason: `status_${status}` };
+          }
+          if (POST_2XX_CONFLICT_TERMINAL_REASONS.has(reason)) {
+            const status = reconciled?.record?.status ?? reason;
+            const safeErr = sanitizeError(
+              new Error(`post-2xx reconciliation conflict: decision is ${status} (${reason})`),
+              { secrets: delivererSecrets },
+            );
+            logger?.error?.('Post-2xx outbox reconciliation conflicted with terminal decision state', {
+              request_id: requestId,
+              status,
+              reason,
+              webhook_delivered_at: webhookDeliveredAt,
+              error: safeErr,
+            });
+            return {
+              ok: false,
+              webhookDeliveredAt,
+              error: safeErr.message,
+            };
+          }
+          if (TRANSIENT_HITL_CONFLICT_REASONS.has(reason)) {
+            logger?.info?.('Deferring post-2xx outbox reconciliation after transient store conflict', {
+              request_id: requestId,
+              reason,
+              webhook_delivered_at: webhookDeliveredAt,
+            });
+            return {
+              ok: false,
+              deferred: true,
+              webhookDeliveredAt,
+              error: `decision reconciliation conflict (${reason})`,
+            };
+          }
+          const safeErr = sanitizeError(new Error(`decision reconciliation not applied (${reason})`), {
+            secrets: delivererSecrets,
+          });
+          logger?.warn?.('Post-2xx outbox reconciliation did not apply', {
+            request_id: requestId,
+            reason,
+            webhook_delivered_at: webhookDeliveredAt,
+            error: safeErr,
+          });
+          return {
+            ok: false,
+            deferred: true,
+            webhookDeliveredAt,
+            error: safeErr.message,
+          };
+        }
+
+        // Legacy/mock store fallback without reconcileDelivered: never invoke
+        // beginProcessing (which can mutate pending records to expired).
+        let existing = null;
+        if (typeof hitlStore.get === 'function') {
+          try {
+            existing = hitlStore.get(requestId);
+          } catch (readError) {
+            const safeErr = sanitizeError(readError, { secrets: delivererSecrets });
+            logger?.warn?.('Outbox post-2xx store read failed', {
+              request_id: requestId,
+              webhook_delivered_at: webhookDeliveredAt,
+              error: safeErr,
+            });
+            return {
+              ok: false,
+              deferred: true,
+              webhookDeliveredAt,
+              error: safeErr.message,
+            };
+          }
+          if (!existing) {
+            return { ok: true };
+          }
+          if (existing.status === 'processing' && !isProcessingLeaseStale(hitlStore, existing)) {
+            logger?.info?.('Deferring post-2xx outbox reconciliation while decision processing lease is active', {
+              request_id: requestId,
+              status: existing.status,
+              webhook_delivered_at: webhookDeliveredAt,
+            });
+            return {
+              ok: false,
+              deferred: true,
+              webhookDeliveredAt,
+              error: 'decision processing lease active',
+            };
+          }
+          if (POST_2XX_IDEMPOTENT_REASONS.has(existing.status)) {
+            logger?.info?.('Skipping post-2xx outbox reconciliation for already-resolved decision', {
+              request_id: requestId,
+              status: existing.status,
+              webhook_delivered_at: webhookDeliveredAt,
+            });
+            return { ok: true, skipped: true, reason: `status_${existing.status}` };
+          }
+          if (POST_2XX_CONFLICT_TERMINAL_REASONS.has(existing.status)) {
+            const safeErr = sanitizeError(
+              new Error(`post-2xx reconciliation conflict: decision is ${existing.status}`),
+              { secrets: delivererSecrets },
+            );
+            logger?.error?.('Post-2xx outbox reconciliation conflicted with terminal decision state', {
+              request_id: requestId,
+              status: existing.status,
+              webhook_delivered_at: webhookDeliveredAt,
+              error: safeErr,
+            });
+            return {
+              ok: false,
+              webhookDeliveredAt,
+              error: safeErr.message,
+            };
+          }
+        }
+
+        if (typeof hitlStore.commitResolved !== 'function') {
+          return { ok: true };
+        }
+        const canReconcile =
+          !existing ||
+          existing.status === 'pending' ||
+          (existing.status === 'processing' && isProcessingLeaseStale(hitlStore, existing));
+        if (!canReconcile) {
+          return { ok: true, skipped: true, reason: `status_${existing.status}` };
+        }
+        let committed = null;
+        try {
+          committed = hitlStore.commitResolved(requestId, resolution);
+        } catch (reconcileError) {
+          const safeErr = sanitizeError(reconcileError, { secrets: delivererSecrets });
+          logger?.warn?.('Outbox webhook delivered, but store reconciliation failed', {
+            request_id: requestId,
+            webhook_delivered_at: webhookDeliveredAt,
+            error: safeErr,
+          });
+          return {
+            ok: false,
+            deferred: true,
+            webhookDeliveredAt,
+            error: safeErr.message,
+          };
+        }
+        if (committed?.ok !== true) {
+          const reason = committed?.reason ?? 'unknown';
+          if (POST_2XX_IDEMPOTENT_REASONS.has(reason) || reason === 'not_found') {
+            logger?.info?.('Skipping post-2xx outbox reconciliation for already-resolved decision', {
+              request_id: requestId,
+              reason,
+              webhook_delivered_at: webhookDeliveredAt,
+            });
+            return { ok: true, skipped: true, reason: `commit_${reason}` };
+          }
+          if (POST_2XX_CONFLICT_TERMINAL_REASONS.has(reason)) {
+            const status = committed?.record?.status ?? reason;
+            const safeErr = sanitizeError(
+              new Error(`post-2xx reconciliation conflict: decision is ${status} (${reason})`),
+              { secrets: delivererSecrets },
+            );
+            logger?.error?.('Post-2xx outbox reconciliation conflicted with terminal decision state', {
+              request_id: requestId,
+              status,
+              reason,
+              webhook_delivered_at: webhookDeliveredAt,
+              error: safeErr,
+            });
+            return {
+              ok: false,
+              webhookDeliveredAt,
+              error: safeErr.message,
+            };
+          }
+          const safeErr = sanitizeError(new Error(`decision commit not applied (${reason})`), {
+            secrets: delivererSecrets,
+          });
+          logger?.warn?.('Outbox webhook delivered, but decision commit did not apply', {
+            request_id: requestId,
+            reason,
+            webhook_delivered_at: webhookDeliveredAt,
+            error: safeErr,
+          });
+          return {
+            ok: false,
+            deferred: true,
+            webhookDeliveredAt,
+            error: safeErr.message,
+          };
+        }
+        const resolvedRecord =
+          committed.record ?? existing ?? (typeof hitlStore.get === 'function' ? hitlStore.get(requestId) : null);
+        await lockResolvedCard(resolvedRecord, requestId, resolution);
+        return { ok: true };
+      }
 
       let acquiredLeaseId = null;
       let leasedRecord = null;
@@ -455,43 +775,34 @@ export function createOutboxDeliverer({
       };
 
       const idempotencyKey = requestId ? `hitl:${requestId}` : undefined;
-      let webhookDeliveredAt = existingWebhookDeliveredAt;
+      /** @type {string | null} */
+      let webhookDeliveredAt = null;
       try {
-        if (!webhookDeliveredAt) {
-          /** @type {any} */
-          const result = await forwardWebhook({
-            url: resolvedWebhookUrl,
-            payload,
-            format: resolvedWebhookFormat,
-            timeoutMs: resolvedTimeoutMs,
-            ...(resolvedMaxRetries !== undefined ? { maxRetries: resolvedMaxRetries } : {}),
-            idempotencyKey,
-            ...(signal ? { signal } : {}),
-            ...(fetchImpl !== undefined ? { fetchImpl } : {}),
-            ...(logger ? { logger } : {}),
-          });
-          const ok =
-            result &&
-            typeof result === 'object' &&
-            (result.ok === true || (Number.isInteger(result.status) && result.status >= 200 && result.status < 300));
-          if (!ok) {
-            const deliveryError = result?.error ?? `webhook returned status ${result?.status ?? 'unknown'}`;
-            releaseLease(deliveryError);
-            return {
-              ok: false,
-              error: deliveryError,
-            };
-          }
-          webhookDeliveredAt = new Date().toISOString();
-        } else {
-          logger?.info?.(
-            'Skipping duplicate webhook POST for already-delivered outbox entry; reconciling HITL store directly',
-            {
-              request_id: requestId,
-              webhook_delivered_at: webhookDeliveredAt,
-            },
-          );
+        /** @type {any} */
+        const result = await forwardWebhook({
+          url: resolvedWebhookUrl,
+          payload,
+          format: resolvedWebhookFormat,
+          timeoutMs: resolvedTimeoutMs,
+          ...(resolvedMaxRetries !== undefined ? { maxRetries: resolvedMaxRetries } : {}),
+          idempotencyKey,
+          ...(signal ? { signal } : {}),
+          ...(fetchImpl !== undefined ? { fetchImpl } : {}),
+          ...(logger ? { logger } : {}),
+        });
+        const ok =
+          result &&
+          typeof result === 'object' &&
+          (result.ok === true || (Number.isInteger(result.status) && result.status >= 200 && result.status < 300));
+        if (!ok) {
+          const deliveryError = result?.error ?? `webhook returned status ${result?.status ?? 'unknown'}`;
+          releaseLease(deliveryError);
+          return {
+            ok: false,
+            error: deliveryError,
+          };
         }
+        webhookDeliveredAt = new Date().toISOString();
 
         // Reconcile HitlRequestStore using the held lease_id and lock the card
         // so agent, store, and card stay consistent after replay succeeds.
@@ -542,7 +853,7 @@ export function createOutboxDeliverer({
 
           if (attemptedCommit && committed?.ok !== true) {
             const reason = committed?.reason ?? 'unknown';
-            if (TERMINAL_HITL_REASONS.has(reason)) {
+            if (POST_2XX_IDEMPOTENT_REASONS.has(reason) || reason === 'not_found') {
               logger?.info?.(
                 'Outbox webhook delivered, but decision is already terminal; skipping stale reconciliation',
                 {
@@ -551,6 +862,26 @@ export function createOutboxDeliverer({
                 },
               );
               return { ok: true, skipped: true, reason: `commit_${reason}` };
+            }
+            if (POST_2XX_CONFLICT_TERMINAL_REASONS.has(reason)) {
+              const status = committed?.record?.status ?? reason;
+              const safeErr = sanitizeError(
+                new Error(`post-2xx reconciliation conflict: decision is ${status} (${reason})`),
+                { secrets: delivererSecrets },
+              );
+              logger?.error?.('Post-2xx outbox reconciliation conflicted with terminal decision state', {
+                request_id: requestId,
+                status,
+                reason,
+                webhook_delivered_at: webhookDeliveredAt,
+                error: safeErr,
+              });
+              releaseLease(`post-2xx reconciliation conflict: ${reason}`);
+              return {
+                ok: false,
+                webhookDeliveredAt,
+                error: safeErr.message,
+              };
             }
             logger?.warn?.('Outbox webhook delivered, but decision commit did not apply', {
               request_id: requestId,
@@ -574,54 +905,7 @@ export function createOutboxDeliverer({
             committed?.record ??
             leasedRecord ??
             (typeof hitlStore.get === 'function' ? hitlStore.get(requestId) : null);
-          if (resolvedRecord?.message_id && resolvedRecord?.request) {
-            const expectedRevision = readExpectedRevision(hitlStore, requestId);
-            let lockedCard = null;
-            try {
-              lockedCard = renderResolvedDecisionCard(resolvedRecord.request, resolution, cardRenderOptions);
-              if (typeof patchCard === 'function') {
-                await patchCard({ messageId: resolvedRecord.message_id, card: lockedCard });
-              } else {
-                const resolved = await resolveFeishuClient();
-                if (!resolved.ok) {
-                  throw new Error(resolved.error);
-                }
-                const response = await resolved.client.im.message.patch({
-                  path: { message_id: resolvedRecord.message_id },
-                  data: { content: JSON.stringify(lockedCard) },
-                });
-                if (response && typeof response.code === 'number' && response.code !== 0) {
-                  throw new Error(`message patch API returned code ${response.code}`);
-                }
-              }
-            } catch (patchError) {
-              logger?.warn?.('Outbox webhook reconciled store, but failed to lock card', {
-                request_id: requestId,
-                error: sanitizeError(patchError, { secrets: delivererSecrets }),
-              });
-              if (lockedCard && outboxStore && typeof outboxStore.enqueueUnique === 'function') {
-                try {
-                  outboxStore.enqueueUnique('card_patch', {
-                    request_id: requestId,
-                    message_id: resolvedRecord.message_id,
-                    target_state: 'resolved',
-                    card_revision: resolution.event_id ?? resolution.resolved_at,
-                    payload: {
-                      messageId: resolvedRecord.message_id,
-                      card: lockedCard,
-                      ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
-                    },
-                  });
-                } catch (enqueueError) {
-                  logger?.warn?.('Outbox webhook reconciled store, but failed to enqueue card_patch retry', {
-                    request_id: requestId,
-                    message_id: resolvedRecord.message_id,
-                    error: sanitizeError(enqueueError, { secrets: delivererSecrets }),
-                  });
-                }
-              }
-            }
-          }
+          await lockResolvedCard(resolvedRecord, requestId, resolution);
         } else if (acquiredLeaseId !== null) {
           releaseLease('missing choice_id in webhook payload');
         }

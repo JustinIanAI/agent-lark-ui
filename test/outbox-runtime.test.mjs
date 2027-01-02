@@ -1185,6 +1185,376 @@ test('createOutboxDeliverer omits webhookDeliveredAt on pre-delivery deferrals (
   }
 });
 
+test('createOutboxDeliverer reconciles post-2xx outbox entry past expires_at to resolved without re-POSTing webhook and locks card', async (t) => {
+  const { HitlRequestStore } = await import('../src/hitl-store.mjs');
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  let clockIso = '2026-12-18T10:00:00.000Z';
+  const now = () => clockIso;
+
+  const hitlStore = new HitlRequestStore({
+    filePath: path.join(dir, 'hitl.json'),
+    now: () => new Date(clockIso),
+  });
+  hitlStore.register(
+    {
+      request_id: 'req_post2xx_expiry_1',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Deploy prod',
+      summary: 'Approve production release',
+      expires_at: '2026-12-18T10:01:00.000Z',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_post2xx_1', chat_id: 'oc_1', created_at: clockIso },
+  );
+
+  const outboxStore = createOutboxStore({
+    filePath: path.join(dir, 'outbox.json'),
+    now,
+  });
+
+  // Simulate click at 10:00:55Z (before 10:01:00Z expires_at): webhook returned 200 OK,
+  // commitResolved threw transiently, hitl-callback rolled back to pending and enqueued
+  // a post-2xx reconciliation entry carrying webhook_delivered_at.
+  clockIso = '2026-12-18T10:00:55.000Z';
+  outboxStore.enqueueUnique(
+    'webhook',
+    {
+      request_id: 'req_post2xx_expiry_1',
+      execution_id: null,
+      payload: {
+        event_type: 'card.action.trigger',
+        protocol: 'agent_hitl_v1',
+        request_id: 'req_post2xx_expiry_1',
+        choice_id: 'approve',
+        choice_label: 'Approve',
+        input_text: '',
+        operator_open_id: 'ou_approver',
+        event_id: 'evt_post2xx_1',
+        triggered_at: clockIso,
+      },
+    },
+    { replacePending: true, reconcileDelivered: true, webhookDeliveredAt: clockIso },
+  );
+
+  // Advance clock past expires_at (T_CLICK < T_EXPIRES < T_OUTBOX_DRAIN).
+  clockIso = '2026-12-18T10:01:02.000Z';
+  let webhookPosts = 0;
+  let patchAttempts = 0;
+  const patches = [];
+  const deliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => {
+      webhookPosts += 1;
+      return { ok: true, status: 200, text: async () => '{}' };
+    },
+    hitlStore,
+    outboxStore,
+    patchCard: async ({ messageId, card }) => {
+      patchAttempts += 1;
+      if (patchAttempts === 1) {
+        throw new Error('transient Feishu 503');
+      }
+      patches.push({ messageId, card });
+    },
+  });
+
+  const worker = createOutboxWorker({ store: outboxStore, deliver, now });
+  const summary = await worker.drainAll();
+
+  assert.equal(webhookPosts, 0, 'post-2xx drain must never re-POST webhook');
+  assert.equal(summary.delivered, 2, 'webhook reconciliation + fallback card_patch retry must both deliver');
+  assert.equal(summary.failed, 0);
+  const finalRecord = hitlStore.get('req_post2xx_expiry_1');
+  assert.equal(finalRecord.status, 'resolved');
+  assert.equal(finalRecord.resolution.choice_id, 'approve');
+  assert.equal(finalRecord.resolution.operator_id, 'ou_approver');
+  assert.equal(finalRecord.processing, null);
+  assert.equal(patchAttempts, 2);
+  assert.equal(patches.length, 1);
+  assert.equal(patches[0].messageId, 'om_post2xx_1');
+  const webhookEntries = outboxStore.list().filter((e) => e.kind === 'webhook');
+  assert.equal(webhookEntries.length, 1);
+  assert.equal(webhookEntries[0].state, 'delivered');
+});
+
+test('createOutboxDeliverer still expires pre-delivery webhook retries past expires_at without posting', async (t) => {
+  const { HitlRequestStore } = await import('../src/hitl-store.mjs');
+  const dir = tmpDir(t);
+  let clockIso = '2026-12-18T10:00:00.000Z';
+  const hitlStore = new HitlRequestStore({
+    filePath: path.join(dir, 'hitl.json'),
+    now: () => new Date(clockIso),
+  });
+  hitlStore.register(
+    {
+      request_id: 'req_pre_delivery_exp',
+      source_bot: 'assistant',
+      kind: 'approval',
+      title: 'Deploy prod',
+      summary: 'Approve production release',
+      expires_at: '2026-12-18T10:01:00.000Z',
+      options: [
+        { id: 'approve', label: 'Approve' },
+        { id: 'reject', label: 'Reject' },
+      ],
+    },
+    { message_id: 'om_pre_exp', chat_id: 'oc_1', created_at: clockIso },
+  );
+
+  clockIso = '2026-12-18T10:01:05.000Z';
+  let webhookPosts = 0;
+  const deliver = createOutboxDeliverer({
+    webhookUrl: 'https://agent.example.com/hook',
+    fetchImpl: async () => {
+      webhookPosts += 1;
+      return { ok: true, status: 200, text: async () => '{}' };
+    },
+    hitlStore,
+  });
+
+  const res = await deliver({
+    kind: 'webhook',
+    identity: { request_id: 'req_pre_delivery_exp' },
+    payload: {
+      event_type: 'card.action.trigger',
+      protocol: 'agent_hitl_v1',
+      request_id: 'req_pre_delivery_exp',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      operator_open_id: 'ou_approver',
+      event_id: 'evt_pre_exp',
+      triggered_at: '2026-12-18T10:00:50.000Z',
+    },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.skipped, true);
+  assert.equal(res.reason, 'status_expired');
+  assert.equal(webhookPosts, 0);
+  assert.equal(hitlStore.get('req_pre_delivery_exp').status, 'expired');
+});
+
+test('createOutboxDeliverer fails loudly on post-2xx terminal conflict (expired/invalidated/cancelled) and skips idempotently on already resolved/applied/failed', async (t) => {
+  const { HitlRequestStore } = await import('../src/hitl-store.mjs');
+  const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
+  const dir = tmpDir(t);
+  const nowIso = '2026-12-18T10:01:05.000Z';
+  const deliveredAt = '2026-12-18T10:00:55.000Z';
+
+  // 1. Conflicting terminal states: expired, invalidated, cancelled -> { ok: false, webhookDeliveredAt, error }
+  for (const state of ['expired', 'invalidated', 'cancelled']) {
+    const hitlStore = new HitlRequestStore({
+      filePath: path.join(dir, `hitl-${state}.json`),
+      now: () => new Date(nowIso),
+    });
+    const reqId = `req_conflict_${state}`;
+    hitlStore.register(
+      {
+        request_id: reqId,
+        source_bot: 'assistant',
+        kind: 'approval',
+        title: 'Conflict check',
+        summary: 'Check conflict handling',
+        options: [
+          { id: 'approve', label: 'Approve' },
+          { id: 'reject', label: 'Reject' },
+        ],
+      },
+      { message_id: `om_${state}`, chat_id: 'oc_1', created_at: '2026-12-18T10:00:00.000Z' },
+    );
+    if (state === 'expired') hitlStore.markExpired(reqId, 'timeout', nowIso);
+    if (state === 'invalidated') hitlStore.invalidate(reqId, { reason: 'superseded', now: nowIso });
+    if (state === 'cancelled') hitlStore.cancel(reqId, { reason: 'aborted', now: nowIso });
+
+    const errorLogs = [];
+    const deliver = createOutboxDeliverer({
+      webhookUrl: 'https://agent.example.com/hook?token=secret_test_value',
+      hitlStore,
+      logger: {
+        info: () => {},
+        warn: () => {},
+        error: (msg, fields) => errorLogs.push({ msg, fields }),
+      },
+    });
+
+    const outboxStore = createOutboxStore({
+      filePath: path.join(dir, `outbox-${state}.json`),
+      now: () => nowIso,
+    });
+    outboxStore.enqueueUnique(
+      'webhook',
+      {
+        request_id: reqId,
+        execution_id: null,
+        payload: {
+          event_type: 'card.action.trigger',
+          protocol: 'agent_hitl_v1',
+          request_id: reqId,
+          choice_id: 'approve',
+          choice_label: 'Approve',
+          operator_open_id: 'ou_approver',
+          event_id: `evt_${state}`,
+          triggered_at: deliveredAt,
+        },
+      },
+      { replacePending: true, reconcileDelivered: true, webhookDeliveredAt: deliveredAt },
+    );
+
+    const direct = await deliver({
+      kind: 'webhook',
+      webhook_delivered_at: deliveredAt,
+      identity: { request_id: reqId },
+      payload: {
+        request_id: reqId,
+        choice_id: 'approve',
+        choice_label: 'Approve',
+        operator_open_id: 'ou_approver',
+        event_id: `evt_${state}`,
+        triggered_at: deliveredAt,
+      },
+    });
+    assert.equal(direct.ok, false, `${state} must return ok: false`);
+    assert.equal(direct.deferred, undefined, `${state} must fail rather than defer endlessly`);
+    assert.equal(direct.webhookDeliveredAt, deliveredAt);
+    assert.match(direct.error, new RegExp(state));
+    assert.equal(direct.error.includes('secret_test_value'), false);
+    assert.ok(errorLogs.length >= 1, `${state} must log a structured error`);
+
+    // Outbox worker must not silently mark the entry delivered; with maxAttempts: 1 it dead-letters.
+    const worker = createOutboxWorker({ store: outboxStore, deliver, now: () => nowIso, maxAttempts: 1 });
+    const drain = await worker.drainOnce();
+    assert.equal(drain.delivered, 0, `${state} must not be marked delivered`);
+    assert.equal(drain.dead_lettered, 1, `${state} must dead-letter after maxAttempts`);
+    assert.equal(outboxStore.list()[0].state, 'dead_letter');
+  }
+
+  // 2. Idempotent terminal states: resolved, applied, failed -> { ok: true, skipped: true }
+  for (const state of ['resolved', 'applied', 'failed']) {
+    const hitlStore = new HitlRequestStore({
+      filePath: path.join(dir, `hitl-${state}.json`),
+      now: () => new Date(nowIso),
+    });
+    const reqId = `req_idem_${state}`;
+    hitlStore.register(
+      {
+        request_id: reqId,
+        source_bot: 'assistant',
+        kind: 'approval',
+        title: 'Idempotent check',
+        summary: 'Check idempotent skip',
+        options: [
+          { id: 'approve', label: 'Approve' },
+          { id: 'reject', label: 'Reject' },
+        ],
+      },
+      { message_id: `om_${state}`, chat_id: 'oc_1', created_at: '2026-12-18T10:00:00.000Z' },
+    );
+    hitlStore.resolve(reqId, { choice_id: 'approve', resolved_at: deliveredAt }, deliveredAt);
+    if (state === 'applied') hitlStore.markApplied(reqId, { summary: 'done' }, { now: nowIso });
+    if (state === 'failed') hitlStore.markFailed(reqId, { summary: 'err' }, { now: nowIso });
+
+    const deliver = createOutboxDeliverer({ hitlStore });
+    const res = await deliver({
+      kind: 'webhook',
+      webhook_delivered_at: deliveredAt,
+      identity: { request_id: reqId },
+      payload: {
+        request_id: reqId,
+        choice_id: 'approve',
+        choice_label: 'Approve',
+        operator_open_id: 'ou_approver',
+        event_id: `evt_${state}`,
+        triggered_at: deliveredAt,
+      },
+    });
+    assert.equal(res.ok, true, `${state} must skip idempotently`);
+    assert.equal(res.skipped, true, `${state} must set skipped: true`);
+  }
+});
+
+test('createOutboxDeliverer post-2xx fallback for legacy/mock stores without reconcileDelivered never calls beginProcessing', async () => {
+  const deliveredAt = '2026-12-18T10:00:55.000Z';
+  let beginCalls = 0;
+  let commitCalls = 0;
+  const patches = [];
+  const legacyStore = {
+    beginProcessing: () => {
+      beginCalls += 1;
+      return { ok: false, reason: 'expired', record: { status: 'expired' } };
+    },
+    get: () => ({
+      request_id: 'req_legacy_post2xx',
+      status: 'pending',
+      message_id: 'om_legacy_post2xx',
+      request: {
+        request_id: 'req_legacy_post2xx',
+        source_bot: 'assistant',
+        kind: 'approval',
+        title: 'Legacy',
+        summary: 'Legacy fallback',
+        options: [
+          { id: 'approve', label: 'Approve' },
+          { id: 'reject', label: 'Reject' },
+        ],
+      },
+    }),
+    commitResolved: (_id, resolution) => {
+      commitCalls += 1;
+      return {
+        ok: true,
+        record: {
+          request_id: 'req_legacy_post2xx',
+          status: 'resolved',
+          resolution,
+          message_id: 'om_legacy_post2xx',
+          request: {
+            request_id: 'req_legacy_post2xx',
+            source_bot: 'assistant',
+            kind: 'approval',
+            title: 'Legacy',
+            summary: 'Legacy fallback',
+            options: [
+              { id: 'approve', label: 'Approve' },
+              { id: 'reject', label: 'Reject' },
+            ],
+          },
+        },
+      };
+    },
+  };
+
+  const deliver = createOutboxDeliverer({
+    hitlStore: legacyStore,
+    patchCard: async ({ messageId, card }) => {
+      patches.push({ messageId, card });
+    },
+  });
+
+  const res = await deliver({
+    kind: 'webhook',
+    webhook_delivered_at: deliveredAt,
+    identity: { request_id: 'req_legacy_post2xx' },
+    payload: {
+      request_id: 'req_legacy_post2xx',
+      choice_id: 'approve',
+      choice_label: 'Approve',
+      operator_open_id: 'ou_approver',
+      event_id: 'evt_legacy_1',
+      triggered_at: deliveredAt,
+    },
+  });
+
+  assert.deepEqual(res, { ok: true });
+  assert.equal(beginCalls, 0, 'legacy post-2xx fallback must not call beginProcessing');
+  assert.equal(commitCalls, 1);
+  assert.equal(patches.length, 1);
+  assert.equal(patches[0].messageId, 'om_legacy_post2xx');
+});
+
 test('createOutboxDeliverer skips stale retry/resolved card_patch entries during worker.drainAll() without calling im.message.patch', async (t) => {
   const { HitlRequestStore } = await import('../src/hitl-store.mjs');
   const { createOutboxWorker } = await import('../src/outbox-worker.mjs');
